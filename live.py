@@ -2025,6 +2025,14 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
         scene.frame_set(self.frame)                 # animated emitters follow the timeline
         for _ in range(self.s.live_substeps):
             self.sim.step(self.s, self.dt / self.s.live_substeps)
+        path = os.path.join(self.folder, f"fire_{self.tag}_{self.frame:04d}.vdb")
+        if (self.frame - self.f0) % max(1, self.s.live_bake_step) and getattr(self, "last_vdb", None):
+            try:                                    # Frame Step: hold the last written frame (a hard link uses no space)
+                os.link(self.last_vdb, path)
+            except OSError:
+                import shutil
+                shutil.copyfile(self.last_vdb, path)
+            return self._next(context)
         glow = read_fire_light(self.sim, _box(self.domain, self.sim), self.s) if self.s.live_glow else None
         arr = self.sim.read_scalars()
         fade = _edge_fade(self.sim.N, self.s.live_edge_fade)
@@ -2038,7 +2046,11 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
         if dye is not None:
             self.dyed = True
             dye = dye * fade[..., None] if fade is not None else dye
-        _write_vdb(os.path.join(self.folder, f"fire_{self.tag}_{self.frame:04d}.vdb"), arr, vs, glow, vel, dye, self.sim.shift)
+        _write_vdb(path, arr, vs, glow, vel, dye, self.sim.shift)
+        self.last_vdb = path
+        return self._next(context)
+
+    def _next(self, context):
         if self.s.live_particles != "NONE":
             _write_ply(os.path.join(self.folder, f"sparks_{self.tag}_{self.frame}.ply"), *self.sim.read_particles())
         context.window_manager.progress_update(self.frame - self.f0)
@@ -2763,7 +2775,7 @@ class TURBOFIRE_PT_live_particles(_LiveSub, bpy.types.Panel):
 
 class TURBOFIRE_PT_live_advanced(_LiveSub, bpy.types.Panel):
     bl_label = "Advanced"
-    props = ("live_speed", "live_substeps", "live_pressure_iterations")
+    props = ("live_speed", "live_substeps", "live_pressure_iterations", "live_bake_step")
 
 
 LIVE_PROPS = dict(
@@ -2832,6 +2844,9 @@ LIVE_PROPS = dict(
     live_slice_from=bpy.props.FloatProperty(name="From", default=0.4, min=0.0, max=1.0, subtype="FACTOR"),
     live_slice_to=bpy.props.FloatProperty(name="To", default=0.6, min=0.0, max=1.0, subtype="FACTOR"),
     live_slice_soft=bpy.props.FloatProperty(name="Softness", default=0.02, min=0.0, max=0.5, subtype="FACTOR"),
+    live_bake_step=bpy.props.IntProperty(name="Frame Step", default=1, min=1, soft_max=8,
+                                         description="Write a VDB only every this many frames; the frames between hold the last one "
+                                                     "(saves disk space for slow smoke). The simulation still runs every frame"),
     live_edge_fade=bpy.props.FloatProperty(
         name="Edge Fade", default=0.0, min=0.0, max=0.5, subtype="FACTOR",
         description="Smoke and fire fade out near the sides and the top of the domain, so they never end in a hard straight edge "
