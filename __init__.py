@@ -10,16 +10,19 @@
 if "bpy" in locals():
     import importlib
 
+    importlib.reload(live)  # noqa: F821
     importlib.reload(fire)  # noqa: F821
 else:
-    from . import fire
+    from . import live, fire
 
 import bpy  # noqa: E402, F401 - its presence in locals() marks a reload
 
 
 def register():
     fire.register()
+    live.register()
 
 
 def unregister():
+    live.unregister()
     fire.unregister()
