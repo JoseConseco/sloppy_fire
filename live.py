@@ -8,6 +8,8 @@ Everything stays on the GPU; the viewport ray-marches the scalar texture inside 
 """
 
 
+import os
+
 import bpy
 import gpu
 import numpy as np
@@ -61,7 +63,14 @@ void main(){
   ivec3 c = cell(); if (outside(c, N)) return;
   vec3 p = vec3(c) + 0.5;
   vec3 v = texture(vel, p / N).xyz;
-  vec3 nv = texture(vel, (p - dt * v) / N).xyz * damp;
+  vec3 q = p - dt * v;
+  vec3 nv = texture(vel, q / N).xyz * damp;
+  if (any(lessThan(q.xy, vec2(0.0))) || any(greaterThan(q.xy, N.xy))) nv = vec3(0.0);   // air from outside is still
+  // sponge at the side walls: absorbs sideways wind so it can not build up over minutes
+  float edge = min(min(p.x, N.x - p.x), min(p.y, N.y - p.y));
+  nv.xy *= mix(0.85, 1.0, smoothstep(0.0, 4.0, edge));
+  float sp = length(nv), vmax = 1.5 * max(N.x, max(N.y, N.z));               // safety cap: 1.5 domain lengths per second
+  if (sp > vmax) nv *= vmax / sp;
   imageStore(dst, c, vec4(nv, 0.0));
 }""",
     ),
@@ -144,9 +153,9 @@ void main(){
 }""",
     ),
     "divergence": dict(
-        samplers=[("vel", "FLOAT_3D")],
+        samplers=[("vel", "FLOAT_3D"), ("scal", "FLOAT_3D")],
         images=[("dst", "R32F", "WRITE")],
-        consts=[("VEC3", "N")],
+        consts=[("VEC3", "N"), ("FLOAT", "expansion")],
         src="""
 // open sides and top (the flow continues past the border), closed floor
 vec3 V(ivec3 c) {
@@ -158,6 +167,7 @@ void main(){
   float d = (V(c + ivec3(1,0,0)).x - V(c - ivec3(1,0,0)).x
            + V(c + ivec3(0,1,0)).y - V(c - ivec3(0,1,0)).y
            + V(c + ivec3(0,0,1)).z - V(c - ivec3(0,0,1)).z) * 0.5;
+  d -= expansion * texelFetch(scal, c, 0).w;      // burning gas expands: the pressure solve pushes it outwards
   imageStore(dst, c, vec4(d));
 }""",
     ),
@@ -212,7 +222,7 @@ void main(){
 DRAW_FRAG = """
 // ray-march the scalar grid; cam = camera position in the box's [0,1] space
 vec3 fire(float f) {
-  vec3 a = vec3(0.9, 0.12, 0.01), b = vec3(1.6, 0.55, 0.06), c = vec3(2.2, 1.5, 0.6);
+  vec3 b = tint.rgb * 1.6, a = b * vec3(0.55, 0.22, 0.2), c = mix(b, vec3(1.0), 0.45) * 1.4;
   return f < 0.5 ? mix(a, b, f * 2.0) : mix(b, c, min(f * 2.0 - 1.0, 1.0));
 }
 float p_up(float t, vec3 ro, vec3 rd) { return (ro + rd * t).z; }   // smoke is lit a little more at the top
@@ -289,6 +299,7 @@ def shaders():
         info.push_constant("VEC4", "cam")
         info.push_constant("VEC4", "N")
         info.push_constant("VEC4", "look")
+        info.push_constant("VEC4", "tint")
         info.vertex_source(DRAW_VERT)
         info.fragment_source(DRAW_FRAG)
         _SHADER_CACHE["draw"] = gpu.shader.create_from_info(info)
@@ -336,6 +347,7 @@ class LiveSim:
         self.points_local, self.points_owner = _surface_points(emitters)
         self.tex = {}
         self.frame = 0
+        self.time = 0.0
         self._alloc()
 
     def _alloc(self):
@@ -351,6 +363,7 @@ class LiveSim:
         for k, t in self.tex.items():
             t.clear(format="FLOAT", value=(0.0, 0.0, 0.0, 0.0) if t.format.startswith("RGBA") else (0.0,))
         self.frame = 0
+        self.time = 0.0
 
     def free(self):
         self.tex.clear()
@@ -403,12 +416,13 @@ class LiveSim:
           (count + 63) // 64, 1, 1)
         scale = max(N) / 64.0  # forces are tuned at 64 voxels; keep the look when the resolution changes
         D(self._run("advect_vel", samplers=[("vel", "vel")], images=[("dst", "vel2")], N=N, dt=dt, damp=0.998), *g)
+        on = 1.0 if s.live_emit_duration <= 0.0 or self.time < s.live_emit_duration else 0.0   # burst: emit only at the start
         D(self._run("advect_scal", samplers=[("vel", "vel2"), ("scal", "scal"), ("mask", "mask")], images=[("dst", "scal2")],
-                    N=N, dt=dt, emit=(s.live_fuel, 1.0, 0.05, self.frame * dt), burn=(s.live_burn_rate, 0.6, 0.25 * s.live_smoke_amount, s.live_cooling)), *g)
+                    N=N, dt=dt, emit=(s.live_fuel * on, on, 0.05 * on, self.time), burn=(s.live_burn_rate, 0.6, 0.25 * s.live_smoke_amount, s.live_cooling)), *g)
         D(self._run("curl", samplers=[("vel", "vel2")], images=[("dst", "crl")], N=N), *g)
         D(self._run("forces", samplers=[("vel", "vel2"), ("scal", "scal2"), ("crl", "crl"), ("mask", "mask")], images=[("dst", "vel")],
                     N=N, dt=dt, frc=(s.live_buoyancy * scale, 2.0 * scale, s.live_vorticity * scale, s.live_flame_vorticity * scale)), *g)
-        D(self._run("divergence", samplers=[("vel", "vel")], images=[("dst", "div")], N=N), *g)
+        D(self._run("divergence", samplers=[("vel", "vel"), ("scal", "scal2")], images=[("dst", "div")], N=N, expansion=s.live_expansion * scale), *g)
         a, b = "p", "p2"
         for _ in range(s.live_pressure_iterations):
             D(self._run("jacobi", samplers=[("prs", a), ("div", "div")], images=[("dst", b)], N=N), *g)
@@ -417,6 +431,10 @@ class LiveSim:
         self.tex["vel"], self.tex["vel2"] = self.tex["vel2"], self.tex["vel"]
         self.tex["scal"], self.tex["scal2"] = self.tex["scal2"], self.tex["scal"]
         self.frame += 1
+        self.time += dt
+
+    def voxel_size(self):
+        return Vector(self.bsize[i] / self.N[i] for i in range(3))
 
     def read_scalars(self):
         """(nz, ny, nx, 4) numpy array of density, temperature, fuel, flame"""
@@ -465,6 +483,7 @@ def draw():
         sh.uniform_float("cam", (*cam, 1.0))
         sh.uniform_float("N", (*sim.Nf, max(sim.Nf)))
         sh.uniform_float("look", (s.live_brightness, s.live_smoke_density, DEPTH_ZERO_TO_ONE, 0.0))
+        sh.uniform_float("tint", (*s.live_flame_color, 1.0))
         sh.uniform_sampler("scal", sim.tex["scal"])
         gpu.state.face_culling_set("FRONT")  # back faces: the ray starts at the camera even inside the box
         gpu.state.blend_set("ALPHA_PREMULT")
@@ -514,6 +533,8 @@ def find_live_domain(context):
     ob = context.active_object
     if ob and ob.get(LIVE_TAG):
         return ob
+    if ob and ob.get(LIVE_TAG + "_baked"):
+        return bpy.data.objects.get(ob[LIVE_TAG + "_baked"])
     if ob and ob.get(LIVE_TAG + "_emitter"):
         return bpy.data.objects.get(ob[LIVE_TAG + "_emitter"])
     return None
@@ -651,6 +672,168 @@ class TURBOFIRE_OT_live_remove(bpy.types.Operator):
         return {"FINISHED"}
 
 
+
+# ---------------------------------------------------------------- bake to OpenVDB (renders in Cycles and EEVEE)
+def _write_vdb(path, arr, voxel):
+    """arr (nz, ny, nx, 4): density, temperature, fuel, flame -> one .vdb with the grids Principled Volume / the fire material read"""
+    import openvdb as vdb
+
+    m = [[voxel.x, 0, 0, 0], [0, voxel.y, 0, 0], [0, 0, voxel.z, 0], [0, 0, 0, 1]]
+    grids = []
+    for name, ch in (("density", 0), ("temperature", 1), ("flame", 3)):
+        g = vdb.FloatGrid()
+        g.copyFromArray(np.ascontiguousarray(arr[..., ch].transpose(2, 1, 0)), (0, 0, 0), 1e-3)  # numpy is z, y, x; VDB is x, y, z
+        g.name = name
+        g.transform = vdb.createLinearTransform(m)
+        grids.append(g)
+    vdb.write(path, grids=grids)
+
+
+class TURBOFIRE_OT_live_bake(bpy.types.Operator):
+    bl_idname = "turbo_fire.live_bake"
+    bl_label = "Bake to VDB"
+    bl_description = ("Simulate the scene frame range on the GPU and save it as OpenVDB files next to the .blend: "
+                      "a Volume object that renders in Cycles and EEVEE. Esc cancels")
+    bl_options = {"REGISTER"}
+
+    @classmethod
+    def poll(cls, context):
+        return find_live_domain(context) is not None
+
+    def invoke(self, context, event):
+        from .fire import _cache_dir
+
+        scene = context.scene
+        self.s = scene.turbo_fire
+        self.domain = find_live_domain(context)
+        _PLAYING.discard(self.domain.name)
+        emitters = [bpy.data.objects[n] for n in self.domain.get("emitters", []) if n in bpy.data.objects]
+        if not emitters:
+            self.report({"ERROR"}, "The emitters of this fire are gone")
+            return {"CANCELLED"}
+        self.sim = SIMS[self.domain.name] = LiveSim(self.domain, emitters, self.s)
+        self.folder = os.path.join(_cache_dir(self.domain.name), "vdb")
+        os.makedirs(self.folder, exist_ok=True)
+        for f in os.listdir(self.folder):          # only our own frames
+            if f.startswith("fire_") and f.endswith(".vdb"):
+                os.remove(os.path.join(self.folder, f))
+        self.f0, self.f1 = scene.frame_start, scene.frame_end
+        self.frame = self.f0
+        self.frame_before = scene.frame_current
+        self.dt = self.s.live_speed / (scene.render.fps / scene.render.fps_base)
+        wm = context.window_manager
+        wm.progress_begin(0, self.f1 - self.f0 + 1)
+        self.timer = wm.event_timer_add(0.001, window=context.window)
+        wm.modal_handler_add(self)
+        return {"RUNNING_MODAL"}
+
+    def modal(self, context, event):
+        if event.type == "ESC":
+            return self._finish(context, cancelled=True)
+        if event.type != "TIMER":
+            return {"PASS_THROUGH"}
+        scene = context.scene
+        scene.frame_set(self.frame)                 # animated emitters follow the timeline
+        for _ in range(self.s.live_substeps):
+            self.sim.step(self.s, self.dt / self.s.live_substeps)
+        _write_vdb(os.path.join(self.folder, f"fire_{self.frame:04d}.vdb"), self.sim.read_scalars(), self.sim.voxel_size())
+        context.window_manager.progress_update(self.frame - self.f0)
+        context.area.header_text_set(f"Turbo Fire: baking frame {self.frame} / {self.f1}   (Esc cancels)") if context.area else None
+        _redraw()
+        self.frame += 1
+        if self.frame > self.f1:
+            return self._finish(context)
+        return {"RUNNING_MODAL"}
+
+    def _finish(self, context, cancelled=False):
+        wm = context.window_manager
+        wm.event_timer_remove(self.timer)
+        wm.progress_end()
+        if context.area:
+            context.area.header_text_set(None)
+        context.scene.frame_set(self.frame_before)
+        done = self.frame - self.f0
+        if done <= 0:
+            return {"CANCELLED"}
+        vol = _baked_volume(self.domain, self.sim, os.path.join(self.folder, f"fire_{self.f0:04d}.vdb"), self.f0, done, self.s)
+        SIMS.pop(self.domain.name, None)            # the baked volume takes over; Play shows the live preview again
+        self.domain.hide_set(True)
+        _redraw()
+        self.report({"WARNING" if cancelled else "INFO"}, f"{'Cancelled: ' if cancelled else ''}baked {done} frames into {vol.name}")
+        return {"FINISHED"}
+
+
+def _baked_volume(domain, sim, first_file, frame_start, count, s):
+    from .fire import _fire_material
+
+    name = domain.name.replace("_LiveFire", "") + "_Baked"
+    vol = bpy.data.objects.get(name)
+    if vol is None or vol.type != "VOLUME":
+        vol = bpy.data.objects.new(name, bpy.data.volumes.new(name))
+        for col in domain.users_collection:
+            col.objects.link(vol)
+    v = vol.data
+    v.filepath = bpy.path.relpath(first_file) if bpy.data.filepath else first_file
+    v.is_sequence = True
+    v.frame_start = frame_start
+    v.frame_duration = count
+    v.sequence_mode = "CLIP"
+    v.grids.load()
+    vs = sim.voxel_size()
+    vol.matrix_world = domain.matrix_world @ Matrix.Translation(sim.bmin + vs * 0.5)   # VDB voxel i sits at i * voxel size
+    vol[LIVE_TAG + "_baked"] = domain.name
+    mat = _fire_material(name, s.live_brightness * 6.0, s.live_smoke_density / max(min(vs), 1e-6) * 0.6)
+    ramp = next(n for n in mat.node_tree.nodes if n.type == "VALTORGB")
+    c = s.live_flame_color
+    ramp.color_ramp.elements[1].color = (c[0] * 0.5, c[1] * 0.16, c[2] * 0.1, 1.0)   # embers: a darker, redder flame colour
+    ramp.color_ramp.elements[2].color = (*c, 1.0)                                    # flames end on the flame colour, not white
+    old = vol.data.materials[:]
+    vol.data.materials.clear()
+    vol.data.materials.append(mat)
+    for m in old:
+        if m and m.users == 0:
+            bpy.data.materials.remove(m)
+    return vol
+
+
+# ---------------------------------------------------------------- presets
+PRESETS = {
+    "CAMPFIRE": dict(live_fuel=1.0, live_burn_rate=1.6, live_buoyancy=12.0, live_vorticity=2.0, live_flame_vorticity=8.0, live_cooling=1.2,
+                     live_smoke_amount=1.0, live_brightness=0.6, live_smoke_density=0.5, live_expansion=0.0, live_emit_duration=0.0,
+                     live_flame_color=(1.0, 0.38, 0.05)),
+    "TORCH": dict(live_fuel=1.5, live_burn_rate=1.0, live_buoyancy=16.0, live_vorticity=1.0, live_flame_vorticity=5.0, live_cooling=1.6,
+                  live_smoke_amount=0.5, live_brightness=0.7, live_smoke_density=0.35, live_expansion=0.0, live_emit_duration=0.0,
+                  live_flame_color=(1.0, 0.42, 0.08)),
+    "CANDLE": dict(live_fuel=0.8, live_burn_rate=0.6, live_buoyancy=10.0, live_vorticity=0.0, live_flame_vorticity=0.5, live_cooling=2.5,
+                   live_smoke_amount=0.1, live_brightness=0.8, live_smoke_density=0.2, live_expansion=0.0, live_emit_duration=0.0,
+                   live_flame_color=(1.0, 0.55, 0.15)),
+    "INFERNO": dict(live_fuel=2.5, live_burn_rate=1.2, live_buoyancy=20.0, live_vorticity=4.0, live_flame_vorticity=12.0, live_cooling=0.9,
+                    live_smoke_amount=2.5, live_brightness=0.7, live_smoke_density=0.7, live_expansion=0.5, live_emit_duration=0.0,
+                    live_flame_color=(1.0, 0.33, 0.04)),
+    "EXPLOSION": dict(live_fuel=2.5, live_burn_rate=0.7, live_buoyancy=10.0, live_vorticity=4.0, live_flame_vorticity=8.0, live_cooling=0.6,
+                      live_smoke_amount=1.0, live_brightness=1.2, live_smoke_density=0.4, live_expansion=1.2, live_emit_duration=0.5,
+                      live_flame_color=(1.0, 0.36, 0.05)),
+    "SMOKE": dict(live_fuel=0.6, live_burn_rate=0.4, live_buoyancy=8.0, live_vorticity=3.0, live_flame_vorticity=0.0, live_cooling=4.0,
+                  live_smoke_amount=4.0, live_brightness=0.0, live_smoke_density=0.9, live_expansion=0.0, live_emit_duration=0.0,
+                  live_flame_color=(1.0, 0.38, 0.05)),
+    "GAS": dict(live_fuel=1.2, live_burn_rate=1.8, live_buoyancy=14.0, live_vorticity=1.0, live_flame_vorticity=6.0, live_cooling=1.8,
+                live_smoke_amount=0.0, live_brightness=0.45, live_smoke_density=0.2, live_expansion=0.0, live_emit_duration=0.0,
+                live_flame_color=(0.15, 0.45, 1.0)),
+}
+PRESET_ITEMS = [("CAMPFIRE", "Campfire", "Steady fire with some smoke"), ("TORCH", "Torch", "Tall, narrow flame"),
+                ("CANDLE", "Candle", "Small, calm flame, almost no smoke"), ("INFERNO", "Inferno", "Big, wild fire with thick smoke"),
+                ("EXPLOSION", "Explosion", "A short burst of fuel that expands into a fireball"),
+                ("SMOKE", "Smoke Plume", "Smoke without visible flames"), ("GAS", "Blue Gas", "Clean blue gas flame")]
+
+
+def _apply_preset(self, context):
+    for k, v in PRESETS[self.live_preset].items():
+        setattr(self, k, v)
+    for name in list(SIMS):                        # start the running fires again with the new look
+        SIMS[name].reset()
+    _redraw()
+
+
 class TURBOFIRE_PT_live(bpy.types.Panel):
     bl_label = "Live GPU (preview)"
     bl_space_type = "VIEW_3D"
@@ -669,6 +852,7 @@ def draw_panel(layout, context):
     box = layout
     domain = find_live_domain(context)
     col = box.column()
+    col.prop(s, "live_preset")
     if domain is None:
         col.prop(s, "live_resolution")
         box.operator(TURBOFIRE_OT_live_start.bl_idname, icon="PLAY")
@@ -681,8 +865,17 @@ def draw_panel(layout, context):
     if sim:
         box.label(text=f"Grid {sim.N[0]} x {sim.N[1]} x {sim.N[2]}, step {sim.frame}")
     for p in ("live_resolution", "live_fuel", "live_burn_rate", "live_buoyancy", "live_vorticity", "live_flame_vorticity",
-              "live_cooling", "live_smoke_amount", "live_brightness", "live_smoke_density", "live_speed", "live_substeps", "live_pressure_iterations"):
+              "live_cooling", "live_smoke_amount", "live_expansion", "live_emit_duration"):
         col.prop(s, p)
+    col = box.column()
+    col.prop(s, "live_flame_color")
+    col.prop(s, "live_brightness")
+    col.prop(s, "live_smoke_density")
+    col = box.column()
+    for p in ("live_speed", "live_substeps", "live_pressure_iterations"):
+        col.prop(s, p)
+    sc = context.scene
+    box.operator(TURBOFIRE_OT_live_bake.bl_idname, icon="FILE_VOLUME", text=f"Bake to VDB (frames {sc.frame_start}-{sc.frame_end})")
     box.operator(TURBOFIRE_OT_live_remove.bl_idname, icon="TRASH")
 
 
@@ -697,12 +890,18 @@ LIVE_PROPS = dict(
     live_smoke_amount=bpy.props.FloatProperty(name="Smoke Amount", description="How much smoke the fire makes", default=1.0, min=0.0, soft_max=4.0),
     live_brightness=bpy.props.FloatProperty(name="Brightness", default=0.6, min=0.0, soft_max=10.0),
     live_smoke_density=bpy.props.FloatProperty(name="Smoke Density", default=0.5, min=0.0, soft_max=5.0),
+    live_expansion=bpy.props.FloatProperty(name="Expansion", description="Burning gas pushes outwards: a fireball. 0 for normal fire", default=0.0, min=0.0, soft_max=12.0),
+    live_emit_duration=bpy.props.FloatProperty(name="Emit For", description="Seconds the emitter gives off fuel. 0 = all the time; short for an explosion", default=0.0, min=0.0, soft_max=5.0, subtype="TIME_ABSOLUTE", unit="TIME_ABSOLUTE"),
+    live_flame_color=bpy.props.FloatVectorProperty(name="Flame Color", subtype="COLOR", size=3, default=(1.0, 0.38, 0.05), min=0.0, max=1.0),
+    live_preset=bpy.props.EnumProperty(name="Preset", items=PRESET_ITEMS, default="CAMPFIRE", update=_apply_preset,
+                                       description="Set all the settings below for a kind of fire"),
     live_speed=bpy.props.FloatProperty(name="Speed", description="Simulation time per step: 1 = real time at 24 fps", default=1.0, min=0.05, soft_max=3.0),
     live_substeps=bpy.props.IntProperty(name="Substeps", description="Steps per update: more is stabler and slower", default=1, min=1, max=8),
     live_pressure_iterations=bpy.props.IntProperty(name="Pressure Iterations", description="More keeps the flow tighter, costs speed", default=30, min=4, max=200),
 )
 
-classes = (TURBOFIRE_OT_live_start, TURBOFIRE_OT_live_play, TURBOFIRE_OT_live_reset, TURBOFIRE_OT_live_remove, TURBOFIRE_PT_live)
+classes = (TURBOFIRE_OT_live_start, TURBOFIRE_OT_live_play, TURBOFIRE_OT_live_reset, TURBOFIRE_OT_live_remove, TURBOFIRE_OT_live_bake,
+           TURBOFIRE_PT_live)
 
 
 def register():
