@@ -75,10 +75,25 @@ void main(){
 }""",
     ),
     # advect scalars, then emit and burn
-    "advect_scal": dict(
-        samplers=[("vel", "FLOAT_3D"), ("scal", "FLOAT_3D"), ("mask", "FLOAT_3D")],
+    # first half of MacCormack: plain semi-Lagrangian advection of the scalars
+    "advect_sl": dict(
+        samplers=[("vel", "FLOAT_3D"), ("scal", "FLOAT_3D")],
         images=[("dst", "RGBA32F", "WRITE")],
-        consts=[("VEC3", "N"), ("FLOAT", "dt"), ("VEC4", "emit"), ("VEC4", "burn")],
+        consts=[("VEC3", "N"), ("FLOAT", "dt")],
+        src="""
+void main(){
+  ivec3 c = cell(); if (outside(c, N)) return;
+  vec3 p = vec3(c) + 0.5;
+  vec3 q = p - dt * texture(vel, p / N).xyz;
+  vec4 s = texture(scal, q / N);
+  if (any(lessThan(q, vec3(0.0))) || any(greaterThan(q, N))) s = vec4(0.0);
+  imageStore(dst, c, s);
+}""",
+    ),
+    "advect_scal": dict(
+        samplers=[("vel", "FLOAT_3D"), ("scal", "FLOAT_3D"), ("mask", "FLOAT_3D"), ("hat", "FLOAT_3D"), ("solid", "FLOAT_3D")],
+        images=[("dst", "RGBA32F", "WRITE")],
+        consts=[("VEC3", "N"), ("FLOAT", "dt"), ("VEC4", "emit"), ("VEC4", "burn"), ("FLOAT", "sharp")],
         src="""
 // emit = (fuel amount, emit temperature, smoke amount at emitter, time)
 // burn = (burn rate, heat released, smoke from burning, cooling)
@@ -93,8 +108,21 @@ void main(){
   vec3 p = vec3(c) + 0.5;
   vec3 v = texture(vel, p / N).xyz;
   vec3 q = p - dt * v;
-  vec4 s = texture(scal, q / N);
-  if (any(lessThan(q, vec3(0.0, 0.0, 0.0))) || any(greaterThan(q, N))) s = vec4(0.0);   // fresh air comes in from outside
+  vec4 s = texelFetch(hat, c, 0);                   // semi-Lagrangian result
+  bool inside = !(any(lessThan(q, vec3(0.0))) || any(greaterThan(q, N)));
+  if (inside && sharp > 0.0) {
+    // MacCormack: advect the result back, compare with where we started, correct half the error -> sharper detail
+    vec4 back = texture(hat, (p + dt * v) / N);
+    vec4 corr = s + 0.5 * sharp * (texelFetch(scal, c, 0) - back);
+    // limiter: stay between the values the semi-Lagrangian step interpolated from (no new extremes, no ringing)
+    ivec3 b = ivec3(floor(q - 0.5));
+    vec4 lo = vec4(1e9), hi = vec4(-1e9);
+    for (int z = 0; z < 2; z++) for (int y = 0; y < 2; y++) for (int x = 0; x < 2; x++) {
+      vec4 t = texelFetch(scal, clamp(b + ivec3(x, y, z), ivec3(0), ivec3(N) - 1), 0);
+      lo = min(lo, t); hi = max(hi, t);
+    }
+    s = clamp(corr, lo, hi);
+  }
   float m = texelFetch(mask, c, 0).r;
   // flickering emission: the emitter gives off fuel in moving patches
   float n = noise(p * 0.35 + vec3(0.0, 0.0, -emit.w * 3.0)) * 0.7 + noise(p * 0.9 - vec3(0.0, 0.0, emit.w * 5.0)) * 0.3;
@@ -109,6 +137,7 @@ void main(){
   s.x = (s.x + b * burn.z) * exp(-0.08 * dt);       // smoke thins out slowly
   float f = smoothstep(0.0, 0.25, s.z) * smoothstep(0.25, 0.8, s.y);  // flames: where fuel burns
   s.w = max(s.w * exp(-10.0 * dt), f);
+  if (texelFetch(solid, c, 0).r > 0.5) s = vec4(0.0);   // nothing inside colliders
   imageStore(dst, c, max(s, vec4(0.0)));
 }""",
     ),
@@ -172,14 +201,15 @@ void main(){
 }""",
     ),
     "jacobi": dict(
-        samplers=[("prs", "FLOAT_3D"), ("div", "FLOAT_3D")],
+        samplers=[("prs", "FLOAT_3D"), ("div", "FLOAT_3D"), ("solid", "FLOAT_3D")],
         images=[("dst", "R32F", "WRITE")],
         consts=[("VEC3", "N")],
         src="""
-// floor: zero pressure gradient; open sides and top: pressure 0
+// floor and colliders: zero pressure gradient; open sides and top: pressure 0
 float P(ivec3 c, float pc) {
   if (c.z < 0) return pc;
   if (outside(c, N)) return 0.0;
+  if (texelFetch(solid, c, 0).r > 0.5) return pc;
   return texelFetch(prs, c, 0).r;
 }
 void main(){
@@ -191,13 +221,14 @@ void main(){
 }""",
     ),
     "project": dict(
-        samplers=[("vel", "FLOAT_3D"), ("prs", "FLOAT_3D")],
+        samplers=[("vel", "FLOAT_3D"), ("prs", "FLOAT_3D"), ("solid", "FLOAT_3D")],
         images=[("dst", "RGBA32F", "WRITE")],
         consts=[("VEC3", "N")],
         src="""
 float P(ivec3 c, float pc) {
   if (c.z < 0) return pc;
   if (outside(c, N)) return 0.0;
+  if (texelFetch(solid, c, 0).r > 0.5) return pc;
   return texelFetch(prs, c, 0).r;
 }
 void main(){
@@ -208,6 +239,7 @@ void main(){
                 P(c + ivec3(0,0,1), pc) - P(c - ivec3(0,0,1), pc)) * 0.5;
   vec3 v = texelFetch(vel, c, 0).xyz - g;
   if (c.z == 0) v.z = max(v.z, 0.0);
+  if (texelFetch(solid, c, 0).r > 0.5) v = vec3(0.0);
   imageStore(dst, c, vec4(v, 0.0));
 }""",
     ),
@@ -307,11 +339,12 @@ def shaders():
 
 
 # ---------------------------------------------------------------- simulation
-def _surface_points(objs, count=60000, seed=1):
-    """Area-weighted random points on the evaluated surface of the emitters, in each object's local space"""
+def _surface_points(objs, voxel, seed=1):
+    """Area-weighted random points on the evaluated surface of the objects, in each object's local space.
+    About 6 points per voxel-sized patch of surface, so the shell has no holes at any resolution"""
     rng = np.random.default_rng(seed)
     deps = bpy.context.evaluated_depsgraph_get()
-    tris, owners = [], []
+    tris, owners, areas = [], [], []
     for o in objs:
         me = o.evaluated_get(deps).to_mesh()
         me.calc_loop_triangles()
@@ -319,12 +352,18 @@ def _surface_points(objs, count=60000, seed=1):
         me.vertices.foreach_get("co", co)
         idx = np.empty(len(me.loop_triangles) * 3, np.int32)
         me.loop_triangles.foreach_get("vertices", idx)
-        tris.append(co.reshape(-1, 3)[idx.reshape(-1, 3)])
+        tl = co.reshape(-1, 3)[idx.reshape(-1, 3)]
+        tw = tl @ np.array(o.matrix_world.to_3x3(), np.float32).T          # world size counts, not local
+        tris.append(tl)
+        areas.append(0.5 * np.linalg.norm(np.cross(tw[:, 1] - tw[:, 0], tw[:, 2] - tw[:, 0]), axis=1))
         owners.append(np.full(len(idx) // 3, len(owners)))
         o.evaluated_get(deps).to_mesh_clear()
     t = np.concatenate(tris)
     own = np.concatenate(owners)
-    area = 0.5 * np.linalg.norm(np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]), axis=1)
+    area = np.concatenate(areas)
+    if len(t) == 0 or area.sum() <= 0:
+        return np.zeros((0, 3), np.float32), np.zeros(0, int)
+    count = int(np.clip(area.sum() / (voxel * voxel) * 6, 4000, 600000))
     pick = rng.choice(len(t), size=count, p=area / area.sum())
     u, v = rng.random((2, count))
     flip = u + v > 1
@@ -335,16 +374,19 @@ def _surface_points(objs, count=60000, seed=1):
 
 
 class LiveSim:
-    def __init__(self, domain, emitters, s):
+    def __init__(self, domain, emitters, s, colliders=()):
         self.domain_name = domain.name
         self.emitter_names = [o.name for o in emitters]
+        self.collider_names = [o.name for o in colliders]
         bb = [Vector(c) for c in domain.bound_box]
         self.bmin = Vector((min(c.x for c in bb), min(c.y for c in bb), min(c.z for c in bb)))
         self.bsize = Vector((max(c.x for c in bb), max(c.y for c in bb), max(c.z for c in bb))) - self.bmin
         longest = max(self.bsize)
         self.N = tuple(max(8, int(round(s.live_resolution * d / longest / GROUP)) * GROUP) for d in self.bsize)
         self.Nf = tuple(float(n) for n in self.N)
-        self.points_local, self.points_owner = _surface_points(emitters)
+        vox = min(self.bsize[i] / self.N[i] for i in range(3)) * max(domain.matrix_world.to_scale())
+        self.points_local, self.points_owner = _surface_points(emitters, vox)
+        self.cpoints_local, self.cpoints_owner = _surface_points(colliders, vox, seed=2) if colliders else (None, None)
         self.tex = {}
         self.frame = 0
         self.time = 0.0
@@ -352,8 +394,8 @@ class LiveSim:
 
     def _alloc(self):
         n = self.N
-        for k, fmt in (("vel", "RGBA32F"), ("vel2", "RGBA32F"), ("scal", "RGBA32F"), ("scal2", "RGBA32F"),
-                       ("crl", "RGBA32F"), ("mask", "R32F"), ("div", "R32F"), ("p", "R32F"), ("p2", "R32F")):
+        for k, fmt in (("vel", "RGBA32F"), ("vel2", "RGBA32F"), ("scal", "RGBA32F"), ("scal2", "RGBA32F"), ("hat", "RGBA32F"),
+                       ("crl", "RGBA32F"), ("mask", "R32F"), ("solid", "R32F"), ("div", "R32F"), ("p", "R32F"), ("p2", "R32F")):
             t = gpu.types.GPUTexture(n, format=fmt)
             t.clear(format="FLOAT", value=(0.0, 0.0, 0.0, 0.0) if fmt.startswith("RGBA") else (0.0,))
             t.filter_mode(True)
@@ -384,17 +426,20 @@ class LiveSim:
                 sh.uniform_float(nm, val)
         return sh
 
-    def _upload_points(self):
-        """Emitter points (world -> domain voxel coords) as an RGBA32F 2D texture"""
+    def _upload_points(self, names=None, local=None, owner=None, key="pts"):
+        """Surface points of the emitters (or colliders), world -> domain voxel coords, as an RGBA32F 2D texture.
+        Re-done every step, so moving objects are followed"""
+        if names is None:
+            names, local, owner = self.emitter_names, self.points_local, self.points_owner
         domain = bpy.data.objects[self.domain_name]
         to_dom = domain.matrix_world.inverted()
         out = []
-        for i, name in enumerate(self.emitter_names):
+        for i, name in enumerate(names):
             o = bpy.data.objects.get(name)
             if o is None:
                 continue
             m = np.array(to_dom @ o.matrix_world, dtype=np.float32)
-            p = self.points_local[self.points_owner == i]
+            p = local[owner == i]
             p = p @ m[:3, :3].T + m[:3, 3]
             out.append(p)
         pts = np.concatenate(out) if out else np.zeros((1, 3), np.float32)
@@ -403,7 +448,7 @@ class LiveSim:
         h = (len(vox) + w - 1) // w
         buf = np.zeros((h * w, 4), np.float32)
         buf[: len(vox), :3] = vox
-        self.tex["pts"] = gpu.types.GPUTexture((w, h), format="RGBA32F", data=gpu.types.Buffer("FLOAT", h * w * 4, buf.ravel()))
+        self.tex[key] = gpu.types.GPUTexture((w, h), format="RGBA32F", data=gpu.types.Buffer("FLOAT", h * w * 4, buf.ravel()))
         return len(vox), w
 
     def step(self, s, dt):
@@ -414,20 +459,26 @@ class LiveSim:
         count, width = self._upload_points()
         D(self._run("splat", samplers=[("pts", "pts")], images=[("dst", "mask")], N=N, count=count, width=width),
           (count + 63) // 64, 1, 1)
+        D(self._run("clear", images=[("dst", "solid")], N=N), *g)
+        if self.collider_names:
+            count, width = self._upload_points(self.collider_names, self.cpoints_local, self.cpoints_owner, "cpts")
+            D(self._run("splat", samplers=[("pts", "cpts")], images=[("dst", "solid")], N=N, count=count, width=width),
+              (count + 63) // 64, 1, 1)
         scale = max(N) / 64.0  # forces are tuned at 64 voxels; keep the look when the resolution changes
         D(self._run("advect_vel", samplers=[("vel", "vel")], images=[("dst", "vel2")], N=N, dt=dt, damp=0.998), *g)
         on = 1.0 if s.live_emit_duration <= 0.0 or self.time < s.live_emit_duration else 0.0   # burst: emit only at the start
-        D(self._run("advect_scal", samplers=[("vel", "vel2"), ("scal", "scal"), ("mask", "mask")], images=[("dst", "scal2")],
-                    N=N, dt=dt, emit=(s.live_fuel * on, on, 0.05 * on, self.time), burn=(s.live_burn_rate, 0.6, 0.25 * s.live_smoke_amount, s.live_cooling)), *g)
+        D(self._run("advect_sl", samplers=[("vel", "vel2"), ("scal", "scal")], images=[("dst", "hat")], N=N, dt=dt), *g)
+        D(self._run("advect_scal", samplers=[("vel", "vel2"), ("scal", "scal"), ("mask", "mask"), ("hat", "hat"), ("solid", "solid")],
+                    images=[("dst", "scal2")], N=N, dt=dt, sharp=s.live_sharpness, emit=(s.live_fuel * on, on, 0.05 * on, self.time), burn=(s.live_burn_rate, 0.6, 0.25 * s.live_smoke_amount, s.live_cooling)), *g)
         D(self._run("curl", samplers=[("vel", "vel2")], images=[("dst", "crl")], N=N), *g)
         D(self._run("forces", samplers=[("vel", "vel2"), ("scal", "scal2"), ("crl", "crl"), ("mask", "mask")], images=[("dst", "vel")],
                     N=N, dt=dt, frc=(s.live_buoyancy * scale, 2.0 * scale, s.live_vorticity * scale, s.live_flame_vorticity * scale)), *g)
         D(self._run("divergence", samplers=[("vel", "vel"), ("scal", "scal2")], images=[("dst", "div")], N=N, expansion=s.live_expansion * scale), *g)
         a, b = "p", "p2"
         for _ in range(s.live_pressure_iterations):
-            D(self._run("jacobi", samplers=[("prs", a), ("div", "div")], images=[("dst", b)], N=N), *g)
+            D(self._run("jacobi", samplers=[("prs", a), ("div", "div"), ("solid", "solid")], images=[("dst", b)], N=N), *g)
             a, b = b, a
-        D(self._run("project", samplers=[("vel", "vel"), ("prs", a)], images=[("dst", "vel2")], N=N), *g)
+        D(self._run("project", samplers=[("vel", "vel"), ("prs", a), ("solid", "solid")], images=[("dst", "vel2")], N=N), *g)
         self.tex["vel"], self.tex["vel2"] = self.tex["vel2"], self.tex["vel"]
         self.tex["scal"], self.tex["scal2"] = self.tex["scal2"], self.tex["scal"]
         self.frame += 1
@@ -529,6 +580,45 @@ def _tick():
     return 1.0 / 30.0
 
 
+def _objs(domain, key):
+    return [bpy.data.objects[n] for n in domain.get(key, []) if n in bpy.data.objects]
+
+
+def fit_domain(domain, s):
+    """(Re)build the domain box around its emitters: Width x the emitters' size around them, Height x above them"""
+    from .fire import _world_bounds
+
+    emitters = _objs(domain, "emitters")
+    if not emitters:
+        return
+    bpy.context.view_layer.update()
+    lo, hi = _world_bounds(emitters)
+    span = max(*(hi - lo), 0.1)
+    c = (lo + hi) / 2
+    half = span * s.live_width * 0.5 + span * 0.5
+    z0, z1 = lo.z - span * 0.25, hi.z + span * s.live_height
+    mesh = domain.data
+    mesh.clear_geometry()
+    mesh.from_pydata([(x, y, z) for z in (z0 - c.z, z1 - c.z) for y in (-half, half) for x in (-half, half)],
+                     [(0, 1), (1, 3), (3, 2), (2, 0), (4, 5), (5, 7), (7, 6), (6, 4), (0, 4), (1, 5), (2, 6), (3, 7)], [])
+    domain.matrix_world = Matrix.Translation(c)
+    bpy.context.view_layer.update()
+
+
+def new_sim(domain, s, refit=False):
+    """A fresh simulation for this domain (replaces the running one)"""
+    if refit:
+        fit_domain(domain, s)
+    emitters = _objs(domain, "emitters")
+    old = SIMS.pop(domain.name, None)
+    if old:
+        old.free()
+    if not emitters:
+        return None
+    sim = SIMS[domain.name] = LiveSim(domain, emitters, s, _objs(domain, "colliders"))
+    return sim
+
+
 def find_live_domain(context):
     ob = context.active_object
     if ob and ob.get(LIVE_TAG):
@@ -543,10 +633,7 @@ def find_live_domain(context):
 def _sim_for(domain, context):
     sim = SIMS.get(domain.name)
     if sim is None:  # e.g. after reloading the file: rebuild from the stored emitter list
-        emitters = [bpy.data.objects[n] for n in domain.get("emitters", []) if n in bpy.data.objects]
-        if not emitters:
-            return None
-        sim = SIMS[domain.name] = LiveSim(domain, emitters, context.scene.turbo_fire)
+        sim = new_sim(domain, context.scene.turbo_fire)
     return sim
 
 
@@ -561,32 +648,19 @@ class TURBOFIRE_OT_live_start(bpy.types.Operator):
         return context.mode == "OBJECT" and any(o.type == "MESH" for o in context.selected_objects)
 
     def execute(self, context):
-        from .fire import _world_bounds
-
         s = context.scene.turbo_fire
         emitters = [o for o in context.selected_objects if o.type == "MESH" and not o.get(LIVE_TAG)]
         if not emitters:
             self.report({"WARNING"}, "Select at least one mesh")
             return {"CANCELLED"}
-        context.view_layer.update()
-        lo, hi = _world_bounds(emitters)
-        span = max(*(hi - lo), 0.1)
-        c = (lo + hi) / 2
-        half = span * 1.25
-        z0, z1 = lo.z - span * 0.25, hi.z + span * s.height
-        mesh = bpy.data.meshes.new("TurboFireLive")
-        mesh.from_pydata([(x, y, z) for z in (z0 - c.z, z1 - c.z) for y in (-half, half) for x in (-half, half)],
-                         [(0, 1), (1, 3), (3, 2), (2, 0), (4, 5), (5, 7), (7, 6), (6, 4), (0, 4), (1, 5), (2, 6), (3, 7)], [])
-        domain = bpy.data.objects.new(f"{emitters[0].name}_LiveFire", mesh)
-        domain.location = c
+        domain = bpy.data.objects.new(f"{emitters[0].name}_LiveFire", bpy.data.meshes.new("TurboFireLive"))
         context.collection.objects.link(domain)
         domain[LIVE_TAG] = True
         domain["emitters"] = [o.name for o in emitters]
         domain.hide_render = True
         for o in emitters:
             o[LIVE_TAG + "_emitter"] = domain.name
-        context.view_layer.update()
-        SIMS[domain.name] = LiveSim(domain, emitters, s)
+        new_sim(domain, s, refit=True)
         _ensure_draw_handler()
         bpy.ops.object.select_all(action="DESELECT")
         domain.select_set(True)
@@ -625,7 +699,7 @@ class TURBOFIRE_OT_live_play(bpy.types.Operator):
 class TURBOFIRE_OT_live_reset(bpy.types.Operator):
     bl_idname = "turbo_fire.live_reset"
     bl_label = "Restart"
-    bl_description = "Clear the live simulation and start from nothing (also applies a new resolution)"
+    bl_description = "Clear the live simulation and start from nothing (also applies a new resolution, domain size and colliders)"
 
     @classmethod
     def poll(cls, context):
@@ -633,12 +707,7 @@ class TURBOFIRE_OT_live_reset(bpy.types.Operator):
 
     def execute(self, context):
         domain = find_live_domain(context)
-        emitters = [bpy.data.objects[n] for n in domain.get("emitters", []) if n in bpy.data.objects]
-        old = SIMS.pop(domain.name, None)
-        if old:
-            old.free()
-        if emitters:
-            SIMS[domain.name] = LiveSim(domain, emitters, context.scene.turbo_fire)
+        new_sim(domain, context.scene.turbo_fire, refit=True)
         _ensure_draw_handler()
         _redraw()
         return {"FINISHED"}
@@ -707,11 +776,10 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
         self.s = scene.turbo_fire
         self.domain = find_live_domain(context)
         _PLAYING.discard(self.domain.name)
-        emitters = [bpy.data.objects[n] for n in self.domain.get("emitters", []) if n in bpy.data.objects]
-        if not emitters:
+        self.sim = new_sim(self.domain, self.s)
+        if self.sim is None:
             self.report({"ERROR"}, "The emitters of this fire are gone")
             return {"CANCELLED"}
-        self.sim = SIMS[self.domain.name] = LiveSim(self.domain, emitters, self.s)
         self.folder = os.path.join(_cache_dir(self.domain.name), "vdb")
         os.makedirs(self.folder, exist_ok=True)
         for f in os.listdir(self.folder):          # only our own frames
@@ -763,9 +831,47 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
         return {"FINISHED"}
 
 
-def _baked_volume(domain, sim, first_file, frame_start, count, s):
-    from .fire import _fire_material
+def _live_material(name, s, voxel):
+    """Principled Volume for the baked grids. Colour follows the heat (dark red -> flame colour), brightness is
+    heat^3 x flame. Colours are saturated on purpose: Blender's default AgX view turns bright orange into pale peach"""
+    mat = bpy.data.materials.new(name)
+    mat.use_nodes = True
+    nt = mat.node_tree
+    nt.nodes.clear()
+    N, L = nt.nodes.new, nt.links.new
+    out = N("ShaderNodeOutputMaterial"); out.location = (700, 0)
+    vol = N("ShaderNodeVolumePrincipled"); vol.location = (400, 0)
+    vol.name = vol.label = "TF Smoke Density"
+    vol.inputs["Density"].default_value = s.live_smoke_density / max(voxel, 1e-6) * 0.6
+    vol.inputs["Color"].default_value = (0.12, 0.12, 0.13, 1.0)
 
+    def attr(nm, y):
+        a = N("ShaderNodeAttribute"); a.attribute_type = "GEOMETRY"; a.attribute_name = nm; a.location = (-700, y)
+        return a.outputs["Fac"]
+
+    heat, flame = attr("temperature", -100), attr("flame", -400)
+    ramp = N("ShaderNodeValToRGB"); ramp.location = (-250, 0)
+    ramp.name = ramp.label = "TF Flame Color"
+    c = s.live_flame_color
+    el = ramp.color_ramp.elements
+    el[0].position, el[0].color = 0.15, (*[0.5 * x ** 3 for x in c], 1.0)    # cooling gas: dark, deep
+    el[1].position, el[1].color = 1.0, (*[x ** 1.1 for x in c], 1.0)         # hottest: the flame colour
+    mid = el.new(0.55); mid.color = (*[x ** 2.2 for x in c], 1.0)
+    L(heat, ramp.inputs["Fac"])
+    cube = N("ShaderNodeMath"); cube.operation = "POWER"; cube.location = (-450, -300); cube.inputs[1].default_value = 3.0
+    L(heat, cube.inputs[0])
+    mul = N("ShaderNodeMath"); mul.operation = "MULTIPLY"; mul.location = (-250, -300)
+    L(cube.outputs[0], mul.inputs[0]); L(flame, mul.inputs[1])
+    strength = N("ShaderNodeMath"); strength.operation = "MULTIPLY"; strength.location = (-50, -300)
+    strength.name = strength.label = "TF Flame Strength"
+    L(mul.outputs[0], strength.inputs[0]); strength.inputs[1].default_value = s.live_brightness * 5.0
+    L(ramp.outputs["Color"], vol.inputs["Emission Color"])
+    L(strength.outputs[0], vol.inputs["Emission Strength"])
+    L(vol.outputs["Volume"], out.inputs["Volume"])
+    return mat
+
+
+def _baked_volume(domain, sim, first_file, frame_start, count, s):
     name = domain.name.replace("_LiveFire", "") + "_Baked"
     vol = bpy.data.objects.get(name)
     if vol is None or vol.type != "VOLUME":
@@ -782,11 +888,7 @@ def _baked_volume(domain, sim, first_file, frame_start, count, s):
     vs = sim.voxel_size()
     vol.matrix_world = domain.matrix_world @ Matrix.Translation(sim.bmin + vs * 0.5)   # VDB voxel i sits at i * voxel size
     vol[LIVE_TAG + "_baked"] = domain.name
-    mat = _fire_material(name, s.live_brightness * 6.0, s.live_smoke_density / max(min(vs), 1e-6) * 0.6)
-    ramp = next(n for n in mat.node_tree.nodes if n.type == "VALTORGB")
-    c = s.live_flame_color
-    ramp.color_ramp.elements[1].color = (c[0] * 0.5, c[1] * 0.16, c[2] * 0.1, 1.0)   # embers: a darker, redder flame colour
-    ramp.color_ramp.elements[2].color = (*c, 1.0)                                    # flames end on the flame colour, not white
+    mat = _live_material(name, s, min(vs) * max(domain.matrix_world.to_scale()))
     old = vol.data.materials[:]
     vol.data.materials.clear()
     vol.data.materials.append(mat)
@@ -796,27 +898,56 @@ def _baked_volume(domain, sim, first_file, frame_start, count, s):
     return vol
 
 
+# ---------------------------------------------------------------- colliders
+class TURBOFIRE_OT_live_colliders(bpy.types.Operator):
+    bl_idname = "turbo_fire.live_colliders"
+    bl_label = "Use Selected as Colliders"
+    bl_description = "Fire and smoke flow around the selected meshes (they can move). Select the meshes, then the fire domain last"
+    bl_options = {"REGISTER", "UNDO"}
+    clear: bpy.props.BoolProperty(default=False, options={"SKIP_SAVE"})
+
+    @classmethod
+    def poll(cls, context):
+        return find_live_domain(context) is not None
+
+    def execute(self, context):
+        domain = find_live_domain(context)
+        if self.clear:
+            domain["colliders"] = []
+        else:
+            skip = set(domain.get("emitters", [])) | {domain.name}
+            new = [o.name for o in context.selected_objects if o.type == "MESH" and o.name not in skip and not o.get(LIVE_TAG)]
+            if not new:
+                self.report({"WARNING"}, "Select the collider meshes (not the burning ones), then the fire domain")
+                return {"CANCELLED"}
+            domain["colliders"] = sorted(set(domain.get("colliders", [])) | set(new))
+        new_sim(domain, context.scene.turbo_fire)
+        _redraw()
+        return {"FINISHED"}
+
+
 # ---------------------------------------------------------------- presets
+QUALITY = {"DRAFT": 64, "MID": 128, "HIGH": 192, "ULTRA": 256}
 PRESETS = {
-    "CAMPFIRE": dict(live_fuel=1.0, live_burn_rate=1.6, live_buoyancy=12.0, live_vorticity=2.0, live_flame_vorticity=8.0, live_cooling=1.2,
+    "CAMPFIRE": dict(live_width=1.5, live_height=4.0, live_fuel=1.0, live_burn_rate=1.6, live_buoyancy=12.0, live_vorticity=2.0, live_flame_vorticity=8.0, live_cooling=1.2,
                      live_smoke_amount=1.0, live_brightness=0.6, live_smoke_density=0.5, live_expansion=0.0, live_emit_duration=0.0,
                      live_flame_color=(1.0, 0.38, 0.05)),
-    "TORCH": dict(live_fuel=1.5, live_burn_rate=1.0, live_buoyancy=16.0, live_vorticity=1.0, live_flame_vorticity=5.0, live_cooling=1.6,
+    "TORCH": dict(live_width=1.0, live_height=5.0, live_fuel=1.5, live_burn_rate=1.0, live_buoyancy=16.0, live_vorticity=1.0, live_flame_vorticity=5.0, live_cooling=1.6,
                   live_smoke_amount=0.5, live_brightness=0.7, live_smoke_density=0.35, live_expansion=0.0, live_emit_duration=0.0,
                   live_flame_color=(1.0, 0.42, 0.08)),
-    "CANDLE": dict(live_fuel=0.8, live_burn_rate=0.6, live_buoyancy=10.0, live_vorticity=0.0, live_flame_vorticity=0.5, live_cooling=2.5,
+    "CANDLE": dict(live_width=1.0, live_height=4.0, live_fuel=0.8, live_burn_rate=0.6, live_buoyancy=10.0, live_vorticity=0.0, live_flame_vorticity=0.5, live_cooling=2.5,
                    live_smoke_amount=0.1, live_brightness=0.8, live_smoke_density=0.2, live_expansion=0.0, live_emit_duration=0.0,
                    live_flame_color=(1.0, 0.55, 0.15)),
-    "INFERNO": dict(live_fuel=2.5, live_burn_rate=1.2, live_buoyancy=20.0, live_vorticity=4.0, live_flame_vorticity=12.0, live_cooling=0.9,
+    "INFERNO": dict(live_width=2.0, live_height=5.0, live_fuel=2.5, live_burn_rate=1.2, live_buoyancy=20.0, live_vorticity=4.0, live_flame_vorticity=12.0, live_cooling=0.9,
                     live_smoke_amount=2.5, live_brightness=0.7, live_smoke_density=0.7, live_expansion=0.5, live_emit_duration=0.0,
                     live_flame_color=(1.0, 0.33, 0.04)),
-    "EXPLOSION": dict(live_fuel=2.5, live_burn_rate=0.7, live_buoyancy=10.0, live_vorticity=4.0, live_flame_vorticity=8.0, live_cooling=0.6,
+    "EXPLOSION": dict(live_width=4.0, live_height=5.0, live_fuel=2.5, live_burn_rate=0.7, live_buoyancy=10.0, live_vorticity=4.0, live_flame_vorticity=8.0, live_cooling=0.6,
                       live_smoke_amount=1.0, live_brightness=1.2, live_smoke_density=0.4, live_expansion=1.2, live_emit_duration=0.5,
                       live_flame_color=(1.0, 0.36, 0.05)),
-    "SMOKE": dict(live_fuel=0.6, live_burn_rate=0.4, live_buoyancy=8.0, live_vorticity=3.0, live_flame_vorticity=0.0, live_cooling=4.0,
+    "SMOKE": dict(live_width=2.0, live_height=6.0, live_fuel=0.6, live_burn_rate=0.4, live_buoyancy=8.0, live_vorticity=3.0, live_flame_vorticity=0.0, live_cooling=4.0,
                   live_smoke_amount=4.0, live_brightness=0.0, live_smoke_density=0.9, live_expansion=0.0, live_emit_duration=0.0,
                   live_flame_color=(1.0, 0.38, 0.05)),
-    "GAS": dict(live_fuel=1.2, live_burn_rate=1.8, live_buoyancy=14.0, live_vorticity=1.0, live_flame_vorticity=6.0, live_cooling=1.8,
+    "GAS": dict(live_width=1.0, live_height=4.0, live_fuel=1.2, live_burn_rate=1.8, live_buoyancy=14.0, live_vorticity=1.0, live_flame_vorticity=6.0, live_cooling=1.8,
                 live_smoke_amount=0.0, live_brightness=0.45, live_smoke_density=0.2, live_expansion=0.0, live_emit_duration=0.0,
                 live_flame_color=(0.15, 0.45, 1.0)),
 }
@@ -829,9 +960,21 @@ PRESET_ITEMS = [("CAMPFIRE", "Campfire", "Steady fire with some smoke"), ("TORCH
 def _apply_preset(self, context):
     for k, v in PRESETS[self.live_preset].items():
         setattr(self, k, v)
-    for name in list(SIMS):                        # start the running fires again with the new look
-        SIMS[name].reset()
+    _restart_all(self)
+
+
+def _restart_all(s, context=None):
+    """Settings that change the grid (resolution, size): rebuild the running fires"""
+    for name in list(SIMS):
+        dom = bpy.data.objects.get(name)
+        if dom:
+            new_sim(dom, s, refit=True)
     _redraw()
+
+
+def _set_quality(self, context):
+    self.live_resolution = QUALITY[self.live_quality]
+    _restart_all(self)
 
 
 class TURBOFIRE_PT_live(bpy.types.Panel):
@@ -853,8 +996,11 @@ def draw_panel(layout, context):
     domain = find_live_domain(context)
     col = box.column()
     col.prop(s, "live_preset")
+    box.row().prop(s, "live_quality", expand=True)
     if domain is None:
-        col.prop(s, "live_resolution")
+        col = box.column()
+        col.prop(s, "live_width")
+        col.prop(s, "live_height")
         box.operator(TURBOFIRE_OT_live_start.bl_idname, icon="PLAY")
         return
     sim = SIMS.get(domain.name)
@@ -864,9 +1010,18 @@ def draw_panel(layout, context):
     row.operator(TURBOFIRE_OT_live_reset.bl_idname, icon="FILE_REFRESH")
     if sim:
         box.label(text=f"Grid {sim.N[0]} x {sim.N[1]} x {sim.N[2]}, step {sim.frame}")
-    for p in ("live_resolution", "live_fuel", "live_burn_rate", "live_buoyancy", "live_vorticity", "live_flame_vorticity",
-              "live_cooling", "live_smoke_amount", "live_expansion", "live_emit_duration"):
+    for p in ("live_resolution", "live_width", "live_height"):
         col.prop(s, p)
+    col = box.column()
+    for p in ("live_fuel", "live_burn_rate", "live_buoyancy", "live_vorticity", "live_flame_vorticity",
+              "live_cooling", "live_smoke_amount", "live_expansion", "live_emit_duration", "live_sharpness"):
+        col.prop(s, p)
+    cols = domain.get("colliders", [])
+    row = box.row(align=True)
+    row.operator(TURBOFIRE_OT_live_colliders.bl_idname, icon="MOD_PHYSICS",
+                 text=f"Colliders: {len(cols)}" if cols else "Use Selected as Colliders")
+    if cols:
+        row.operator(TURBOFIRE_OT_live_colliders.bl_idname, text="", icon="X").clear = True
     col = box.column()
     col.prop(s, "live_flame_color")
     col.prop(s, "live_brightness")
@@ -895,12 +1050,22 @@ LIVE_PROPS = dict(
     live_flame_color=bpy.props.FloatVectorProperty(name="Flame Color", subtype="COLOR", size=3, default=(1.0, 0.38, 0.05), min=0.0, max=1.0),
     live_preset=bpy.props.EnumProperty(name="Preset", items=PRESET_ITEMS, default="CAMPFIRE", update=_apply_preset,
                                        description="Set all the settings below for a kind of fire"),
+    live_width=bpy.props.FloatProperty(name="Domain Width", description="Room beside the emitters, in emitter sizes. Restart to apply",
+                                       default=1.5, min=0.2, soft_max=6.0),
+    live_height=bpy.props.FloatProperty(name="Domain Height", description="Room above the emitters, in emitter sizes. Restart to apply",
+                                        default=4.0, min=0.5, soft_max=12.0),
+    live_sharpness=bpy.props.FloatProperty(name="Sharpness", description="Keeps small detail in flames and smoke (MacCormack advection). 0 = softer, cheaper",
+                                           default=1.0, min=0.0, max=1.0, subtype="FACTOR"),
+    live_quality=bpy.props.EnumProperty(name="Quality", items=[("DRAFT", "Draft", "64 voxels"), ("MID", "Mid", "128 voxels"),
+                                        ("HIGH", "High", "192 voxels"), ("ULTRA", "Ultra", "256 voxels")], default="MID", update=_set_quality,
+                                        description="Grid resolution along the longest side of the domain"),
     live_speed=bpy.props.FloatProperty(name="Speed", description="Simulation time per step: 1 = real time at 24 fps", default=1.0, min=0.05, soft_max=3.0),
     live_substeps=bpy.props.IntProperty(name="Substeps", description="Steps per update: more is stabler and slower", default=1, min=1, max=8),
     live_pressure_iterations=bpy.props.IntProperty(name="Pressure Iterations", description="More keeps the flow tighter, costs speed", default=30, min=4, max=200),
 )
 
 classes = (TURBOFIRE_OT_live_start, TURBOFIRE_OT_live_play, TURBOFIRE_OT_live_reset, TURBOFIRE_OT_live_remove, TURBOFIRE_OT_live_bake,
+           TURBOFIRE_OT_live_colliders,
            TURBOFIRE_PT_live)
 
 
