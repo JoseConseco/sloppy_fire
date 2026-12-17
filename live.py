@@ -335,7 +335,8 @@ void main(){
     P = vec4(p, life);
     V = vec4(d * birth.x * (0.4 + 0.6 * rnd(i + 0.5)) + texture(vel, p / N).xyz, life);
   } else if (P.w > 0.0) {
-    vec3 fv = texture(vel, P.xyz / N).xyz;
+    bool inBox = all(greaterThanEqual(P.xyz, vec3(0.0))) && all(lessThanEqual(P.xyz, N));
+    vec3 fv = inBox ? texture(vel, P.xyz / N).xyz : vec3(0.0);   // outside the box: still air, the particle flies on
     V.xyz += (fv - V.xyz) * min(1.0, motion.x * dt);
     V.z -= motion.y * dt;
     if (motion.z > 0.0) {
@@ -345,8 +346,9 @@ void main(){
     P.xyz += V.xyz * dt;
     P.w -= dt;
     if (P.z < 0.0) { P.z = 0.0; V.z = abs(V.z) * 0.35; V.xy *= 0.7; }          // bounce off the floor
-    if (any(lessThan(P.xyz, vec3(-1.0))) || any(greaterThan(P.xyz, N + 1.0))) P.w = 0.0;
-    else if (texture(solid, P.xyz / N).r > 0.5) {                           // hit a collider: bounce off its surface
+    vec3 far = N * 2.0 + 16.0;                                               // far outside the box: drop it
+    if (any(lessThan(P.xyz, -far)) || any(greaterThan(P.xyz, N + far))) P.w = 0.0;
+    else if (inBox && texture(solid, P.xyz / N).r > 0.5) {                           // hit a collider: bounce off its surface
       vec3 e = vec3(1.0, 0.0, 0.0);
       vec3 g = vec3(texture(solid, (P.xyz + e.xyy) / N).r - texture(solid, (P.xyz - e.xyy) / N).r,
                     texture(solid, (P.xyz + e.yxy) / N).r - texture(solid, (P.xyz - e.yxy) / N).r,

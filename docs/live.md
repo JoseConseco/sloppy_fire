@@ -174,6 +174,5 @@ The `velocity` grid gives the baked fire motion blur. Turn on `Motion Blur` in t
 ## Good to know
 
 - The live fire needs a graphics card that runs Blender's compute shaders. It was tested on an NVIDIA RTX 3060 with Blender 5.2.
-- Sparks disappear when they leave the box.
 - The fire follows moving emitters, but not deforming ones (for example a mesh bent by an armature).
 - Very thin colliders can leak. Give them some thickness.
