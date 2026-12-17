@@ -464,6 +464,8 @@ struct TFLights {
   vec4 dir[4];     // Spot / Area axis (where it shines), w: cos of the cone edge, -2 = no cone
   vec4 col[4];     // colour x strength x gain (Point: / 4 pi, divided by distance^2 in the shader), w: spot blend
   vec4 misc;       // x: number of lamps, y: edge fade (part of the box), z: coloured smoke on
+  vec4 fx;         // x: density contrast, y: emission mask (0 off, 1 density, 2 temperature, 3 flame), z: mask amount, w: transmitted light
+  vec4 tcol;       // transmitted light colour
 };
 """
 DRAW_FRAG = """
@@ -478,7 +480,7 @@ vec3 lamps(vec3 p, vec4 T) {
   vec3 wp = (U.model * vec4(p, 1.0)).xyz, sum = vec3(0.0);
   for (int i = 0; i < 4; i++) {
     if (float(i) >= U.misc.x) break;
-    vec3 c = U.col[i].rgb * T[i];
+    vec3 c = U.col[i].rgb * T[i] * mix(vec3(1.0), U.tcol.rgb, (1.0 - T[i]) * U.fx.w);   // light through thick smoke takes a colour
     if (U.pos[i].w > 1.5) { sum += c; continue; }                // Sun (or the key light): no falloff
     vec3 d = U.pos[i].xyz - wp;
     float d2 = max(dot(d, d), 0.04);
@@ -521,6 +523,7 @@ void main(){
   for (int i = 0; i < 1024 && t < tf && T > 0.01; i++) {
     vec4 s = texture(scal, ro + rd * t) * edge(ro + rd * t);
     float sigma = s.x * look.y;
+    if (U.fx.x > 0.0) sigma *= pow(s.x / (s.x + 0.15), U.fx.x * 3.0);           // density contrast: thin smoke fades, crisp surfaces
     float a = 1.0 - exp(-sigma * sv);
     vec3 P = ro + rd * t;
     vec4 L = texture(lit, P);
@@ -545,6 +548,10 @@ void main(){
       fc = rc.rgb * rc.a * 1.6;
     }
     vec3 emit = fc * (s.w * s.w + 0.15 * s.y * s.y) * look.x * sv;
+    if (U.fx.y > 0.5) {                                                         // emission mask: glow only where it is dense / hot / burning
+      float m = U.fx.y < 1.5 ? s.x * 2.0 : (U.fx.y < 2.5 ? s.y : s.w * 1.5);
+      emit *= mix(1.0, clamp(m, 0.0, 1.0), U.fx.z);
+    }
     col += T * smoke;
     glow += T * emit;
     T *= 1.0 - a;
@@ -1143,19 +1150,22 @@ def _dummy3d():
     return _DUMMY["t"]
 
 
+MASK_MODES = ("NONE", "DENSITY", "TEMPERATURE", "FLAME")
 _UBOS = {}   # one uniform buffer per fire, kept alive: freeing it while the GPU still reads it crashes Blender
 
 
-def _lights_ubo(key, box, lights, edge=0.0, dye=False):
-    d = np.zeros(16 + 16 * 3 + 4, np.float32)
+def _lights_ubo(key, box, lights, s, dye=False):
+    d = np.zeros(16 + 16 * 3 + 12, np.float32)
     d[:16] = [box[r][c] for c in range(4) for r in range(4)]                  # column-major mat4
     for i, (kind, v, col, axis, cone) in enumerate(lights):
         d[16 + i * 4:20 + i * 4] = (*v, 2.0 if kind == "SUN" else 1.0)
         d[32 + i * 4:36 + i * 4] = (*axis, cone[0])
         d[48 + i * 4:52 + i * 4] = (*col, cone[1])
     d[64] = len(lights)
-    d[65] = edge
+    d[65] = s.live_edge_fade
     d[66] = 1.0 if dye else 0.0
+    d[68:72] = (s.live_density_contrast, float(MASK_MODES.index(s.live_emission_mask)), s.live_emission_mask_amount, s.live_transmit)
+    d[72:75] = s.live_transmit_color
     ubo = _UBOS.get(key)
     if ubo is None:
         ubo = _UBOS[key] = gpu.types.GPUUniformBuf(d)
@@ -1242,7 +1252,7 @@ def draw():
         sh.uniform_sampler("shad", sim.tex["shad"])
         dye = "dye" in sim.tex
         sh.uniform_sampler("dye", sim.tex["dye"] if dye else _dummy3d())
-        sh.uniform_block("U", _lights_ubo(name, box, _lights(box, s), s.live_edge_fade, dye))
+        sh.uniform_block("U", _lights_ubo(name, box, _lights(box, s), s, dye))
         sh.uniform_sampler("scal", sim.tex["scal"])
         gpu.state.face_culling_set("FRONT")  # back faces: the ray starts at the camera even inside the box
         gpu.state.blend_set("ALPHA_PREMULT")
@@ -1723,6 +1733,8 @@ def _live_material(name, s, voxel, dyed=False):
     vol.name = vol.label = "TF Smoke Density"
     vol.inputs["Density"].default_value = s.live_smoke_density / max(voxel, 1e-6) * 0.6
     vol.inputs["Color"].default_value = (*s.live_smoke_color, 1.0)
+    if s.live_transmit > 0.0:                    # transmitted light: what passes through the smoke takes this colour
+        vol.inputs["Absorption Color"].default_value = (*(1.0 + (c - 1.0) * s.live_transmit for c in s.live_transmit_color), 1.0)
 
     def attr(nm, y):
         a = N("ShaderNodeAttribute"); a.attribute_type = "GEOMETRY"; a.attribute_name = nm; a.location = (-700, y)
@@ -1750,6 +1762,15 @@ def _live_material(name, s, voxel, dyed=False):
         _copy_ramp(rn[1], sr.color_ramp)
         L(heat if s.live_smoke_mode == "TEMPERATURE" else attr("density", 300), sr.inputs["Fac"])
         L(sr.outputs["Color"], vol.inputs["Color"])
+    if s.live_density_contrast > 0.0:            # crisp smoke: density x (d / (d + 0.15))^(3 contrast), as in the viewport
+        d = attr("density", 700)
+        a1 = N("ShaderNodeMath"); a1.operation = "ADD"; a1.location = (-500, 700); L(d, a1.inputs[0]); a1.inputs[1].default_value = 0.15
+        a2 = N("ShaderNodeMath"); a2.operation = "DIVIDE"; a2.location = (-350, 700); L(d, a2.inputs[0]); L(a1.outputs[0], a2.inputs[1])
+        a3 = N("ShaderNodeMath"); a3.operation = "POWER"; a3.location = (-200, 700); L(a2.outputs[0], a3.inputs[0])
+        a3.inputs[1].default_value = s.live_density_contrast * 3.0
+        a4 = N("ShaderNodeMath"); a4.operation = "MULTIPLY"; a4.location = (-50, 700); a4.name = a4.label = "TF Density Contrast"
+        L(a3.outputs[0], a4.inputs[0]); a4.inputs[1].default_value = vol.inputs["Density"].default_value
+        L(a4.outputs[0], vol.inputs["Density"])
     if dyed:                                                                   # coloured smoke from the emitters
         mix = N("ShaderNodeMix"); mix.data_type = "RGBA"; mix.location = (150, 300)
         mix.name = mix.label = "TF Smoke Dye"
@@ -1772,6 +1793,18 @@ def _live_material(name, s, voxel, dyed=False):
     strength.name = strength.label = "TF Flame Strength"
     L(mul.outputs[0], strength.inputs[0]); strength.inputs[1].default_value = s.live_brightness * 5.0
     L(ramp.outputs["Color"], vol.inputs["Emission Color"])
+    if s.live_emission_mask != "NONE":           # glow only where it is dense / hot / burning
+        src, k = {"DENSITY": ("density", 2.0), "TEMPERATURE": ("temperature", 1.0), "FLAME": ("flame", 1.5)}[s.live_emission_mask]
+        m1 = N("ShaderNodeMath"); m1.operation = "MULTIPLY"; m1.use_clamp = True; m1.location = (-50, -480)
+        L(attr(src, -480), m1.inputs[0]); m1.inputs[1].default_value = k
+        m2 = N("ShaderNodeMix"); m2.data_type = "FLOAT"; m2.location = (100, -480)
+        m2.inputs["Factor"].default_value = s.live_emission_mask_amount
+        m2.inputs["A"].default_value = 1.0
+        L(m1.outputs[0], m2.inputs["B"])
+        m3 = N("ShaderNodeMath"); m3.operation = "MULTIPLY"; m3.location = (250, -300)
+        m3.name = m3.label = "TF Emission Mask"
+        L(strength.outputs[0], m3.inputs[0]); L(m2.outputs["Result"], m3.inputs[1])
+        strength = m3
     L(strength.outputs[0], vol.inputs["Emission Strength"])
     if s.live_glow:     # inner glow: the baked 'fire_light' grid makes the smoke glow, per metre: density x glow
         g1 = N("ShaderNodeMath"); g1.operation = "MULTIPLY"; g1.location = (-50, -600)
@@ -1880,7 +1913,8 @@ INFERNO_RAMP = [(0.0, (0.0, 0.0, 0.0, 0.0)), (0.2, (0.35, 0.0, 0.0, 1.0)), (0.45
 CINEMA_RAMP = [(0.0, (0.0, 0.0, 0.0, 0.0)), (0.25, (0.6, 0.08, 0.01, 1.0)), (0.6, (1.0, 0.42, 0.08, 1.0)), (1.0, (1.0, 0.8, 0.45, 1.0))]
 HEAT_SMOKE = [(0.0, (0.09, 0.085, 0.08, 1.0)), (0.55, (0.17, 0.11, 0.08, 1.0)), (1.0, (0.95, 0.38, 0.08, 1.0))]
 LOOK_BASE = dict(live_shadow=1.5, live_ambient=0.12, live_light_intensity=1.0, live_glow=True, live_glow_strength=1.0, live_glow_radius=6.0, live_glow_detail=0.3,
-                 live_flame_mode="COLOR", live_smoke_mode="FLAT", live_ramp_start=0.1, live_ramp_end=1.0, live_toon=0)
+                 live_flame_mode="COLOR", live_smoke_mode="FLAT", live_ramp_start=0.1, live_ramp_end=1.0, live_toon=0,
+                 live_density_contrast=0.0, live_transmit=0.0, live_emission_mask="NONE")
 LOOKS = {  # id: (name, description, settings (the rest from LOOK_BASE), flame ramp, smoke ramp)
     "DEFAULT": ("Default", "Balanced shading and a soft inner glow", {}, None, None),
     "NIGHT": ("Night", "Dark shadows; the fire lights its smoke strongly",
@@ -1893,9 +1927,9 @@ LOOKS = {  # id: (name, description, settings (the rest from LOOK_BASE), flame r
     "DAYLIGHT": ("Daylight", "Bright, open shadows, no glow: smoke and dust in daylight",
                  dict(live_shadow=1.2, live_ambient=0.45, live_glow=False), None, None),
     "CINEMATIC": ("Cinematic", "Film-like orange flames and a strong glow", dict(live_shadow=2.0, live_ambient=0.08, live_light_intensity=0.7, live_glow_strength=1.8,
-                  live_glow_radius=10.0, live_glow_detail=0.5, live_flame_mode="RAMP"), CINEMA_RAMP, None),
+                  live_glow_radius=10.0, live_glow_detail=0.5, live_flame_mode="RAMP", live_transmit=0.5), CINEMA_RAMP, None),
     "TOON": ("Toon", "Flat bands of light, like a cartoon", dict(live_shadow=3.0, live_ambient=0.2, live_glow_radius=4.0,
-             live_glow_detail=1.0, live_toon=3), None, None),
+             live_glow_detail=1.0, live_toon=3, live_density_contrast=0.6), None, None),
     "BLAST": ("Blast", "Hot smoke glows: explosions", dict(live_shadow=1.8, live_ambient=0.1, live_light_intensity=0.8, live_glow_strength=2.0, live_glow_radius=8.0,
               live_glow_detail=0.4, live_smoke_mode="TEMPERATURE"), None, HEAT_SMOKE),
 }
@@ -2189,6 +2223,15 @@ class TURBOFIRE_PT_live_look(_LiveSub, bpy.types.Panel):
         else:
             col.prop(s, "live_smoke_color")
         col.prop(s, "live_smoke_density")
+        col.prop(s, "live_density_contrast")
+        col.prop(s, "live_transmit")
+        sub = col.column()
+        sub.active = s.live_transmit > 0.0
+        sub.prop(s, "live_transmit_color")
+        col.prop(s, "live_emission_mask")
+        sub = col.column()
+        sub.active = s.live_emission_mask != "NONE"
+        sub.prop(s, "live_emission_mask_amount")
         dom = find_live_domain(context)
         sim = SIMS.get(dom.name) if dom else None
         names = sim.emitter_names if sim else [n for n in (dom.get("emitters", []) if dom else [])]
@@ -2293,6 +2336,21 @@ LIVE_PROPS = dict(
         name="Follow Emitters", default=False,
         description=("The box moves along with its emitters (a meteor, a rocket, a running torch): the smoke stays where it was "
                      "made and trails behind. Kept in the bake")),
+    live_density_contrast=bpy.props.FloatProperty(
+        name="Density Contrast", default=0.0, min=0.0, max=1.0, subtype="FACTOR",
+        description="Thin smoke fades away and dense smoke stays: crisper, more defined smoke surfaces"),
+    live_emission_mask=bpy.props.EnumProperty(
+        name="Emission Mask", default="NONE",
+        items=[("NONE", "None", "The fire glows everywhere it is"), ("DENSITY", "Density", "Glow only where the smoke is dense"),
+               ("TEMPERATURE", "Temperature", "Glow only where it is hot"), ("FLAME", "Flame", "Glow only where fuel burns")],
+        description="Limit the glow of the fire to parts of the volume"),
+    live_emission_mask_amount=bpy.props.FloatProperty(name="Mask Amount", default=1.0, min=0.0, max=1.0, subtype="FACTOR",
+                                                      description="How strongly the Emission Mask limits the glow"),
+    live_transmit=bpy.props.FloatProperty(
+        name="Transmitted Light", default=0.0, min=0.0, max=1.0, subtype="FACTOR",
+        description="Light that passes through thick smoke takes on the Transmitted Colour (like a sunset through smoke)"),
+    live_transmit_color=bpy.props.FloatVectorProperty(name="Transmitted Colour", subtype="COLOR", size=3, min=0.0, max=1.0,
+                                                      default=(1.0, 0.45, 0.15), description="The colour light takes on deep in the smoke"),
     live_edge_fade=bpy.props.FloatProperty(
         name="Edge Fade", default=0.0, min=0.0, max=0.5, subtype="FACTOR",
         description="Smoke and fire fade out near the sides and the top of the domain, so they never end in a hard straight edge "
