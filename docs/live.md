@@ -7,6 +7,11 @@ The live mode simulates fire, smoke and sparks on your graphics card, right in t
 </video>
 *Pick a preset, start it, try other presets, bake it, render it. Turn on captions with the `CC` button.*
 
+<video style="width:100%;max-width:1046px" controls preload="metadata" src="video/whatsnew.mp4">
+  <track kind="captions" src="video/whatsnew.vtt" srclang="en" label="English" default>
+</video>
+*New in 0.3: preset pictures, smoke colour per emitter, Follow Emitters, more particle systems, force objects and new looks.*
+
 ## Steps
 
 1. Select the mesh that should burn. You can also select nothing: Turbo Fire then makes a new emitter at the 3D cursor that suits the preset.
@@ -255,7 +260,7 @@ The `Sprite Export` panel saves the fire as images for game engines: one sprite 
 | Seamless Loop | Fades the end into the start over this many frames, so the sheet loops. Start the loop after the fire has filled the frame. |
 | View | `Auto Fit`: a front view, framed tightly around all exported frames. `Camera`: the scene camera. |
 | Folder, Format | Where the files go. `PNG` and `TGA` use the scene's view transform for colour passes. `EXR` is linear. |
-| Straight Alpha | Colours not multiplied by alpha. Off gives premultiplied colours, the best for additive or premultiplied blending. |
+| Straight Alpha | For EXR: colours not multiplied by alpha. Off gives premultiplied colours, the best for additive or premultiplied blending. PNG and TGA files always have straight alpha. |
 | Bloom | A soft glow around bright fire. |
 | Vignette | Fades towards the edges of each frame, so nothing ends in a hard line. |
 | Posterize | Only this many levels per colour channel: a flat, stylised look. 0 is off. |
