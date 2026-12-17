@@ -62,19 +62,58 @@ The line under the buttons shows the grid size and the step count.
 
 ### Look
 
+At the top are eight **look presets**. A look sets the lighting, the inner glow and the colouring in one click. Each fire preset starts on a look that suits it, and you can pick another one at any time.
+
+| Look | What it gives |
+| --- | --- |
+| Default | Balanced shading and a soft inner glow. |
+| Night | Dark shadows. The fire lights its smoke strongly. |
+| Inferno | Deep red flames from a colour ramp. The smoke is coloured by its heat. |
+| Soft | Light shadows and a wide, gentle glow. |
+| Daylight | Bright, open shadows and no glow. Good for smoke and dust. |
+| Cinematic | Film-like orange flames from a colour ramp and a strong glow. |
+| Toon | The light comes in a few flat bands, like a cartoon. |
+| Blast | Hot smoke glows. Good for explosions. |
+
+A look changes only the settings below. It does not change the simulation, and the fire does not restart.
+
 | Setting | What it does |
 | --- | --- |
-| Flame Color | The colour of the hottest part of the flame. |
+| Flame Coloring | `Color`: one flame colour, darker where the gas is cooler. `Ramp`: the flames are coloured by their heat with a colour ramp. |
+| Flame Color | The colour of the hottest part of the flame (with `Color`). |
+| Ramp Start, Ramp End | The heat at the left and the right end of the flame ramp (with `Ramp`). The ramp's alpha fades the flames. |
 | Brightness | How bright the flames are. |
-| Smoke Color | The colour of the smoke. The baked fire uses it too. |
+| Smoke Coloring | `Flat`: one smoke colour. `Temperature` or `Density`: the smoke is coloured by its heat or its thickness with a colour ramp. |
+| Smoke Color | The colour of the smoke (with `Flat`). |
 | Smoke Density | How thick the smoke looks. |
+| Light Intensity | How bright the light on the smoke is. |
 | Shadow | The smoke shades itself from the light, so its billows look round. 0 means flat smoke with no shadows. |
 | Ambient | How much light there is inside the shadows. |
 | Light Direction | Where the light comes from when the scene has no lamp. |
+| Toon Steps | The light comes in this many flat bands. 0 is off. |
 
 The smoke is lit by a lamp of your scene, like Blender's own smoke: the first Point lamp, or else the first lamp of any kind. Move the lamp and the shadows move with it. A Sun lamp lights the smoke from its direction.
 
-`Shadow`, `Ambient` and `Light Direction` change only the viewport. The baked fire gets its shadows from the lights in your scene, in EEVEE and Cycles.
+#### Inner Glow
+
+The fire lights its own smoke from inside: the smoke near the flames turns warm and bright. Turn it on with the checkbox in the panel header.
+
+| Setting | What it does |
+| --- | --- |
+| Strength | How brightly the fire lights its smoke. |
+| Radius | How far the fire's light reaches, in voxels at `Mid` quality. |
+| Detail | 0 gives a soft glow around the fire. 1 makes only the hot smoke itself glow. |
+
+#### What the bake keeps
+
+`Light Intensity`, `Shadow`, `Ambient`, `Light Direction` and `Toon Steps` change only the viewport. In a render, the lights of your scene light the smoke.
+
+The colours and the inner glow go into the baked fire:
+
+- the flame ramp, the smoke ramp and the smoke colour are copied into the material of the baked volume,
+- the inner glow is saved as an extra grid, `fire_light`, and the material makes the smoke glow with it.
+
+The material uses deeper colours than the viewport, because Blender's default AgX view makes bright, saturated colours look pale. Bake again after you change the look.
 
 ### Sparks & Embers
 
@@ -103,7 +142,7 @@ The smoke is lit by a lamp of your scene, like Blender's own smoke: the first Po
 
 `Bake to VDB` runs the fire again from the start, for every frame of the scene's frame range. It writes:
 
-- one OpenVDB file per frame, with the grids `density`, `temperature` and `flame`,
+- one OpenVDB file per frame, with the grids `density`, `temperature` and `flame`, and `fire_light` when `Inner Glow` is on,
 - one PLY file per frame with the sparks and embers, if `Particles` is not `None`.
 
 The files go into the folder `turbo_fire_cache/<fire name>/vdb` next to the .blend file. If the .blend file is not saved yet, they go into the system's temporary folder. Save the file before you bake if you want to keep the bake.

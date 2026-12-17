@@ -9,6 +9,7 @@ Everything stays on the GPU; the viewport ray-marches the scalar texture inside 
 
 
 import os
+import time
 
 import bpy
 import gpu
@@ -258,31 +259,53 @@ void main(){
   imageStore(dst, c, vec4(v, 0.0));
 }""",
     ),
-    # self-shadowing, like Blender's own smoke display: light reaching each voxel = exp(-smoke between it and the light).
+    # lighting at half resolution (soft, 8x cheaper). r: light reaching the voxel = exp(-smoke towards the light), like
+    # Blender's own smoke display; g: inner glow = heat around the voxel (the fire lighting its smoke from inside).
     # lsrc: a lamp position in voxels (w = 1: Point / Spot / Area) or a unit direction towards the light (w = 0: Sun);
-    # k.x: smoke density x shadow strength
+    # k.x: smoke density x shadow strength; gl: glow on, glow radius (voxels), glow detail, shadow on
     "light": dict(
         samplers=[("scal", "FLOAT_3D")],
-        images=[("dst", "R32F", "WRITE")],
-        consts=[("VEC3", "N"), ("VEC4", "lsrc"), ("VEC4", "k")],
+        images=[("dst", "RGBA32F", "WRITE")],
+        consts=[("VEC3", "N"), ("VEC4", "lsrc"), ("VEC4", "k"), ("VEC4", "gl")],
         src="""
+const vec3 DIRS[14] = vec3[14](vec3(1, 0, 0), vec3(-1, 0, 0), vec3(0, 1, 0), vec3(0, -1, 0), vec3(0, 0, 1), vec3(0, 0, -1),
+  vec3(0.577, 0.577, 0.577), vec3(-0.577, 0.577, 0.577), vec3(0.577, -0.577, 0.577), vec3(-0.577, -0.577, 0.577),
+  vec3(0.577, 0.577, -0.577), vec3(-0.577, 0.577, -0.577), vec3(0.577, -0.577, -0.577), vec3(-0.577, -0.577, -0.577));
+float heat(vec4 s) { return min(s.w + 0.3 * s.y * s.y, 1.0); }   // flames, and the hottest smoke
 void main(){
-  ivec3 c = cell();                                   // the light grid has half the resolution: soft shadows, 8x cheaper
+  ivec3 c = cell();
   if (outside(c, ceil(N * 0.5))) return;
-  vec3 p = vec3(c) * 2.0 + 1.0;
-  vec3 to = lsrc.w > 0.5 ? lsrc.xyz - p : lsrc.xyz;
-  float far = lsrc.w > 0.5 ? length(to) : 1e9;        // a lamp inside the box: stop at the lamp
-  vec3 d = normalize(to) * 2.0;
-  p += d * 0.5;
-  float tau = 0.0, done = 1.0;
-  for (int i = 0; i < 128; i++) {
-    if (done > far || any(lessThan(p, vec3(0.0))) || any(greaterThan(p, N))) break;
-    tau += texture(scal, p / N).x;
-    p += d;
-    done += 2.0;
+  vec3 p0 = vec3(c) * 2.0 + 1.0;
+  float T = 1.0;
+  if (gl.w > 0.5) {
+    vec3 to = lsrc.w > 0.5 ? lsrc.xyz - p0 : lsrc.xyz;
+    float far = lsrc.w > 0.5 ? length(to) : 1e9;        // a lamp inside the box: stop at the lamp
+    vec3 d = normalize(to) * 2.0;
+    vec3 p = p0 + d * 0.5;
+    float tau = 0.0, done = 1.0;
+    for (int i = 0; i < 128; i++) {
+      if (done > far || any(lessThan(p, vec3(0.0))) || any(greaterThan(p, N))) break;
+      tau += texture(scal, p / N).x;
+      p += d;
+      done += 2.0;
+    }
+    tau *= 2.0 * k.x;
+    T = 0.6 * exp(-tau) + 0.4 * exp(-tau * 0.15);       // + a soft term: light scattered deeper into the smoke
   }
-  tau *= 2.0 * k.x;
-  imageStore(dst, c, vec4(0.6 * exp(-tau) + 0.4 * exp(-tau * 0.15)));   // + a soft term: light scattered deeper into the smoke
+  float glow = 0.0;
+  if (gl.x > 0.5) {
+    float acc = 0.0, wsum = 0.0;
+    for (int j = 0; j < 14; j++) {
+      for (int r = 1; r <= 3; r++) {
+        vec3 q = p0 + DIRS[j] * (gl.y * float(r) / 3.0);
+        float w = 1.25 - 0.25 * float(r);                 // nearer heat counts more
+        wsum += w;
+        if (all(greaterThanEqual(q, vec3(0.0))) && all(lessThanEqual(q, N))) acc += w * heat(texture(scal, q / N));
+      }
+    }
+    glow = mix(acc / wsum, heat(texture(scal, p0 / N)), gl.z);
+  }
+  imageStore(dst, c, vec4(T, glow, 0.0, 0.0));
 }""",
     ),
     # sparks and embers: one invocation per particle; ppos = (position in voxels, life left), pvel = (velocity, full life)
@@ -363,6 +386,7 @@ vec3 fire(float f) {
   return f < 0.5 ? mix(a, b, f * 2.0) : mix(b, c, min(f * 2.0 - 1.0, 1.0));
 }
 float p_up(float t, vec3 ro, vec3 rd) { return (ro + rd * t).z; }   // smoke is lit a little more at the top
+vec3 glowc() { return rmp.w > 0.5 ? texture(ramps, vec2(mix(rmp.x, rmp.y, 0.75), 0.25)).rgb * 1.6 : fire(0.75); }
 void main(){
   vec3 ro = cam.xyz;
   vec3 rd = normalize(lpos - ro);
@@ -387,10 +411,25 @@ void main(){
     vec4 s = texture(scal, ro + rd * t);
     float sigma = s.x * look.y;
     float a = 1.0 - exp(-sigma * sv);
-    float lit = lgt.x > 0.5 ? mix(smk.a, 1.0, texture(lit, ro + rd * t).r)          // shadowed by the smoke towards the light
-                            : mix(0.3, 1.0, smoothstep(0.0, 1.0, p_up(t, ro, rd)));  // no shadows: a little lighter at the top
-    vec3 smoke = smk.rgb * lit * a;
-    vec3 emit = fire(min(s.w * 0.8 + s.y * 0.3, 1.0)) * (s.w * s.w + 0.15 * s.y * s.y) * look.x * sv;
+    vec4 L = texture(lit, ro + rd * t);
+    float sh = lgt.x > 0.5 ? mix(smk.a, 1.0, L.r)                               // shadowed by the smoke towards the light
+                           : mix(0.3, 1.0, smoothstep(0.0, 1.0, p_up(t, ro, rd)));  // no shadows: a little lighter at the top
+    if (lgt.y > 0.5) sh = floor(sh * lgt.y + 0.5) / lgt.y;                      // toon: a few flat bands
+    sh *= look.w;                                                               // light intensity
+    vec3 base = smk.rgb;
+    if (rmp.z > 0.5) base = texture(ramps, vec2(clamp(rmp.z < 1.5 ? s.y : s.x, 0.0, 1.0), 0.75)).rgb;
+    vec3 smoke = base * sh * a;
+    if (lgt.w > 0.5) {                                                          // inner glow: the fire lights its smoke
+      float g = lgt.y > 0.5 ? floor(L.g * lgt.y * 2.0 + 0.5) / (lgt.y * 2.0) : L.g;
+      smoke += glowc() * g * lgt.z * a;
+    }
+    float f = min(s.w * 0.8 + s.y * 0.3, 1.0);
+    vec3 fc = fire(f);
+    if (rmp.w > 0.5) {
+      vec4 rc = texture(ramps, vec2(clamp((f - rmp.x) / max(rmp.y - rmp.x, 1e-3), 0.0, 1.0), 0.25));
+      fc = rc.rgb * rc.a * 1.6;
+    }
+    vec3 emit = fc * (s.w * s.w + 0.15 * s.y * s.y) * look.x * sv;
     col += T * smoke;
     glow += T * emit;
     T *= 1.0 - a;
@@ -434,10 +473,12 @@ def shaders():
         info.sampler(0, "FLOAT_3D", "scal")
         info.sampler(1, "FLOAT_2D", "depth")
         info.sampler(2, "FLOAT_3D", "lit")
+        info.sampler(3, "FLOAT_2D", "ramps")
         info.push_constant("MAT4", "mvp")
         info.push_constant("MAT4", "imvp")
         info.push_constant("VEC4", "smk")   # smoke colour, ambient
-        info.push_constant("VEC4", "lgt")   # x: 1 = use the light texture
+        info.push_constant("VEC4", "lgt")   # shadow on, toon steps, glow strength, glow on
+        info.push_constant("VEC4", "rmp")   # flame ramp start, end, smoke colouring (0 flat, 1 temperature, 2 density), flame ramp on
         info.push_constant("VEC4", "vp")
         info.push_constant("VEC4", "cam")
         info.push_constant("VEC4", "N")
@@ -558,7 +599,7 @@ class LiveSim:
         n = self.N
         for k, fmt in (("vel", "RGBA32F"), ("vel2", "RGBA32F"), ("scal", "RGBA32F"), ("scal2", "RGBA32F"), ("hat", "RGBA32F"),
                        ("crl", "RGBA32F"), ("mask", "R32F"), ("solid", "R32F"), ("div", "R32F"), ("p", "R32F"), ("p2", "R32F"),
-                       ("light", "R32F")):
+                       ("light", "RGBA32F")):
             t = gpu.types.GPUTexture(tuple((v + 1) // 2 for v in n) if k == "light" else n, format=fmt)
             t.clear(format="FLOAT", value=(0.0, 0.0, 0.0, 0.0) if fmt.startswith("RGBA") else (0.0,))
             t.filter_mode(True)
@@ -707,6 +748,62 @@ def _box_batch(sh):
     return _BOX
 
 
+RAMP_GROUP = "TurboFire Ramps"
+FLAME_RAMP = [(0.0, (0.0, 0.0, 0.0, 0.0)), (0.25, (0.5, 0.04, 0.0, 1.0)), (0.55, (1.0, 0.3, 0.02, 1.0)),
+              (0.85, (1.0, 0.65, 0.15, 1.0)), (1.0, (1.0, 0.92, 0.7, 1.0))]
+SMOKE_RAMP = [(0.0, (0.42, 0.41, 0.4, 1.0)), (1.0, (0.14, 0.13, 0.12, 1.0))]
+_RAMP_TEX = {"sig": None, "tex": None}
+
+
+def _set_ramp(ramp, stops):
+    el = ramp.elements
+    while len(el) > 1:
+        el.remove(el[-1])
+    el[0].position, el[0].color = stops[0]
+    for pos, col in stops[1:]:
+        el.new(pos).color = col
+
+
+def _ramps(create=False):
+    """The node group that holds the flame and smoke colour ramps (nodes 'flame', 'smoke'); None if it is not made yet"""
+    ng = bpy.data.node_groups.get(RAMP_GROUP)
+    if ng is None:
+        if not create:
+            return None
+        ng = bpy.data.node_groups.new(RAMP_GROUP, "ShaderNodeTree")
+        ng.use_fake_user = True
+    for key, stops in (("flame", FLAME_RAMP), ("smoke", SMOKE_RAMP)):
+        if key not in ng.nodes:
+            n = ng.nodes.new("ShaderNodeValToRGB")
+            n.name = n.label = key
+            _set_ramp(n.color_ramp, stops)
+    return ng
+
+
+def _ramp_nodes():
+    ng = _ramps()
+    if ng is None or "flame" not in ng.nodes or "smoke" not in ng.nodes:
+        return None
+    return ng.nodes["flame"].color_ramp, ng.nodes["smoke"].color_ramp
+
+
+def _ramp_texture():
+    """256 x 2 texture: row 0 the flame ramp, row 1 the smoke ramp; rebuilt only when a ramp changed"""
+    rn = _ramp_nodes()
+    sig = None if rn is None else tuple((r.interpolation, r.color_mode, r.hue_interpolation,
+                                         tuple((round(e.position, 5), tuple(round(c, 5) for c in e.color)) for e in r.elements))
+                                        for r in rn)
+    if _RAMP_TEX["tex"] is None or _RAMP_TEX["sig"] != sig:
+        data = []
+        for r in (rn or (None, None)):
+            for i in range(256):
+                data.extend(r.evaluate(i / 255.0) if r else (1.0, 1.0, 1.0, 1.0))
+        t = gpu.types.GPUTexture((256, 2), format="RGBA32F", data=gpu.types.Buffer("FLOAT", len(data), data))
+        t.filter_mode(True)
+        _RAMP_TEX["tex"], _RAMP_TEX["sig"] = t, sig
+    return _RAMP_TEX["tex"]
+
+
 def _light_source(s):
     """Like Blender's smoke display: the view layer's first Point lamp, else its first lamp of any kind.
     -> ("POINT", world position) for Point / Spot / Area, ("SUN", world direction towards the light) for a Sun,
@@ -720,8 +817,13 @@ def _light_source(s):
     return "POINT", lamp.matrix_world.translation.copy()
 
 
-def _update_light(sim, box, s):
-    """Recompute the light texture when the smoke, the light or the look changed"""
+def _box(dom, sim):
+    """The domain's [0,1]^3 grid space -> world"""
+    return dom.matrix_world @ Matrix.Translation(sim.bmin) @ Matrix.Diagonal((*sim.bsize, 1.0))
+
+
+def _update_light(sim, box, s, force=False):
+    """Recompute the light texture (shadow + inner glow) when the smoke, the light or the look changed"""
     kind, v = _light_source(s)
     vox = Vector(sim.Nf)
     if kind == "POINT":
@@ -735,13 +837,23 @@ def _update_light(sim, box, s):
         q.normalize()
         src = (*q, 0.0)
     k = s.live_smoke_density * s.live_shadow
-    key = (sim.frame, *(round(x, 3) for x in src), round(k, 4))
-    if key == getattr(sim, "light_key", None):
+    radius = s.live_glow_radius * max(sim.Nf) / 128.0          # the radius is set in voxels at Mid quality
+    gl = (1.0 if s.live_glow else 0.0, radius, s.live_glow_detail, 1.0 if s.live_shadow > 0.0 else 0.0)
+    key = (sim.frame, *(round(x, 3) for x in src), round(k, 4), *(round(x, 3) for x in gl))
+    if key == getattr(sim, "light_key", None) and not force:
         return
     sim.light_key = key
     g = [((n + 1) // 2 + GROUP - 1) // GROUP for n in sim.N]
     gpu.compute.dispatch(sim._run("light", samplers=[("scal", "scal")], images=[("dst", "light")], N=sim.Nf, lsrc=src,
-                                  k=(k, 0.0, 0.0, 0.0)), *g)
+                                  k=(k, 0.0, 0.0, 0.0), gl=gl), *g)
+
+
+def read_fire_light(sim, box, s):
+    """The inner-glow grid at full resolution, (nz, ny, nx) numpy (the light texture has half the resolution)"""
+    _update_light(sim, box, s, force=True)
+    nx, ny, nz = sim.N
+    h = np.frombuffer(sim.tex["light"].read(), dtype=np.float32).reshape((nz + 1) // 2, (ny + 1) // 2, (nx + 1) // 2, 4)[..., 1]
+    return np.ascontiguousarray(h.repeat(2, 0).repeat(2, 1).repeat(2, 2)[:nz, :ny, :nx])
 
 
 def draw():
@@ -761,7 +873,7 @@ def draw():
         if dom is None or not dom.visible_get():
             continue
         s = bpy.context.scene.turbo_fire
-        box = dom.matrix_world @ Matrix.Translation(sim.bmin) @ Matrix.Diagonal((*sim.bsize, 1.0))  # [0,1]^3 -> world
+        box = _box(dom, sim)  # [0,1]^3 -> world
         cam_world = view_inv.translation if rv3d.is_perspective else view_inv.translation + view_inv.to_3x3() @ Vector((0, 0, 1e4))
         cam = box.inverted() @ cam_world
         mvp = rv3d.perspective_matrix @ box
@@ -771,13 +883,17 @@ def draw():
         sh.uniform_sampler("depth", dtex)
         sh.uniform_float("cam", (*cam, 1.0))
         sh.uniform_float("N", (*sim.Nf, max(sim.Nf)))
-        sh.uniform_float("look", (s.live_brightness, s.live_smoke_density, DEPTH_ZERO_TO_ONE, 0.0))
+        sh.uniform_float("look", (s.live_brightness, s.live_smoke_density, DEPTH_ZERO_TO_ONE, s.live_light_intensity))
         sh.uniform_float("tint", (*s.live_flame_color, 1.0))
         shadow = s.live_shadow > 0.0
-        if shadow:
+        if shadow or s.live_glow:
             _update_light(sim, box, s)
+        ramps = _ramp_nodes() is not None
+        smoke_mode = {"FLAT": 0.0, "TEMPERATURE": 1.0, "DENSITY": 2.0}[s.live_smoke_mode] if ramps else 0.0
         sh.uniform_float("smk", (*s.live_smoke_color, s.live_ambient))
-        sh.uniform_float("lgt", (1.0 if shadow else 0.0, 0.0, 0.0, 0.0))
+        sh.uniform_float("lgt", (1.0 if shadow else 0.0, float(s.live_toon), s.live_glow_strength, 1.0 if s.live_glow else 0.0))
+        sh.uniform_float("rmp", (s.live_ramp_start, s.live_ramp_end, smoke_mode, 1.0 if ramps and s.live_flame_mode == "RAMP" else 0.0))
+        sh.uniform_sampler("ramps", _ramp_texture())
         sh.uniform_sampler("lit", sim.tex["light"])
         sh.uniform_sampler("scal", sim.tex["scal"])
         gpu.state.face_culling_set("FRONT")  # back faces: the ray starts at the camera even inside the box
@@ -1025,15 +1141,19 @@ class TURBOFIRE_OT_live_remove(bpy.types.Operator):
 
 
 # ---------------------------------------------------------------- bake to OpenVDB (renders in Cycles and EEVEE)
-def _write_vdb(path, arr, voxel):
-    """arr (nz, ny, nx, 4): density, temperature, fuel, flame -> one .vdb with the grids Principled Volume / the fire material read"""
+def _write_vdb(path, arr, voxel, fire_light=None):
+    """arr (nz, ny, nx, 4): density, temperature, fuel, flame -> one .vdb with the grids Principled Volume / the fire material read.
+    fire_light (nz, ny, nx): the inner glow, written as the grid 'fire_light'"""
     import openvdb as vdb
 
     m = [[voxel.x, 0, 0, 0], [0, voxel.y, 0, 0], [0, 0, voxel.z, 0], [0, 0, 0, 1]]
     grids = []
-    for name, ch in (("density", 0), ("temperature", 1), ("flame", 3)):
+    chans = [("density", arr[..., 0]), ("temperature", arr[..., 1]), ("flame", arr[..., 3])]
+    if fire_light is not None:
+        chans.append(("fire_light", fire_light))
+    for name, a in chans:
         g = vdb.FloatGrid()
-        g.copyFromArray(np.ascontiguousarray(arr[..., ch].transpose(2, 1, 0)), (0, 0, 0), 1e-3)  # numpy is z, y, x; VDB is x, y, z
+        g.copyFromArray(np.ascontiguousarray(a.transpose(2, 1, 0)), (0, 0, 0), 1e-3)  # numpy is z, y, x; VDB is x, y, z
         g.name = name
         g.transform = vdb.createLinearTransform(m)
         grids.append(g)
@@ -1067,6 +1187,8 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
         for f in os.listdir(self.folder):          # only our own frames
             if (f.startswith("fire_") and f.endswith(".vdb")) or (f.startswith("sparks_") and f.endswith(".ply")):
                 os.remove(os.path.join(self.folder, f))
+        # new file names for every bake: Blender caches volume / PLY files by path and would keep showing an older bake
+        self.tag = f"{int(time.time() * 10) % 10 ** 8:08d}"
         self.f0, self.f1 = scene.frame_start, scene.frame_end
         self.frame = self.f0
         self.frame_before = scene.frame_current
@@ -1086,9 +1208,10 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
         scene.frame_set(self.frame)                 # animated emitters follow the timeline
         for _ in range(self.s.live_substeps):
             self.sim.step(self.s, self.dt / self.s.live_substeps)
-        _write_vdb(os.path.join(self.folder, f"fire_{self.frame:04d}.vdb"), self.sim.read_scalars(), self.sim.voxel_size())
+        glow = read_fire_light(self.sim, _box(self.domain, self.sim), self.s) if self.s.live_glow else None
+        _write_vdb(os.path.join(self.folder, f"fire_{self.tag}_{self.frame:04d}.vdb"), self.sim.read_scalars(), self.sim.voxel_size(), glow)
         if self.s.live_particles != "NONE":
-            _write_ply(os.path.join(self.folder, f"sparks_{self.frame}.ply"), *self.sim.read_particles())
+            _write_ply(os.path.join(self.folder, f"sparks_{self.tag}_{self.frame}.ply"), *self.sim.read_particles())
         context.window_manager.progress_update(self.frame - self.f0)
         context.area.header_text_set(f"Turbo Fire: baking frame {self.frame} / {self.f1}   (Esc cancels)") if context.area else None
         _redraw()
@@ -1107,9 +1230,9 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
         done = self.frame - self.f0
         if done <= 0:
             return {"CANCELLED"}
-        vol = _baked_volume(self.domain, self.sim, os.path.join(self.folder, f"fire_{self.f0:04d}.vdb"), self.f0, done, self.s)
+        vol = _baked_volume(self.domain, self.sim, os.path.join(self.folder, f"fire_{self.tag}_{self.f0:04d}.vdb"), self.f0, done, self.s)
         if self.s.live_particles != "NONE":
-            _sparks_object(self.domain, self.folder, self.s)
+            _sparks_object(self.domain, self.folder, self.s, self.tag)
         SIMS.pop(self.domain.name, None)            # the baked volume takes over; Play shows the live preview again
         self.domain.hide_set(True)
         _redraw()
@@ -1128,8 +1251,8 @@ def _write_ply(path, pos, heat):
         f.write(data.tobytes())
 
 
-def _sparks_object(domain, folder, s):
-    """An object whose Geometry Nodes load sparks_<frame>.ply of the current frame: renders in Cycles and EEVEE"""
+def _sparks_object(domain, folder, s, tag):
+    """An object whose Geometry Nodes load sparks_<tag>_<frame>.ply of the current frame: renders in Cycles and EEVEE"""
     name = domain.name.replace("_LiveFire", "") + "_Sparks"
     ob = bpy.data.objects.get(name)
     if ob is None:
@@ -1144,7 +1267,7 @@ def _sparks_object(domain, folder, s):
     num = N("FunctionNodeFloatToInt")
     L(t.outputs["Frame"], num.inputs[0])
     fmt = N("FunctionNodeFormatString")          # (String Join drops parts of the path here; Format String works)
-    fmt.inputs["Format"].default_value = os.path.join(bpy.path.abspath(folder), "sparks_{frame}.ply")
+    fmt.inputs["Format"].default_value = os.path.join(bpy.path.abspath(folder), f"sparks_{tag}_" + "{frame}.ply")
     fmt.format_items.new("INT", "frame")
     L(num.outputs[0], fmt.inputs["frame"])
     imp = N("GeometryNodeImportPLY")
@@ -1214,12 +1337,25 @@ def _live_material(name, s, voxel):
     heat, flame = attr("temperature", -100), attr("flame", -400)
     ramp = N("ShaderNodeValToRGB"); ramp.location = (-250, 0)
     ramp.name = ramp.label = "TF Flame Color"
-    c = s.live_flame_color
-    el = ramp.color_ramp.elements
-    el[0].position, el[0].color = 0.15, (*[0.5 * x ** 3 for x in c], 1.0)    # cooling gas: dark, deep
-    el[1].position, el[1].color = 1.0, (*[x ** 1.1 for x in c], 1.0)         # hottest: the flame colour
-    mid = el.new(0.55); mid.color = (*[x ** 2.2 for x in c], 1.0)
-    L(heat, ramp.inputs["Fac"])
+    rn = _ramp_nodes()
+    if rn and s.live_flame_mode == "RAMP":                                     # the user's flame ramp over Ramp Start .. End
+        _copy_ramp(rn[0], ramp.color_ramp, deepen=2.0)                         # deeper: AgX pales bright saturated colours
+        mr = N("ShaderNodeMapRange"); mr.location = (-450, 0)
+        mr.inputs["From Min"].default_value, mr.inputs["From Max"].default_value = s.live_ramp_start, s.live_ramp_end
+        L(heat, mr.inputs["Value"]); L(mr.outputs["Result"], ramp.inputs["Fac"])
+    else:
+        c = s.live_flame_color
+        el = ramp.color_ramp.elements
+        el[0].position, el[0].color = 0.15, (*[0.5 * x ** 3 for x in c], 1.0)    # cooling gas: dark, deep
+        el[1].position, el[1].color = 1.0, (*[x ** 1.1 for x in c], 1.0)         # hottest: the flame colour
+        mid = el.new(0.55); mid.color = (*[x ** 2.2 for x in c], 1.0)
+        L(heat, ramp.inputs["Fac"])
+    if rn and s.live_smoke_mode != "FLAT":                                     # smoke coloured by temperature or density
+        sr = N("ShaderNodeValToRGB"); sr.location = (-250, 300)
+        sr.name = sr.label = "TF Smoke Color"
+        _copy_ramp(rn[1], sr.color_ramp)
+        L(heat if s.live_smoke_mode == "TEMPERATURE" else attr("density", 300), sr.inputs["Fac"])
+        L(sr.outputs["Color"], vol.inputs["Color"])
     cube = N("ShaderNodeMath"); cube.operation = "POWER"; cube.location = (-450, -300); cube.inputs[1].default_value = 3.0
     L(heat, cube.inputs[0])
     mul = N("ShaderNodeMath"); mul.operation = "MULTIPLY"; mul.location = (-250, -300)
@@ -1229,8 +1365,35 @@ def _live_material(name, s, voxel):
     L(mul.outputs[0], strength.inputs[0]); strength.inputs[1].default_value = s.live_brightness * 5.0
     L(ramp.outputs["Color"], vol.inputs["Emission Color"])
     L(strength.outputs[0], vol.inputs["Emission Strength"])
-    L(vol.outputs["Volume"], out.inputs["Volume"])
+    if s.live_glow:     # inner glow: the baked 'fire_light' grid makes the smoke glow, per metre: density x glow
+        g1 = N("ShaderNodeMath"); g1.operation = "MULTIPLY"; g1.location = (-50, -600)
+        L(attr("density", -600), g1.inputs[0]); L(attr("fire_light", -800), g1.inputs[1])
+        g2 = N("ShaderNodeMath"); g2.operation = "MULTIPLY"; g2.location = (150, -600)
+        g2.name = g2.label = "TF Inner Glow"
+        L(g1.outputs[0], g2.inputs[0]); g2.inputs[1].default_value = s.live_glow_strength * s.live_smoke_density / max(voxel, 1e-6) * 0.6
+        em = N("ShaderNodeEmission"); em.location = (400, -400)
+        em.inputs["Color"].default_value = (*_glow_color(s), 1.0)
+        L(g2.outputs[0], em.inputs["Strength"])
+        add = N("ShaderNodeAddShader"); add.location = (600, -100)
+        L(vol.outputs["Volume"], add.inputs[0]); L(em.outputs["Emission"], add.inputs[1])
+        L(add.outputs["Shader"], out.inputs["Volume"])
+        out.location = (850, 0)
+    else:
+        L(vol.outputs["Volume"], out.inputs["Volume"])
     return mat
+
+
+def _copy_ramp(src, dst, deepen=1.0):
+    dst.interpolation, dst.color_mode, dst.hue_interpolation = src.interpolation, src.color_mode, src.hue_interpolation
+    _set_ramp(dst, [(e.position, (*[c ** deepen for c in e.color[:3]], e.color[3])) for e in src.elements])
+
+
+def _glow_color(s):
+    """The colour the fire lights its smoke with: the flame ramp at 3/4 of its range, else a saturated flame colour"""
+    rn = _ramp_nodes()
+    if rn and s.live_flame_mode == "RAMP":
+        return tuple(c ** 2.0 for c in rn[0].evaluate(s.live_ramp_start + (s.live_ramp_end - s.live_ramp_start) * 0.75)[:3])
+    return tuple(x ** 1.6 for x in s.live_flame_color)
 
 
 def _baked_volume(domain, sim, first_file, frame_start, count, s):
@@ -1302,6 +1465,63 @@ BLUE, GREEN, PURPLE, CYAN = (0.15, 0.45, 1.0), (0.3, 1.0, 0.15), (0.7, 0.2, 1.0)
 EXPLODE = dict(live_fuel=2.5, live_burn_rate=0.7, live_buoyancy=10.0, live_vorticity=4.0, live_flame_vorticity=8.0, live_cooling=0.6,
                live_brightness=1.2, live_smoke_density=0.4, live_expansion=1.2, live_emit_duration=0.5, live_width=4.0, live_height=5.0)
 
+INFERNO_RAMP = [(0.0, (0.0, 0.0, 0.0, 0.0)), (0.2, (0.35, 0.0, 0.0, 1.0)), (0.45, (0.9, 0.12, 0.0, 1.0)),
+                (0.7, (1.0, 0.45, 0.02, 1.0)), (1.0, (1.0, 0.85, 0.4, 1.0))]
+CINEMA_RAMP = [(0.0, (0.0, 0.0, 0.0, 0.0)), (0.25, (0.6, 0.08, 0.01, 1.0)), (0.6, (1.0, 0.42, 0.08, 1.0)), (1.0, (1.0, 0.8, 0.45, 1.0))]
+HEAT_SMOKE = [(0.0, (0.09, 0.085, 0.08, 1.0)), (0.55, (0.17, 0.11, 0.08, 1.0)), (1.0, (0.95, 0.38, 0.08, 1.0))]
+LOOK_BASE = dict(live_shadow=1.5, live_ambient=0.12, live_light_intensity=1.0, live_glow=True, live_glow_strength=1.0, live_glow_radius=6.0, live_glow_detail=0.3,
+                 live_flame_mode="COLOR", live_smoke_mode="FLAT", live_ramp_start=0.1, live_ramp_end=1.0, live_toon=0)
+LOOKS = {  # id: (name, description, settings (the rest from LOOK_BASE), flame ramp, smoke ramp)
+    "DEFAULT": ("Default", "Balanced shading and a soft inner glow", {}, None, None),
+    "NIGHT": ("Night", "Dark shadows; the fire lights its smoke strongly",
+              dict(live_shadow=2.5, live_ambient=0.03, live_light_intensity=0.3, live_glow_strength=2.5, live_glow_radius=8.0, live_glow_detail=0.4), None, None),
+    "INFERNO": ("Inferno", "Deep red flames, smoke coloured by heat", dict(live_shadow=2.0, live_ambient=0.05, live_light_intensity=0.5, live_glow_strength=2.5,
+                live_glow_radius=8.0, live_glow_detail=0.5, live_flame_mode="RAMP", live_smoke_mode="TEMPERATURE", live_ramp_start=0.05,
+                live_ramp_end=0.9), INFERNO_RAMP, HEAT_SMOKE),
+    "SOFT": ("Soft", "Light shadows, a wide gentle glow", dict(live_shadow=0.6, live_ambient=0.35, live_glow_strength=0.6,
+             live_glow_radius=12.0, live_glow_detail=0.0), None, None),
+    "DAYLIGHT": ("Daylight", "Bright, open shadows, no glow: smoke and dust in daylight",
+                 dict(live_shadow=1.2, live_ambient=0.45, live_glow=False), None, None),
+    "CINEMATIC": ("Cinematic", "Film-like orange flames and a strong glow", dict(live_shadow=2.0, live_ambient=0.08, live_light_intensity=0.7, live_glow_strength=1.8,
+                  live_glow_radius=10.0, live_glow_detail=0.5, live_flame_mode="RAMP"), CINEMA_RAMP, None),
+    "TOON": ("Toon", "Flat bands of light, like a cartoon", dict(live_shadow=3.0, live_ambient=0.2, live_glow_radius=4.0,
+             live_glow_detail=1.0, live_toon=3), None, None),
+    "BLAST": ("Blast", "Hot smoke glows: explosions", dict(live_shadow=1.8, live_ambient=0.1, live_light_intensity=0.8, live_glow_strength=2.0, live_glow_radius=8.0,
+              live_glow_detail=0.4, live_smoke_mode="TEMPERATURE"), None, HEAT_SMOKE),
+}
+
+
+def _apply_look(s, key):
+    _name, _desc, settings, flame, smoke = LOOKS[key]
+    if flame or smoke or settings.get("live_flame_mode") == "RAMP" or settings.get("live_smoke_mode", "FLAT") != "FLAT":
+        _ramps(create=True)
+    for k, v in {**LOOK_BASE, **settings}.items():
+        setattr(s, k, v)
+    rn = _ramp_nodes()
+    if rn:
+        if flame:
+            _set_ramp(rn[0], flame)
+        if smoke:
+            _set_ramp(rn[1], smoke)
+    _redraw()
+
+
+def _look_update(self, context):
+    _apply_look(self, self.live_look)
+
+
+def _preset_look(key):
+    cat, _name, _desc, over = PRESETS[key]
+    if "look" in over:
+        return over["look"]
+    return {"FIRE": "DEFAULT", "EXPLOSION": "BLAST", "SMOKE": "DAYLIGHT", "JET": "DEFAULT", "MAGIC": "NIGHT"}[cat]
+
+
+def _ensure_ramps(self, context):
+    if (self.live_flame_mode == "RAMP" or self.live_smoke_mode != "FLAT") and _ramps() is None:
+        _ramps(create=True)
+
+
 CATEGORIES = [("FIRE", "Fire", "Campfires, torches, candles, big fires"), ("EXPLOSION", "Explosions", "Short bursts that expand into fireballs"),
               ("SMOKE", "Smoke & Steam", "Smoke, steam and dust without much flame"), ("JET", "Jets", "Fire blown out of the emitter: rockets, burners"),
               ("MAGIC", "Magic", "Coloured and stylised fire")]
@@ -1324,22 +1544,22 @@ PRESETS = {  # id: (category, name, description, overrides)
                                                                          live_expansion=0.5, live_flame_color=DEEP, live_width=2.0, live_height=5.0, live_particles="EMBERS", live_particle_rate=150.0)),
     "WILDFIRE": ("FIRE", "Wildfire", "Fire bent by the wind", dict(live_fuel=1.8, live_smoke_amount=2.0, live_wind=(1.5, 0.0, 0.0), live_turbulence=1.5, live_width=3.0, live_height=4.0, live_particles="EMBERS", live_particle_rate=120.0)),
     "FIRE_WALL": ("FIRE", "Wall of Fire", "A curtain of flame (use a long, thin emitter)", dict(live_fuel=1.5, live_buoyancy=15.0, live_flame_vorticity=10.0, live_width=1.2, live_height=3.0)),
-    "SMOLDER": ("FIRE", "Smoldering", "Low flames, lots of smoke", dict(live_fuel=0.6, live_burn_rate=0.5, live_buoyancy=7.0, live_cooling=2.5, live_smoke_amount=3.0, live_smoke_density=0.6)),
+    "SMOLDER": ("FIRE", "Smoldering", "Low flames, lots of smoke", dict(look="NIGHT", live_fuel=0.6, live_burn_rate=0.5, live_buoyancy=7.0, live_cooling=2.5, live_smoke_amount=3.0, live_smoke_density=0.6)),
     "STOVE": ("FIRE", "Gas Ring", "Small blue gas flames", dict(live_fuel=0.8, live_burn_rate=2.0, live_vorticity=0.3, live_flame_vorticity=2.0, live_cooling=3.0,
                                                            live_smoke_amount=0.0, live_brightness=0.5, live_flame_color=BLUE, live_width=1.0, live_height=2.5)),
     "FIRE_PIT": ("FIRE", "Fire Pit", "Wide, low fire", dict(live_fuel=1.3, live_buoyancy=10.0, live_flame_vorticity=9.0, live_cooling=1.6, live_width=2.0, live_height=3.0, live_particles="EMBERS", live_particle_rate=50.0)),
     # ---- explosions
-    "FIREBALL": ("EXPLOSION", "Fireball", "A rolling ball of fire", dict(EXPLODE, live_particles="SPARKS", live_particle_rate=3000.0, live_particle_speed=8.0, live_particle_life=2.2)),
+    "FIREBALL": ("EXPLOSION", "Fireball", "A rolling ball of fire", dict(EXPLODE, look="INFERNO", live_particles="SPARKS", live_particle_rate=3000.0, live_particle_speed=8.0, live_particle_life=2.2)),
     "SMALL_BLAST": ("EXPLOSION", "Small Blast", "Quick, small explosion", dict(EXPLODE, live_fuel=1.8, live_emit_duration=0.2, live_expansion=1.5, live_cooling=1.2, live_particles="SPARKS", live_particle_rate=2500.0, live_particle_speed=6.0, live_particle_life=1.8)),
-    "BIG_BLAST": ("EXPLOSION", "Big Blast", "Large explosion with a big smoke cloud", dict(EXPLODE, live_fuel=3.0, live_expansion=1.8, live_smoke_amount=2.5,
+    "BIG_BLAST": ("EXPLOSION", "Big Blast", "Large explosion with a big smoke cloud", dict(EXPLODE, look="INFERNO", live_fuel=3.0, live_expansion=1.8, live_smoke_amount=2.5,
                                                                                       live_emit_duration=0.7, live_width=5.0, live_height=6.0, live_particles="SPARKS", live_particle_rate=4000.0, live_particle_speed=12.0, live_particle_life=2.8)),
     "MUSHROOM": ("EXPLOSION", "Mushroom Cloud", "Rises into a mushroom shape", dict(EXPLODE, live_buoyancy=22.0, live_expansion=0.8, live_vorticity=6.0,
                                                                                 live_smoke_amount=2.0, live_width=4.0, live_height=8.0)),
     "GAS_BLAST": ("EXPLOSION", "Gas Explosion", "Bright flash, little smoke", dict(EXPLODE, live_burn_rate=2.0, live_smoke_amount=0.3, live_brightness=1.5, live_flame_color=YELLOW)),
     "GRENADE": ("EXPLOSION", "Grenade", "Short, smoky pop", dict(EXPLODE, live_fuel=1.5, live_emit_duration=0.15, live_expansion=2.0, live_cooling=2.0, live_smoke_amount=2.5, live_particles="SPARKS", live_particle_rate=6000.0, live_particle_speed=10.0, live_particle_life=1.6)),
-    "FUEL_TANK": ("EXPLOSION", "Fuel Tank", "Long burn, black smoke", dict(EXPLODE, live_emit_duration=1.2, live_smoke_amount=3.0, live_smoke_density=0.7, live_flame_color=DEEP, live_particles="EMBERS", live_particle_rate=400.0, live_particle_speed=3.0)),
-    "DUST_BLAST": ("EXPLOSION", "Dust Explosion", "A cloud of dust", dict(EXPLODE, live_smoke_color=(0.5, 0.42, 0.32), live_brightness=0.0, live_smoke_amount=3.5, live_cooling=3.0, live_buoyancy=4.0)),
-    "NAPALM": ("EXPLOSION", "Napalm", "Wide, low burst of fire", dict(EXPLODE, live_buoyancy=6.0, live_emit_duration=1.0, live_flame_vorticity=12.0, live_width=6.0, live_height=4.0, live_particles="EMBERS", live_particle_rate=600.0, live_particle_speed=2.0)),
+    "FUEL_TANK": ("EXPLOSION", "Fuel Tank", "Long burn, black smoke", dict(EXPLODE, look="CINEMATIC", live_emit_duration=1.2, live_smoke_amount=3.0, live_smoke_density=0.7, live_flame_color=DEEP, live_particles="EMBERS", live_particle_rate=400.0, live_particle_speed=3.0)),
+    "DUST_BLAST": ("EXPLOSION", "Dust Explosion", "A cloud of dust", dict(EXPLODE, look="DAYLIGHT", live_smoke_color=(0.5, 0.42, 0.32), live_brightness=0.0, live_smoke_amount=3.5, live_cooling=3.0, live_buoyancy=4.0)),
+    "NAPALM": ("EXPLOSION", "Napalm", "Wide, low burst of fire", dict(EXPLODE, look="INFERNO", live_buoyancy=6.0, live_emit_duration=1.0, live_flame_vorticity=12.0, live_width=6.0, live_height=4.0, live_particles="EMBERS", live_particle_rate=600.0, live_particle_speed=2.0)),
     "SPARK_BURST": ("EXPLOSION", "Flash Burst", "A brief flash of fire", dict(EXPLODE, live_emit_duration=0.08, live_expansion=2.5, live_smoke_amount=0.2, live_cooling=2.5, live_particles="SPARKS", live_particle_rate=8000.0, live_particle_speed=9.0, live_particle_life=1.8)),
     # ---- smoke and steam
     "SMOKE": ("SMOKE", "Smoke Plume", "Smoke without visible flames", dict(live_fuel=0.6, live_burn_rate=0.4, live_buoyancy=8.0, live_vorticity=3.0, live_flame_vorticity=0.0,
@@ -1374,7 +1594,7 @@ PRESETS = {  # id: (category, name, description, overrides)
                                                                     live_width=1.2, live_height=5.0)),
     "FLAMETHROWER": ("JET", "Flamethrower", "Stream of fire to the side", dict(live_fuel=2.0, live_burn_rate=1.2, live_buoyancy=6.0, live_flame_vorticity=10.0, live_cooling=1.0,
                                                                             live_smoke_amount=0.5, live_jet=(8.0, 0.0, 0.0), live_turbulence=1.5, live_width=3.0, live_height=3.0, live_particles="EMBERS", live_particle_rate=150.0, live_particle_follow=4.0)),
-    "BLOWTORCH": ("JET", "Blowtorch", "Thin blue jet", dict(live_fuel=1.0, live_burn_rate=3.0, live_vorticity=0.0, live_flame_vorticity=1.0, live_cooling=3.0,
+    "BLOWTORCH": ("JET", "Blowtorch", "Thin blue jet", dict(look="DEFAULT", live_fuel=1.0, live_burn_rate=3.0, live_vorticity=0.0, live_flame_vorticity=1.0, live_cooling=3.0,
                                                           live_smoke_amount=0.0, live_jet=(5.0, 0.0, 0.0), live_flame_color=BLUE, live_width=2.0, live_height=2.0, live_particles="SPARKS", live_particle_rate=60.0, live_particle_speed=2.0)),
     "AFTERBURNER": ("JET", "Afterburner", "Hot jet with a long flame", dict(live_fuel=2.0, live_burn_rate=1.5, live_buoyancy=2.0, live_cooling=0.8, live_smoke_amount=0.2,
                                                                           live_brightness=0.9, live_jet=(12.0, 0.0, 0.0), live_flame_color=YELLOW, live_width=3.0, live_height=2.0)),
@@ -1386,12 +1606,12 @@ PRESETS = {  # id: (category, name, description, overrides)
                                                                live_smoke_amount=0.8, live_jet=(7.0, 0.0, 1.0), live_turbulence=2.5, live_expansion=0.4,
                                                                live_flame_color=DEEP, live_width=3.5, live_height=3.0, live_particles="EMBERS", live_particle_rate=200.0, live_particle_follow=4.0)),
     # ---- magic
-    "GAS": ("MAGIC", "Blue Gas", "Clean blue gas flame", dict(live_fuel=1.2, live_burn_rate=1.8, live_buoyancy=14.0, live_vorticity=1.0, live_flame_vorticity=6.0,
+    "GAS": ("MAGIC", "Blue Gas", "Clean blue gas flame", dict(look="DEFAULT", live_fuel=1.2, live_burn_rate=1.8, live_buoyancy=14.0, live_vorticity=1.0, live_flame_vorticity=6.0,
                                                             live_cooling=1.8, live_smoke_amount=0.0, live_brightness=0.45, live_smoke_density=0.2,
                                                             live_flame_color=BLUE, live_width=1.0)),
     "GREEN": ("MAGIC", "Green Flame", "Chemical green fire", dict(live_smoke_amount=0.3, live_flame_color=GREEN, live_brightness=0.5)),
     "PURPLE": ("MAGIC", "Purple Magic", "Swirling purple fire", dict(live_flame_vorticity=14.0, live_turbulence=2.0, live_smoke_amount=0.2, live_flame_color=PURPLE)),
-    "HELLFIRE": ("MAGIC", "Hellfire", "Dark red fire, black smoke", dict(live_fuel=2.0, live_flame_vorticity=12.0, live_smoke_amount=3.0, live_smoke_density=1.0,
+    "HELLFIRE": ("MAGIC", "Hellfire", "Dark red fire, black smoke", dict(look="INFERNO", live_fuel=2.0, live_flame_vorticity=12.0, live_smoke_amount=3.0, live_smoke_density=1.0,
                                                                       live_flame_color=(1.0, 0.1, 0.02), live_width=2.0, live_height=5.0, live_particles="EMBERS", live_particle_rate=120.0)),
     "SPIRIT": ("MAGIC", "Spirit Fire", "Ghostly cyan flames", dict(live_fuel=0.9, live_burn_rate=0.8, live_flame_vorticity=10.0, live_cooling=1.6, live_smoke_amount=0.0,
                                                                  live_flame_color=CYAN, live_brightness=0.5)),
@@ -1427,7 +1647,11 @@ def _apply_preset(self, context):
     if self.live_preset not in PRESETS:
         return
     for k, v in {**BASE, **PRESETS[self.live_preset][3]}.items():
-        setattr(self, k, v)
+        if k != "look":
+            setattr(self, k, v)
+    look = _preset_look(self.live_preset)
+    _apply_look(self, look)
+    self["live_look"] = list(LOOKS).index(look)       # show it as picked, without applying it twice
     _restart_all(self)
 
 
@@ -1529,7 +1753,53 @@ class TURBOFIRE_PT_live_forces(_LiveSub, bpy.types.Panel):
 class TURBOFIRE_PT_live_look(_LiveSub, bpy.types.Panel):
     bl_label = "Look"
     bl_options = set()
-    props = ("live_flame_color", "live_brightness", "live_smoke_color", "live_smoke_density", "live_shadow", "live_ambient", "live_light_dir")
+
+    def draw(self, context):
+        s = context.scene.turbo_fire
+        lay = self.layout
+        grid = lay.grid_flow(row_major=True, columns=4, even_columns=True, align=True)
+        for k in LOOKS:
+            grid.prop_enum(s, "live_look", k)
+        rn = _ramp_nodes()
+        col = lay.column()
+        col.use_property_split = True
+        col.use_property_decorate = False
+        col.prop(s, "live_flame_mode")
+        if s.live_flame_mode == "RAMP" and rn:
+            col.template_color_ramp(bpy.data.node_groups[RAMP_GROUP].nodes["flame"], "color_ramp", expand=True)
+            col.prop(s, "live_ramp_start")
+            col.prop(s, "live_ramp_end")
+        else:
+            col.prop(s, "live_flame_color")
+        col.prop(s, "live_brightness")
+        col.separator()
+        col.prop(s, "live_smoke_mode")
+        if s.live_smoke_mode != "FLAT" and rn:
+            col.template_color_ramp(bpy.data.node_groups[RAMP_GROUP].nodes["smoke"], "color_ramp", expand=True)
+        else:
+            col.prop(s, "live_smoke_color")
+        col.prop(s, "live_smoke_density")
+        col.separator()
+        for p in ("live_light_intensity", "live_shadow", "live_ambient", "live_light_dir", "live_toon"):
+            col.prop(s, p)
+
+
+class TURBOFIRE_PT_live_glow(_LiveSub, bpy.types.Panel):
+    bl_label = "Inner Glow"
+    bl_parent_id = "TURBOFIRE_PT_live_look"
+    bl_options = set()
+
+    def draw_header(self, context):
+        self.layout.prop(context.scene.turbo_fire, "live_glow", text="")
+
+    def draw(self, context):
+        s = context.scene.turbo_fire
+        col = self.layout.column()
+        col.use_property_split = True
+        col.use_property_decorate = False
+        col.active = s.live_glow
+        for p in ("live_glow_strength", "live_glow_radius", "live_glow_detail"):
+            col.prop(s, p)
 
 
 class TURBOFIRE_PT_live_particles(_LiveSub, bpy.types.Panel):
@@ -1564,6 +1834,28 @@ LIVE_PROPS = dict(
                                         default=1.5, min=0.0, soft_max=8.0),
     live_ambient=bpy.props.FloatProperty(name="Ambient", description="Light inside the shadows (viewport)", default=0.12, min=0.0, max=1.0,
                                          subtype="FACTOR"),
+    live_look=bpy.props.EnumProperty(name="Look", description="Lighting and colours of the fire (viewport; the bake material follows the colours)",
+                                     items=[(k, v[0], v[1]) for k, v in LOOKS.items()], default="DEFAULT", update=_look_update),
+    live_flame_mode=bpy.props.EnumProperty(name="Flame Coloring", items=[("COLOR", "Color", "One flame colour, darker where cooler"),
+                                           ("RAMP", "Ramp", "Colour the flames by their heat with a colour ramp")],
+                                           default="COLOR", update=_ensure_ramps),
+    live_ramp_start=bpy.props.FloatProperty(name="Ramp Start", description="Heat at the left end of the flame ramp", default=0.1, min=0.0, max=1.0),
+    live_ramp_end=bpy.props.FloatProperty(name="Ramp End", description="Heat at the right end of the flame ramp", default=1.0, min=0.0, max=1.0),
+    live_smoke_mode=bpy.props.EnumProperty(name="Smoke Coloring", items=[("FLAT", "Flat", "One smoke colour"),
+                                           ("TEMPERATURE", "Temperature", "Colour the smoke by its heat with a colour ramp"),
+                                           ("DENSITY", "Density", "Colour the smoke by its thickness with a colour ramp")],
+                                           default="FLAT", update=_ensure_ramps),
+    live_glow=bpy.props.BoolProperty(name="Inner Glow", description="The fire lights its smoke from inside", default=True),
+    live_glow_strength=bpy.props.FloatProperty(name="Strength", description="How brightly the fire lights its smoke", default=1.0, min=0.0,
+                                               soft_max=5.0),
+    live_glow_radius=bpy.props.FloatProperty(name="Radius", description="How far the fire's light reaches, in voxels at Mid quality",
+                                             default=6.0, min=1.0, soft_max=20.0),
+    live_glow_detail=bpy.props.FloatProperty(name="Detail", description="0: a soft glow around the fire. 1: only the hot smoke itself glows",
+                                             default=0.3, min=0.0, max=1.0, subtype="FACTOR"),
+    live_light_intensity=bpy.props.FloatProperty(name="Light Intensity", description="How bright the light on the smoke is (viewport)",
+                                                 default=1.0, min=0.0, soft_max=3.0),
+    live_toon=bpy.props.IntProperty(name="Toon Steps", description="Light in a few flat bands, like a cartoon (viewport). 0 = off",
+                                    default=0, min=0, max=8),
     live_light_dir=bpy.props.FloatVectorProperty(name="Light Direction", subtype="DIRECTION", size=3, default=(0.45, -0.55, 0.7),
                                                  description="Where the light comes from (viewport) when the scene has no lamp. With lamps, the first Point lamp lights the smoke (else the first lamp), like Blender's own smoke display"),
     live_expansion=bpy.props.FloatProperty(name="Expansion", description="Burning gas pushes outwards: a fireball. 0 for normal fire", default=0.0, min=0.0, soft_max=12.0),
@@ -1610,7 +1902,7 @@ LIVE_PROPS = dict(
 )
 
 classes = (TURBOFIRE_OT_live_start, TURBOFIRE_OT_live_play, TURBOFIRE_OT_live_reset, TURBOFIRE_OT_live_remove, TURBOFIRE_OT_live_bake,
-           TURBOFIRE_OT_live_colliders, TURBOFIRE_PT_live, TURBOFIRE_PT_live_sim, TURBOFIRE_PT_live_forces, TURBOFIRE_PT_live_look,
+           TURBOFIRE_OT_live_colliders, TURBOFIRE_PT_live, TURBOFIRE_PT_live_sim, TURBOFIRE_PT_live_forces, TURBOFIRE_PT_live_look, TURBOFIRE_PT_live_glow,
            TURBOFIRE_PT_live_particles, TURBOFIRE_PT_live_advanced)
 
 
