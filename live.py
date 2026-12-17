@@ -2378,6 +2378,43 @@ def _baked_volume(domain, sim, first_file, frame_start, count, s, dyed=False, do
 
 
 # ---------------------------------------------------------------- colliders
+class TURBOFIRE_OT_live_emitters(bpy.types.Operator):
+    bl_idname = "turbo_fire.live_emitters"
+    bl_label = "Add Selected as Emitters"
+    bl_description = "The selected meshes burn too, in this fire. Select the meshes, then the fire domain last. Restart refits the box"
+    bl_options = {"REGISTER", "UNDO"}
+    remove: bpy.props.StringProperty(default="", options={"SKIP_SAVE"})
+
+    @classmethod
+    def poll(cls, context):
+        return find_live_domain(context) is not None
+
+    def execute(self, context):
+        domain = find_live_domain(context)
+        names = list(domain.get("emitters", []))
+        if self.remove:
+            if len(names) <= 1:
+                self.report({"WARNING"}, "A fire needs at least one emitter")
+                return {"CANCELLED"}
+            names = [n for n in names if n != self.remove]
+            o = bpy.data.objects.get(self.remove)
+            if o is not None and o.get(LIVE_TAG + "_emitter"):
+                del o[LIVE_TAG + "_emitter"]
+        else:
+            skip = set(names) | set(domain.get("colliders", [])) | {domain.name}
+            new = [o for o in context.selected_objects if o.type == "MESH" and o.name not in skip and not o.get(LIVE_TAG)]
+            if not new:
+                self.report({"WARNING"}, "Select the meshes to set on fire, then the fire domain")
+                return {"CANCELLED"}
+            for o in new:
+                o[LIVE_TAG + "_emitter"] = domain.name
+            names += [o.name for o in new]
+        domain["emitters"] = names
+        new_sim(domain, context.scene.turbo_fire, refit=True)
+        _redraw()
+        return {"FINISHED"}
+
+
 class TURBOFIRE_OT_live_colliders(bpy.types.Operator):
     bl_idname = "turbo_fire.live_colliders"
     bl_label = "Use Selected as Colliders"
@@ -2715,7 +2752,7 @@ class TURBOFIRE_PT_live_sim(_LiveSub, bpy.types.Panel):
 
 
 class TURBOFIRE_PT_live_forces(_LiveSub, bpy.types.Panel):
-    bl_label = "Forces & Colliders"
+    bl_label = "Emitters, Forces & Colliders"
     props = ("live_wind", "live_turbulence", "live_turbulence_size", "live_jet")
 
     def draw(self, context):
@@ -2727,6 +2764,13 @@ class TURBOFIRE_PT_live_forces(_LiveSub, bpy.types.Panel):
                      text=f"Colliders: {len(cols)}" if cols else "Use Selected as Colliders")
         if cols:
             row.operator(TURBOFIRE_OT_live_colliders.bl_idname, text="", icon="X").clear = True
+        box = self.layout.box()
+        box.label(text="Emitters", icon="MOD_PARTICLES")
+        for n in domain.get("emitters", []):
+            row = box.row()
+            row.label(text=n, icon="MESH_DATA" if n in bpy.data.objects else "ERROR")
+            row.operator(TURBOFIRE_OT_live_emitters.bl_idname, text="", icon="X", emboss=False).remove = n
+        box.operator(TURBOFIRE_OT_live_emitters.bl_idname, icon="ADD")
         self.layout.label(text="Add Force:")
         row = self.layout.row(align=True)
         for k, t, i in (("LINE", "Line", "FORCE_FORCE"), ("EDDIES", "Eddies", "FORCE_VORTEX"), ("FIELD", "Field", "FORCE_MAGNETIC")):
@@ -3042,7 +3086,7 @@ PARTICLE_PROPS = ("live_particles", "live_particle_rate", "live_particle_speed",
 # an extra particle system: the same settings (and names) as the main one, so one code path serves both
 TurboFireParticles = type("TurboFireParticles", (bpy.types.PropertyGroup,), {"__annotations__": {k: LIVE_PROPS[k] for k in PARTICLE_PROPS}})
 
-classes = (TurboFireForce, TURBOFIRE_OT_live_add_force, TURBOFIRE_PT_force, TURBOFIRE_OT_live_start, TURBOFIRE_OT_live_play, TURBOFIRE_OT_live_step, TURBOFIRE_OT_live_render_sun, TURBOFIRE_OT_live_reset, TURBOFIRE_OT_live_remove, TURBOFIRE_OT_live_bake,
+classes = (TurboFireForce, TURBOFIRE_OT_live_add_force, TURBOFIRE_PT_force, TURBOFIRE_OT_live_start, TURBOFIRE_OT_live_play, TURBOFIRE_OT_live_step, TURBOFIRE_OT_live_render_sun, TURBOFIRE_OT_live_reset, TURBOFIRE_OT_live_remove, TURBOFIRE_OT_live_bake, TURBOFIRE_OT_live_emitters,
            TURBOFIRE_OT_live_colliders, TURBOFIRE_PT_live, TURBOFIRE_PT_live_sim, TURBOFIRE_PT_live_forces, TURBOFIRE_PT_live_look, TURBOFIRE_PT_live_glow,
            TURBOFIRE_PT_live_filters, TURBOFIRE_OT_live_psystem, TURBOFIRE_PT_live_particles, TURBOFIRE_PT_live_advanced)
 
