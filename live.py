@@ -376,7 +376,8 @@ void main(){
     "particles": dict(
         samplers=[("vel", "FLOAT_3D"), ("solid", "FLOAT_3D"), ("pts", "FLOAT_2D")],
         images=[("ppos", "RGBA32F", "READ|WRITE", "FLOAT_2D"), ("pvel", "RGBA32F", "READ|WRITE", "FLOAT_2D")],
-        consts=[("VEC3", "N"), ("FLOAT", "dt"), ("FLOAT", "time"), ("IVEC4", "spawn"), ("VEC4", "motion"), ("VEC4", "birth")],
+        consts=[("VEC3", "N"), ("FLOAT", "dt"), ("FLOAT", "time"), ("IVEC4", "spawn"), ("VEC4", "motion"), ("VEC4", "birth"),
+                ("VEC4", "hit")],
         group=(64, 1, 1),
         src="""
 // spawn = (first index, how many, particle count, emitter points); motion = (follow flow /s, gravity vox/s2, flutter vox/s2, unused)
@@ -407,7 +408,7 @@ void main(){
     }
     P.xyz += V.xyz * dt;
     P.w -= dt;
-    if (P.z < 0.0 && motion.w < 0.5) { P.z = 0.0; V.z = abs(V.z) * 0.35; V.xy *= 0.7; }   // bounce off the floor (not when the box moves)
+    if (P.z < 0.0 && motion.w < 0.5) { P.z = 0.0; V.z = abs(V.z) * hit.x; V.xy *= 1.0 - hit.y; }   // bounce off the floor (not when the box moves)
     vec3 far = N * 2.0 + 16.0;                                               // far outside the box: drop it
     if (any(lessThan(P.xyz, -far)) || any(greaterThan(P.xyz, N + far))) P.w = 0.0;
     else if (inBox && texture(solid, P.xyz / N).r > 0.5) {                           // hit a collider: bounce off its surface
@@ -420,7 +421,7 @@ void main(){
       else {
         vec3 n = -normalize(g);                                                // out of the collider
         float vn = dot(V.xyz, n);
-        if (vn < 0.0) V.xyz = (V.xyz - n * vn) * 0.7 - n * vn * 0.35;          // lose speed, like on the floor
+        if (vn < 0.0) V.xyz = (V.xyz - n * vn) * (1.0 - hit.y) - n * vn * hit.x;   // lose speed, like on the floor
       }
     }
   }
@@ -447,6 +448,11 @@ PART_FRAG = """
 void main(){
   float d = texelFetch(depth, ivec2(gl_FragCoord.xy - vp.xy), 0).r;
   if (gl_FragCoord.z > d + 1e-5) discard;            // behind a mesh
+  if (look.z > 0.5) {                                 // ash (1) / debris (2): dark bits, not glowing
+    vec3 c = look.z < 1.5 ? vec3(0.42, 0.40, 0.38) : vec3(0.07, 0.055, 0.045);
+    FragColor = vec4(c * look.x * look.w * min(1.0, heat * 4.0), min(1.0, heat * 4.0));
+    return;
+  }
   vec3 hot = mix(vec3(1.0, 0.25, 0.03), vec3(1.0, 0.85, 0.5), heat * heat);
   FragColor = vec4(hot * (0.3 + heat) * look.x, 1.0);
 }"""
@@ -995,7 +1001,8 @@ class LiveSim:
                         N=N, dt=dt, time=self.time, spawn=(self.pcursor, born, PCOUNT, self.npts),
                         motion=(s.live_particle_follow, s.live_particle_gravity / vmin, s.live_particle_flutter / vmin,
                                 1.0 if s.live_follow else 0.0),
-                        birth=(s.live_particle_speed / vmin, s.live_particle_life, float(self.wpts), 1.5)), PCOUNT // 64, 1, 1)
+                        birth=(s.live_particle_speed / vmin, s.live_particle_life, float(self.wpts), 1.5),
+                        hit=(s.live_particle_bounce, s.live_particle_friction, 0.0, 0.0)), PCOUNT // 64, 1, 1)
             self.pcursor = (self.pcursor + born) % PCOUNT
         self.frame += 1
         self.time += dt
@@ -1265,12 +1272,13 @@ def draw():
             ps.uniform_float("mvp", mvp)
             ps.uniform_float("N", (*sim.Nf, 1.0))
             ps.uniform_float("vp", vp)
-            ps.uniform_float("look", (s.live_particle_brightness, s.live_particle_streak, 0.0, 0.0))
+            kind = {"ASH": 1.0, "DEBRIS": 2.0}.get(s.live_particles, 0.0)
+            ps.uniform_float("look", (s.live_particle_brightness, s.live_particle_streak, kind, s.live_light_intensity * 0.8 + 0.2))
             ps.uniform_sampler("ppos", sim.tex["ppos"])
             ps.uniform_sampler("pvel", sim.tex["pvel"])
             ps.uniform_sampler("depth", dtex)
-            gpu.state.blend_set("ADDITIVE")
-            gpu.state.line_width_set(2.0)
+            gpu.state.blend_set("ADDITIVE" if kind == 0.0 else "ALPHA")
+            gpu.state.line_width_set(2.0 if kind < 1.5 else 3.0)
             _part_batch(ps).draw(ps)
             gpu.state.line_width_set(1.0)
         gpu.state.blend_set("NONE")
@@ -1449,6 +1457,54 @@ class TURBOFIRE_OT_live_play(bpy.types.Operator):
             _PLAYING.add(domain.name)
             if not bpy.app.timers.is_registered(_tick):
                 bpy.app.timers.register(_tick)
+        return {"FINISHED"}
+
+
+class TURBOFIRE_OT_live_step(bpy.types.Operator):
+    bl_idname = "turbo_fire.live_step"
+    bl_label = "Step"
+    bl_description = "Pause and advance the live simulation by one frame, to look at it closely"
+
+    @classmethod
+    def poll(cls, context):
+        return find_live_domain(context) is not None
+
+    def execute(self, context):
+        domain = find_live_domain(context)
+        sim = _sim_for(domain, context)
+        if sim is None:
+            return {"CANCELLED"}
+        _PLAYING.discard(domain.name)
+        _ensure_draw_handler()
+        s = context.scene.turbo_fire
+        for _ in range(s.live_substeps):
+            sim.step(s, 1.0 / 24.0 * s.live_speed / s.live_substeps)
+        _redraw()
+        return {"FINISHED"}
+
+
+class TURBOFIRE_OT_live_render_sun(bpy.types.Operator):
+    bl_idname = "turbo_fire.live_render_sun"
+    bl_label = "Add Render Sun"
+    bl_description = ("Add a Sun lamp along the viewport key light (Light Direction), as strong as the viewport shows it: "
+                      "renders of the bake are then lit like the viewport. Click again after changing the key light")
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        s = context.scene.turbo_fire
+        ob = bpy.data.objects.get("TurboFire Sun")
+        if ob is None or ob.type != "LIGHT":
+            ob = bpy.data.objects.new("TurboFire Sun", bpy.data.lights.new("TurboFire Sun", "SUN"))
+            context.scene.collection.objects.link(ob)
+        d = Vector(s.live_light_dir).normalized()
+        ob.rotation_euler = d.to_track_quat("Z", "Y").to_euler()        # a Sun shines along its -Z: +Z points at the light
+        ob.data.energy = (1.0 - s.live_ambient) / (LIGHT_NORM * max(s.live_scene_gain, 1e-3))   # the viewport stays as it was
+        ob.data.angle = 0.1
+        for dom in (o for o in context.scene.objects if o.get(LIVE_TAG)):
+            ob.location = dom.matrix_world.translation + d * 6.0
+            break
+        self.report({"INFO"}, f"{ob.name}: strength {ob.data.energy:.2f}")
+        _redraw()
         return {"FINISHED"}
 
 
@@ -1706,6 +1762,13 @@ def _sparks_material(name, s):
     nt = mat.node_tree
     nt.nodes.clear()
     N, L = nt.nodes.new, nt.links.new
+    if s.live_particles not in PARTICLE_GLOWS:            # ash / debris: plain dark, rough bits lit by the scene
+        b = N("ShaderNodeBsdfPrincipled"); out = N("ShaderNodeOutputMaterial"); out.location = (300, 0)
+        c = (0.35, 0.33, 0.31) if s.live_particles == "ASH" else (0.04, 0.032, 0.026)
+        b.inputs["Base Color"].default_value = (*(min(1.0, x * s.live_particle_brightness) for x in c), 1.0)
+        b.inputs["Roughness"].default_value = 0.9
+        L(b.outputs[0], out.inputs["Surface"])
+        return mat
     a = N("ShaderNodeAttribute"); a.attribute_type = "GEOMETRY"; a.attribute_name = "tf_heat"
     ramp = N("ShaderNodeValToRGB")
     el = ramp.color_ramp.elements
@@ -2069,7 +2132,16 @@ PARTICLE_KINDS = {
                    live_particle_flutter=0.0, live_particle_brightness=1.0, live_particle_streak=0.04, live_particle_size=0.008),
     "EMBERS": dict(live_particle_rate=40.0, live_particle_speed=0.6, live_particle_life=3.0, live_particle_follow=3.0, live_particle_gravity=0.4,
                    live_particle_flutter=3.0, live_particle_brightness=0.8, live_particle_streak=0.01, live_particle_size=0.012),
+    "ASH": dict(live_particle_rate=60.0, live_particle_speed=0.4, live_particle_life=6.0, live_particle_follow=2.5, live_particle_gravity=0.25,
+                live_particle_flutter=4.0, live_particle_brightness=1.0, live_particle_streak=0.0, live_particle_size=0.01,
+                live_particle_bounce=0.05, live_particle_friction=0.9),
+    "DEBRIS": dict(live_particle_rate=400.0, live_particle_speed=9.0, live_particle_life=4.0, live_particle_follow=0.15, live_particle_gravity=9.8,
+                   live_particle_flutter=0.0, live_particle_brightness=1.0, live_particle_streak=0.0, live_particle_size=0.03,
+                   live_particle_bounce=0.3, live_particle_friction=0.5),
 }
+for _k in ("SPARKS", "EMBERS"):
+    PARTICLE_KINDS[_k].update(live_particle_bounce=0.35, live_particle_friction=0.3)
+PARTICLE_GLOWS = ("SPARKS", "EMBERS")      # these glow; ash and debris are dark, lit bits
 
 
 def _set_particle_kind(self, context):
@@ -2144,6 +2216,7 @@ class TURBOFIRE_PT_live(bpy.types.Panel):
         playing = domain.name in _PLAYING
         row = layout.row(align=True)
         row.operator(TURBOFIRE_OT_live_play.bl_idname, text="Pause" if playing else "Play", icon="PAUSE" if playing else "PLAY")
+        row.operator(TURBOFIRE_OT_live_step.bl_idname, text="", icon="FRAME_NEXT")
         row.operator(TURBOFIRE_OT_live_reset.bl_idname, icon="FILE_REFRESH")
         if sim:
             layout.label(text=f"Grid {sim.N[0]} x {sim.N[1]} x {sim.N[2]}, step {sim.frame}")
@@ -2254,6 +2327,8 @@ class TURBOFIRE_PT_live_look(_LiveSub, bpy.types.Panel):
         if s.live_scene_lights:
             sub.label(text="Lit by: " + ", ".join(o.name for o in used) if used else "No visible lamp: the key light is used",
                       icon="LIGHT")
+        if not used:
+            col.operator(TURBOFIRE_OT_live_render_sun.bl_idname, icon="LIGHT_SUN")
             if dropped:
                 sub.label(text="Not used (only 4): " + ", ".join(dropped), icon="INFO")
         for p in ("live_light_intensity", "live_shadow", "live_ambient", "live_edge_fade"):
@@ -2289,7 +2364,8 @@ class TURBOFIRE_PT_live_particles(_LiveSub, bpy.types.Panel):
         s = context.scene.turbo_fire
         self.props = ("live_particles",) + (() if s.live_particles == "NONE" else (
             "live_particle_rate", "live_particle_speed", "live_particle_life", "live_particle_follow", "live_particle_gravity",
-            "live_particle_flutter", "live_particle_brightness", "live_particle_streak", "live_particle_size"))
+            "live_particle_flutter", "live_particle_bounce", "live_particle_friction", "live_particle_brightness", "live_particle_streak",
+            "live_particle_size"))
         super().draw(context)
 
 
@@ -2384,7 +2460,9 @@ LIVE_PROPS = dict(
     live_jet=bpy.props.FloatVectorProperty(name="Jet", description="Fuel leaves the emitter with this velocity (metres per second): a burner, rocket or flamethrower. 0 = rises by itself",
                                            subtype="VELOCITY", size=3, default=(0.0, 0.0, 0.0), soft_min=-40.0, soft_max=40.0),
     live_particles=bpy.props.EnumProperty(name="Particles", items=[("NONE", "None", "No particles"), ("SPARKS", "Sparks", "Fast sparks that fall with gravity"),
-                                          ("EMBERS", "Embers", "Glowing bits that drift with the hot air and flutter")], default="NONE",
+                                          ("EMBERS", "Embers", "Glowing bits that drift with the hot air and flutter"),
+                                          ("ASH", "Ash", "Grey flakes that float up with the smoke and drift down slowly"),
+                                          ("DEBRIS", "Debris", "Dark chunks thrown out fast that fall and bounce (explosions)")], default="NONE",
                                           update=_set_particle_kind, description="Sparks or embers thrown off by the fire (picking one sets the values below)"),
     live_particle_rate=bpy.props.FloatProperty(name="Rate", description="New particles per second (a burst: also only while Emit For lasts)", default=150.0, min=0.0, soft_max=10000.0),
     live_particle_speed=bpy.props.FloatProperty(name="Speed", description="Launch speed, metres per second", default=4.0, min=0.0, soft_max=30.0),
@@ -2392,7 +2470,12 @@ LIVE_PROPS = dict(
     live_particle_follow=bpy.props.FloatProperty(name="Follow Flow", description="How strongly the hot air carries the particles", default=0.8, min=0.0, soft_max=10.0),
     live_particle_gravity=bpy.props.FloatProperty(name="Gravity", description="Pull down, metres per second squared", default=9.8, soft_min=-5.0, soft_max=20.0),
     live_particle_flutter=bpy.props.FloatProperty(name="Flutter", description="Random wobble (embers)", default=0.0, min=0.0, soft_max=10.0),
-    live_particle_brightness=bpy.props.FloatProperty(name="Glow", default=1.0, min=0.0, soft_max=5.0),
+    live_particle_brightness=bpy.props.FloatProperty(name="Glow", default=1.0, min=0.0, soft_max=5.0,
+                                                     description="How bright sparks and embers glow (ash and debris: how light they are)"),
+    live_particle_bounce=bpy.props.FloatProperty(name="Bounce", default=0.35, min=0.0, max=1.0, subtype="FACTOR",
+                                                 description="How much speed a particle keeps when it bounces off the ground or a collider"),
+    live_particle_friction=bpy.props.FloatProperty(name="Friction", default=0.3, min=0.0, max=1.0, subtype="FACTOR",
+                                                   description="How much sliding speed a particle loses on the ground or a collider"),
     live_particle_streak=bpy.props.FloatProperty(name="Streak", description="Viewport: length of the trail, in seconds of motion", default=0.04, min=0.0, soft_max=0.2),
     live_particle_size=bpy.props.FloatProperty(name="Render Size", description="Radius of the baked particles, in metres", default=0.008, min=0.0005, soft_max=0.05,
                                                subtype="DISTANCE", unit="LENGTH"),
@@ -2410,7 +2493,7 @@ LIVE_PROPS = dict(
     live_pressure_iterations=bpy.props.IntProperty(name="Pressure Iterations", description="More keeps the flow tighter, costs speed", default=30, min=4, max=200),
 )
 
-classes = (TURBOFIRE_OT_live_start, TURBOFIRE_OT_live_play, TURBOFIRE_OT_live_reset, TURBOFIRE_OT_live_remove, TURBOFIRE_OT_live_bake,
+classes = (TURBOFIRE_OT_live_start, TURBOFIRE_OT_live_play, TURBOFIRE_OT_live_step, TURBOFIRE_OT_live_render_sun, TURBOFIRE_OT_live_reset, TURBOFIRE_OT_live_remove, TURBOFIRE_OT_live_bake,
            TURBOFIRE_OT_live_colliders, TURBOFIRE_PT_live, TURBOFIRE_PT_live_sim, TURBOFIRE_PT_live_forces, TURBOFIRE_PT_live_look, TURBOFIRE_PT_live_glow,
            TURBOFIRE_PT_live_particles, TURBOFIRE_PT_live_advanced)
 
