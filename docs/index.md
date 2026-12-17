@@ -1,8 +1,11 @@
 # Turbo Fire
 
-Turbo Fire is a Blender extension. It sets any mesh on fire with one click.
+Turbo Fire is a Blender extension. It sets any mesh on fire with one click. It has two modes:
 
-You select a mesh and click `Make Fire`. Turbo Fire then makes everything that a fire needs:
+- **[Live GPU Fire](live.md)**: the fire runs on your graphics card, right in the viewport, with 50 presets, sparks and embers. Bake it to OpenVDB to render it.
+- **Mantaflow Fire**: Blender's own fire simulation, set up for you. It is described below.
+
+In the Mantaflow mode, you select a mesh and click `Make Fire`. Turbo Fire then makes everything that a fire needs:
 
 - a **fire domain**: a box around the mesh where the fire is simulated,
 - the **emitter**: your mesh. It gives off fuel and smoke,
@@ -21,6 +24,7 @@ Open the sidebar of the 3D Viewport with `N`. Click the `Turbo Fire` tab on its 
 
 1. [Install](install.md) the extension.
 2. Watch the [Getting Started](getting_started.md) video (45 seconds, with a voice-over).
-3. Read what every setting does in the [Panel Reference](panel.md).
+3. Try the [Live GPU Fire](live.md) mode (video with a voice-over).
+4. Read what every setting does in the [Panel Reference](panel.md).
 
-Turbo Fire needs Blender 4.2 or newer. It is free software (GPL 3).
+Turbo Fire needs Blender 5.2 or newer. It is free software (GPL 3).

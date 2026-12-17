@@ -1,0 +1,42 @@
+WEBVTT
+
+1
+00:00:00.150 --> 00:00:08.814
+This is the live mode of Turbo Fire. The fire runs on your graphics card, right in the viewport. You see it at once, with no baking.
+
+2
+00:00:09.200 --> 00:00:11.576
+Select the object that should burn.
+
+3
+00:00:11.950 --> 00:00:17.848
+In the Turbo Fire tab, pick a category, and a preset. There are fifty of them.
+
+4
+00:00:18.200 --> 00:00:21.849
+Quality sets the size of the grid. Mid is a good start.
+
+5
+00:00:22.200 --> 00:00:26.515
+Click Live GPU Fire. The fire starts burning right away.
+
+6
+00:00:26.950 --> 00:00:32.752
+Pick another preset, and the fire starts again with the new look. This is a fireball, with sparks.
+
+7
+00:00:33.150 --> 00:00:36.079
+A blue gas flame, from the magic presets.
+
+8
+00:00:37.250 --> 00:00:44.039
+Back to the campfire. The panels below hold every setting: the forces, the colours, and the sparks and embers.
+
+9
+00:00:44.400 --> 00:00:50.871
+When you like it, click Bake to VDB. It saves every frame of the scene as a volume, together with the sparks.
+
+10
+00:00:51.250 --> 00:00:56.125
+The baked fire is a normal volume object. It renders in Eevee and in Cycles.
+

@@ -214,10 +214,11 @@ class TURBOFIRE_OT_remove_fire(bpy.types.Operator):
 
 # ---------------------------------------------------------------- panel
 class TURBOFIRE_PT_main(bpy.types.Panel):
-    bl_label = "Turbo Fire"
+    bl_label = "Mantaflow Fire"
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
     bl_category = "Turbo Fire"
+    bl_order = 1
 
     def draw(self, context):
         layout = self.layout
@@ -264,6 +265,10 @@ class TURBOFIRE_PT_main(bpy.types.Panel):
                 layout.template_color_ramp(nodes[NODE_FLAME_RAMP], "color_ramp")
         layout.operator(TURBOFIRE_OT_remove_fire.bl_idname, icon="TRASH")
 
+
+from .live import LIVE_PROPS  # noqa: E402 - the live GPU settings live in the same property group
+
+TURBOFIRE_PG_settings.__annotations__.update(LIVE_PROPS)
 
 classes = (TURBOFIRE_PG_settings, TURBOFIRE_OT_make_fire, TURBOFIRE_OT_remove_fire, TURBOFIRE_PT_main)
 
