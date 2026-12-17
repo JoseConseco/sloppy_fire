@@ -595,7 +595,7 @@ void main(){
 PART_FRAG = """
 void main(){
   float d = texelFetch(depth, ivec2(gl_FragCoord.xy - vp.xy), 0).r;
-  if (gl_FragCoord.z > d + 1e-5) discard;            // behind a mesh
+  if (d > 0.0 && gl_FragCoord.z > d + 1e-5) discard; // behind a mesh (0: no depth to test, Material Preview)
   if (look.z > 0.5) {                                 // ash (1) / debris (2): dark bits, not glowing
     vec3 c = look.z < 1.5 ? vec3(0.42, 0.40, 0.38) : vec3(0.07, 0.055, 0.045);
     FragColor = vec4(c * look.x * look.w * min(1.0, heat * 4.0), min(1.0, heat * 4.0));
@@ -673,7 +673,7 @@ void main(){
   // stop at the scene depth (meshes in front of / inside the fire hide what is behind them)
   vec2 ndc = (gl_FragCoord.xy - vp.xy) / vp.zw * 2.0 - 1.0;
   float d = texelFetch(depth, ivec2(gl_FragCoord.xy - vp.xy), 0).r;
-  if (d < 1.0) {
+  if (d < 1.0 && d > 0.0) {                  // 0: no depth to test against (Material Preview gives none)
     vec4 hp = imvp * vec4(ndc, look.z > 0.5 ? d : d * 2.0 - 1.0, 1.0);
     tf = min(tf, dot(hp.xyz / hp.w - ro, rd));
   }
