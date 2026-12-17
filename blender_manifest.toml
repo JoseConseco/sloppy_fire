@@ -1,13 +1,13 @@
 schema_version = "1.0.0"
 id = "turbo_fire"
-version = "0.1.1"
+version = "0.2.0"
 name = "Turbo Fire"
 tagline = "One-click fire and smoke from any mesh"
 maintainer = "Bartosz Styperek <bartosz.styperek@gmail.com>"
 type = "add-on"
 website = "https://joseconseco.github.io/turbo_fire/"
 tags = ["Physics", "Render"]
-blender_version_min = "4.2.0"
+blender_version_min = "5.2.0"
 license = ["SPDX:GPL-3.0-or-later"]
 copyright = ["2026 Bartosz Styperek"]
 

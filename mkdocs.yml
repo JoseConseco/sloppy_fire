@@ -15,7 +15,8 @@ nav:
   - Overview: index.md
   - Install: install.md
   - Getting Started: getting_started.md
-  - Panel Reference: panel.md
+  - Live GPU Fire: live.md
+  - Mantaflow Panel: panel.md
   - Tips: tips.md
   - Turbo Fire site: https://joseconseco.github.io/turbo_fire/
 markdown_extensions:

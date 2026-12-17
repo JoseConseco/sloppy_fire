@@ -827,6 +827,10 @@ def find_live_domain(context):
         return bpy.data.objects.get(ob[LIVE_TAG + "_baked"])
     if ob and ob.get(LIVE_TAG + "_emitter"):
         return bpy.data.objects.get(ob[LIVE_TAG + "_emitter"])
+    if ob is None or not ob.select_get():  # nothing picked: the scene's only live fire, if there is just one
+        doms = [o for o in context.scene.objects if o.get(LIVE_TAG)]
+        if len(doms) == 1:
+            return doms[0]
     return None
 
 
@@ -1367,11 +1371,11 @@ def _set_quality(self, context):
 
 
 class TURBOFIRE_PT_live(bpy.types.Panel):
-    bl_label = "Live GPU (preview)"
+    bl_label = "Live GPU Fire"
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
     bl_category = "Turbo Fire"
-    bl_parent_id = "TURBOFIRE_PT_main"
+    bl_order = 0
 
     def draw(self, context):
         layout = self.layout

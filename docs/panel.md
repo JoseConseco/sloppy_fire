@@ -1,6 +1,8 @@
 # Panel Reference
 
-The `Turbo Fire` panel is in the sidebar of the 3D Viewport (`N`). It has two states.
+This page is about the `Mantaflow Fire` panel. It is in the `Turbo Fire` tab of the 3D Viewport's sidebar (`N`), under the `Live GPU Fire` panel. The live mode has its own [page](live.md).
+
+The `Mantaflow Fire` panel has two states.
 
 ## Before Make Fire
 
