@@ -70,7 +70,9 @@ The line under the buttons shows the grid size and the step count.
 | Smoke Density | How thick the smoke looks. |
 | Shadow | The smoke shades itself from the light, so its billows look round. 0 means flat smoke with no shadows. |
 | Ambient | How much light there is inside the shadows. |
-| Light Direction | Where the light comes from. If the scene has a Sun lamp, the fire uses the Sun's direction instead. |
+| Light Direction | Where the light comes from when the scene has no lamp. |
+
+The smoke is lit by a lamp of your scene, like Blender's own smoke: the first Point lamp, or else the first lamp of any kind. Move the lamp and the shadows move with it. A Sun lamp lights the smoke from its direction.
 
 `Shadow`, `Ambient` and `Light Direction` change only the viewport. The baked fire gets its shadows from the lights in your scene, in EEVEE and Cycles.
 

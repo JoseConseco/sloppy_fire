@@ -258,25 +258,30 @@ void main(){
   imageStore(dst, c, vec4(v, 0.0));
 }""",
     ),
-    # self-shadowing: light reaching each voxel = exp(-smoke between it and the light). ldir: direction to the light in
-    # voxel units (unit length), ldir.w: smoke density x shadow strength
+    # self-shadowing, like Blender's own smoke display: light reaching each voxel = exp(-smoke between it and the light).
+    # lsrc: a lamp position in voxels (w = 1: Point / Spot / Area) or a unit direction towards the light (w = 0: Sun);
+    # k.x: smoke density x shadow strength
     "light": dict(
         samplers=[("scal", "FLOAT_3D")],
         images=[("dst", "R32F", "WRITE")],
-        consts=[("VEC3", "N"), ("VEC4", "ldir")],
+        consts=[("VEC3", "N"), ("VEC4", "lsrc"), ("VEC4", "k")],
         src="""
 void main(){
   ivec3 c = cell();                                   // the light grid has half the resolution: soft shadows, 8x cheaper
   if (outside(c, ceil(N * 0.5))) return;
-  vec3 d = ldir.xyz * 2.0;
-  vec3 p = vec3(c) * 2.0 + 1.0 + d * 0.5;
-  float tau = 0.0;
+  vec3 p = vec3(c) * 2.0 + 1.0;
+  vec3 to = lsrc.w > 0.5 ? lsrc.xyz - p : lsrc.xyz;
+  float far = lsrc.w > 0.5 ? length(to) : 1e9;        // a lamp inside the box: stop at the lamp
+  vec3 d = normalize(to) * 2.0;
+  p += d * 0.5;
+  float tau = 0.0, done = 1.0;
   for (int i = 0; i < 128; i++) {
-    if (any(lessThan(p, vec3(0.0))) || any(greaterThan(p, N))) break;
+    if (done > far || any(lessThan(p, vec3(0.0))) || any(greaterThan(p, N))) break;
     tau += texture(scal, p / N).x;
     p += d;
+    done += 2.0;
   }
-  tau *= 2.0 * ldir.w;
+  tau *= 2.0 * k.x;
   imageStore(dst, c, vec4(0.6 * exp(-tau) + 0.4 * exp(-tau * 0.15)));   // + a soft term: light scattered deeper into the smoke
 }""",
     ),
@@ -702,28 +707,41 @@ def _box_batch(sh):
     return _BOX
 
 
-def _light_dir(s):
-    """World direction towards the light: the scene's first visible Sun lamp, else the Light Direction setting"""
-    for o in bpy.context.scene.objects:
-        if o.type == "LIGHT" and o.data.type == "SUN" and o.visible_get():
-            return (o.matrix_world.to_3x3() @ Vector((0.0, 0.0, 1.0))).normalized()
-    return Vector(s.live_light_dir).normalized()
+def _light_source(s):
+    """Like Blender's smoke display: the view layer's first Point lamp, else its first lamp of any kind.
+    -> ("POINT", world position) for Point / Spot / Area, ("SUN", world direction towards the light) for a Sun,
+    or the Light Direction setting when the scene has no lamp"""
+    lamps = [o for o in bpy.context.view_layer.objects if o.type == "LIGHT" and o.visible_get()]
+    lamp = next((o for o in lamps if o.data.type == "POINT"), lamps[0] if lamps else None)
+    if lamp is None:
+        return "SUN", Vector(s.live_light_dir).normalized()
+    if lamp.data.type == "SUN":
+        return "SUN", (lamp.matrix_world.to_3x3() @ Vector((0.0, 0.0, 1.0))).normalized()
+    return "POINT", lamp.matrix_world.translation.copy()
 
 
 def _update_light(sim, box, s):
     """Recompute the light texture when the smoke, the light or the look changed"""
-    d = box.to_3x3().inverted() @ _light_dir(s)                      # world -> box [0,1] space
-    d = Vector((d.x * sim.Nf[0], d.y * sim.Nf[1], d.z * sim.Nf[2]))  # -> voxels
-    if d.length < 1e-9:
-        return
-    d.normalize()
+    kind, v = _light_source(s)
+    vox = Vector(sim.Nf)
+    if kind == "POINT":
+        q = box.inverted() @ v                                         # world -> box [0,1] -> voxels
+        src = (q.x * vox.x, q.y * vox.y, q.z * vox.z, 1.0)
+    else:
+        q = box.to_3x3().inverted() @ v
+        q = Vector((q.x * vox.x, q.y * vox.y, q.z * vox.z))
+        if q.length < 1e-9:
+            return
+        q.normalize()
+        src = (*q, 0.0)
     k = s.live_smoke_density * s.live_shadow
-    key = (sim.frame, round(d.x, 3), round(d.y, 3), round(d.z, 3), round(k, 4))
+    key = (sim.frame, *(round(x, 3) for x in src), round(k, 4))
     if key == getattr(sim, "light_key", None):
         return
     sim.light_key = key
     g = [((n + 1) // 2 + GROUP - 1) // GROUP for n in sim.N]
-    gpu.compute.dispatch(sim._run("light", samplers=[("scal", "scal")], images=[("dst", "light")], N=sim.Nf, ldir=(*d, k)), *g)
+    gpu.compute.dispatch(sim._run("light", samplers=[("scal", "scal")], images=[("dst", "light")], N=sim.Nf, lsrc=src,
+                                  k=(k, 0.0, 0.0, 0.0)), *g)
 
 
 def draw():
@@ -1547,7 +1565,7 @@ LIVE_PROPS = dict(
     live_ambient=bpy.props.FloatProperty(name="Ambient", description="Light inside the shadows (viewport)", default=0.12, min=0.0, max=1.0,
                                          subtype="FACTOR"),
     live_light_dir=bpy.props.FloatVectorProperty(name="Light Direction", subtype="DIRECTION", size=3, default=(0.45, -0.55, 0.7),
-                                                 description="Where the light comes from (viewport). A Sun lamp in the scene is used instead, if there is one"),
+                                                 description="Where the light comes from (viewport) when the scene has no lamp. With lamps, the first Point lamp lights the smoke (else the first lamp), like Blender's own smoke display"),
     live_expansion=bpy.props.FloatProperty(name="Expansion", description="Burning gas pushes outwards: a fireball. 0 for normal fire", default=0.0, min=0.0, soft_max=12.0),
     live_emit_duration=bpy.props.FloatProperty(name="Emit For", description="Seconds the emitter gives off fuel. 0 = all the time; short for an explosion", default=0.0, min=0.0, soft_max=5.0, subtype="TIME_ABSOLUTE", unit="TIME_ABSOLUTE"),
     live_flame_color=bpy.props.FloatVectorProperty(name="Flame Color", subtype="COLOR", size=3, default=(1.0, 0.38, 0.05), min=0.0, max=1.0),
