@@ -295,7 +295,7 @@ void main(){
         samplers=[("vel", "FLOAT_3D"), ("scal", "FLOAT_3D"), ("mask", "FLOAT_3D"), ("hat", "FLOAT_3D"), ("solid", "FLOAT_3D"),
                   ("trail", "FLOAT_3D")],
         images=[("dst", "RGBA32F", "WRITE")],
-        consts=[("VEC3", "N"), ("FLOAT", "dt"), ("VEC4", "emit"), ("VEC4", "burn"), ("FLOAT", "sharp"), ("VEC4", "trl")],
+        consts=[("VEC3", "N"), ("FLOAT", "dt"), ("VEC4", "emit"), ("VEC4", "burn"), ("FLOAT", "sharp"), ("VEC4", "trl"), ("FLOAT", "revert")],
         src="""
 // emit = (fuel amount, emit temperature, smoke amount at emitter, time)
 // burn = (burn rate, heat released, smoke from burning, cooling)
@@ -317,7 +317,8 @@ void main(){
       vec4 t = texelFetch(scal, clamp(b + ivec3(x, y, z), ivec3(0), ivec3(N) - 1), 0);
       lo = min(lo, t); hi = max(hi, t);
     }
-    s = clamp(corr, lo, hi);
+    // Clamp: cut the correction at the limits. Revert: where it overshoots, keep the semi-Lagrangian value (smoother)
+    s = revert > 0.5 ? mix(corr, s, min(vec4(1.0), vec4(lessThan(corr, lo)) + vec4(greaterThan(corr, hi)))) : clamp(corr, lo, hi);
   }
   float m = texelFetch(mask, c, 0).r;
   // flickering emission: the emitter gives off fuel in moving patches
@@ -1179,9 +1180,13 @@ class LiveSim:
     def _follow(self, s):
         """Follow Domain: move the box with its emitters, in whole voxels, and move the contents back the other way"""
         domain = bpy.data.objects[self.domain_name]
-        c = self._emitters_center()
+        fo = s.live_follow_object
+        c = fo.matrix_world.translation.copy() if fo is not None else self._emitters_center()
         if c is None:
             return
+        if (fo.name if fo else None) != getattr(self, "follow_target", None):     # other target: start over from here
+            self.follow_target = fo.name if fo else None
+            self.follow_offset = None
         if not s.live_follow or self.follow_offset is None:
             self.follow_offset = domain.matrix_world.translation - c
             return
@@ -1239,7 +1244,7 @@ class LiveSim:
         trl = (1.0 if trail else 0.0, 0.0, 0.0, 0.0)
         D(self._run("advect_scal", samplers=[("vel", "vel2"), ("scal", "scal"), ("mask", "mask"), ("hat", "hat"), ("solid", "solid"),
                                               ("trail", "trail" if trail else "mask")],
-                    images=[("dst", "scal2")], N=N, dt=dt, sharp=s.live_sharpness, trl=trl, emit=(s.live_fuel * on, on, 0.08 * s.live_smoke_amount * on, self.time), burn=(s.live_burn_rate, 0.6, 0.25 * s.live_smoke_amount, s.live_cooling)), *g)
+                    images=[("dst", "scal2")], N=N, dt=dt, sharp=s.live_sharpness, trl=trl, revert=1.0 if s.live_limiter == "REVERT" else 0.0, emit=(s.live_fuel * on, on, 0.08 * s.live_smoke_amount * on, self.time), burn=(s.live_burn_rate, 0.6, 0.25 * s.live_smoke_amount, s.live_cooling)), *g)
         D(self._run("curl", samplers=[("vel", "vel2")], images=[("dst", "crl")], N=N), *g)
         D(self._run("forces", samplers=[("vel", "vel2"), ("scal", "scal2"), ("crl", "crl"), ("mask", "mask")], images=[("dst", "vel")],
                     N=N, dt=dt, frc=(s.live_buoyancy * scale, 2.0 * scale, s.live_vorticity * scale, s.live_flame_vorticity * scale),
@@ -2830,7 +2835,9 @@ class TURBOFIRE_PT_live(bpy.types.Panel):
         domain = find_live_domain(context)
         col = layout.column()
         col.prop(s, "live_preset_category")
-        col.prop(s, "live_preset")
+        row = col.row(align=True)
+        row.prop(s, "live_preset")
+        row.operator(TURBOFIRE_OT_live_restore_preset.bl_idname, text="", icon="LOOP_BACK")
         if _PREVIEWS.get("pc") is not None:
             layout.template_icon_view(s, "live_preset", show_labels=True, scale=5.0, scale_popup=4.0)
         layout.row().prop(s, "live_quality", expand=True)
@@ -2878,8 +2885,8 @@ class _LiveSub:
 class TURBOFIRE_PT_live_sim(_LiveSub, bpy.types.Panel):
     bl_label = "Simulation"
     bl_options = set()
-    props = ("live_resolution", "live_width", "live_height", "live_follow", "live_fit_path", "live_emit_from", "live_fuel", "live_burn_rate", "live_buoyancy", "live_vorticity",
-             "live_flame_vorticity", "live_cooling", "live_smoke_amount", "live_expansion", "live_emit_duration", "live_sharpness")
+    props = ("live_resolution", "live_width", "live_height", "live_follow", "live_follow_object", "live_fit_path", "live_emit_from", "live_fuel", "live_burn_rate", "live_buoyancy", "live_vorticity",
+             "live_flame_vorticity", "live_cooling", "live_smoke_amount", "live_expansion", "live_emit_duration", "live_sharpness", "live_limiter")
 
 
 class TURBOFIRE_PT_live_forces(_LiveSub, bpy.types.Panel):
@@ -3014,6 +3021,18 @@ class TURBOFIRE_PT_live_filters(_LiveSub, bpy.types.Panel):
             ("live_slice_from", "live_slice_to", "live_slice_soft") if s.live_slice != "NONE" else ())
         super().draw(context)
         self.layout.label(text="Filters change what you see and bake, not the simulation", icon="INFO")
+
+
+class TURBOFIRE_OT_live_restore_preset(bpy.types.Operator):
+    bl_idname = "turbo_fire.live_restore_preset"
+    bl_label = "Restore Preset"
+    bl_description = "Set every setting back to the values of the current preset (and restart the fire)"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        s = context.scene.turbo_fire
+        s.live_preset = s.live_preset                  # assigning runs the preset's update again
+        return {"FINISHED"}
 
 
 class TURBOFIRE_OT_live_psystem(bpy.types.Operator):
@@ -3204,6 +3223,13 @@ LIVE_PROPS = dict(
                                        default=1.5, min=0.2, soft_max=6.0),
     live_height=bpy.props.FloatProperty(name="Domain Height", description="Room above the emitters, in emitter sizes. Restart to apply",
                                         default=4.0, min=0.5, soft_max=12.0),
+    live_follow_object=bpy.props.PointerProperty(name="Follow Object", type=bpy.types.Object,
+                                                 description="With Follow Emitters: the box follows this object (animated, parented or "
+                                                             "constrained) instead of the emitters. Empty: the emitters"),
+    live_limiter=bpy.props.EnumProperty(name="Limiter", items=[
+        ("CLAMP", "Clamp", "Cut the sharpening where it would make new highs or lows: crisp detail"),
+        ("REVERT", "Revert", "Where the sharpening overshoots, keep the plain value there: smoother, fewer specks")],
+        default="CLAMP", description="How the Sharpness correction is kept in bounds"),
     live_sharpness=bpy.props.FloatProperty(name="Sharpness", description="Keeps small detail in flames and smoke (MacCormack advection). 0 = softer, cheaper",
                                            default=1.0, min=0.0, max=1.0, subtype="FACTOR"),
     live_quality=bpy.props.EnumProperty(name="Quality", items=[("DRAFT", "Draft", "64 voxels"), ("MID", "Mid", "128 voxels"),
@@ -3222,7 +3248,7 @@ TurboFireParticles = type("TurboFireParticles", (bpy.types.PropertyGroup,), {"__
 
 classes = (TurboFireForce, TURBOFIRE_OT_live_add_force, TURBOFIRE_PT_force, TURBOFIRE_OT_live_start, TURBOFIRE_OT_live_play, TURBOFIRE_OT_live_step, TURBOFIRE_OT_live_render_sun, TURBOFIRE_OT_live_reset, TURBOFIRE_OT_live_remove, TURBOFIRE_OT_live_bake, TURBOFIRE_OT_live_emitters,
            TURBOFIRE_OT_live_colliders, TURBOFIRE_PT_live, TURBOFIRE_PT_live_sim, TURBOFIRE_PT_live_forces, TURBOFIRE_PT_live_look, TURBOFIRE_PT_live_glow,
-           TURBOFIRE_PT_live_filters, TURBOFIRE_OT_live_psystem, TURBOFIRE_PT_live_particles, TURBOFIRE_PT_live_advanced)
+           TURBOFIRE_PT_live_filters, TURBOFIRE_OT_live_psystem, TURBOFIRE_OT_live_restore_preset, TURBOFIRE_PT_live_particles, TURBOFIRE_PT_live_advanced)
 
 
 def register():
