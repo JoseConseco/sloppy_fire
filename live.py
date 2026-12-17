@@ -599,9 +599,10 @@ struct TFLights {
   vec4 pos[4];     // world position (w = 1) or direction towards the lamp (w = 2: Sun / key light)
   vec4 dir[4];     // Spot / Area axis (where it shines), w: cos of the cone edge, -2 = no cone
   vec4 col[4];     // colour x strength x gain (Point: / 4 pi, divided by distance^2 in the shader), w: spot blend
-  vec4 misc;       // x: number of lamps, y: edge fade (part of the box), z: coloured smoke on
+  vec4 misc;       // x: number of lamps, y: edge fade (part of the box), z: coloured smoke on,
+                   // w: what to draw (0 all, 1 motion vectors, 2 flames only, 3 smoke only, 4 white smoke lit only: six-way maps)
   vec4 fx;         // x: density contrast, y: emission mask (0 off, 1 density, 2 temperature, 3 flame), z: mask amount, w: transmitted light
-  vec4 tcol;       // transmitted light colour
+  vec4 tcol;       // transmitted light colour, w: seconds per frame (motion vectors)
 };
 """
 DRAW_FRAG = """
@@ -653,7 +654,7 @@ void main(){
   }
   float st = 0.6 / N.w;                       // step in box space (0.6 voxel of the longest side)
   float sv = 0.6;                             // the same step in voxels
-  vec3 col = vec3(0.0), glow = vec3(0.0);
+  vec3 col = vec3(0.0), glow = vec3(0.0), mv = vec3(0.0);
   float T = 1.0;
   float t = tn + st * fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);  // jitter: no banding
   for (int i = 0; i < 1024 && t < tf && T > 0.01; i++) {
@@ -672,8 +673,15 @@ void main(){
       vec4 dy = texture(dye, P);
       base = mix(base, dy.rgb / max(dy.a, 1e-4), clamp(dy.a, 0.0, 1.0));
     }
+    if (U.misc.w > 3.5) base = vec3(1.0);
     vec3 smoke = base * sh * a;
-    if (lgt.w > 0.5) {                                                          // inner glow: the fire lights its smoke
+    if (U.misc.w > 1.5 && U.misc.w < 2.5) smoke = vec3(0.0);
+    if (U.misc.w > 0.5) {                                                       // motion vectors: the screen motion of what is seen
+      vec4 c0 = mvp * vec4(P, 1.0), c1 = mvp * vec4(P + texture(velt, P).xyz / N.xyz * U.tcol.w, 1.0);
+      float w = T * max(a, 1.0 - exp(-(s.w * s.w + 0.15 * s.y * s.y) * sv));
+      mv += vec3((c1.xy / c1.w - c0.xy / c0.w) * 0.5 * w, w);
+    }
+    if (lgt.w > 0.5 && U.misc.w < 3.5) {                                        // inner glow: the fire lights its smoke
       float g = lgt.y > 0.5 ? floor(L.g * lgt.y * 2.0 + 0.5) / (lgt.y * 2.0) : L.g;
       smoke += glowc() * g * lgt.z * a;
     }
@@ -684,6 +692,7 @@ void main(){
       fc = rc.rgb * rc.a * 1.6;
     }
     vec3 emit = fc * (s.w * s.w + 0.15 * s.y * s.y) * look.x * sv;
+    if (U.misc.w > 2.5) emit = vec3(0.0);
     if (U.fx.y > 0.5) {                                                         // emission mask: glow only where it is dense / hot / burning
       float m = U.fx.y < 1.5 ? s.x * 2.0 : (U.fx.y < 2.5 ? s.y : s.w * 1.5);
       emit *= mix(1.0, clamp(m, 0.0, 1.0), U.fx.z);
@@ -694,6 +703,7 @@ void main(){
     t += st;
   }
   glow = 1.0 - exp(-glow);                     // soft tone curve: bright flames stay orange instead of clipping to white
+  if (U.misc.w > 0.5 && U.misc.w < 1.5) { FragColor = vec4(mv.xy / max(mv.z, 1e-5), 0.0, 1.0 - T); return; }
   FragColor = vec4(col + glow, 1.0 - T);
 }"""
 
@@ -737,6 +747,7 @@ def shaders():
         info.sampler(3, "FLOAT_2D", "ramps")
         info.sampler(4, "FLOAT_3D", "shad")
         info.sampler(5, "FLOAT_3D", "dye")
+        info.sampler(6, "FLOAT_3D", "velt")
         info.typedef_source(LIGHTS_STRUCT)
         info.uniform_buf(0, "TFLights", "U")
         info.push_constant("MAT4", "mvp")
@@ -1376,12 +1387,15 @@ def _scene_lamps(s, center):
     return [o for _e, o in lamps[:4]], [o.name for _e, o in lamps[4:]]
 
 
+_LIGHT_OVERRIDE = []
 LIGHT_NORM = 0.5    # irradiance 2 W/m^2 (a Sun of strength 2, a 1000 W Point 6 m away) lights the smoke fully
 
 
 def _lights(box, s):
     """The lamps that light the smoke: [(kind, world position or direction towards it, colour x strength, cone axis, cone)].
     kind "POINT" (Point / Spot / Area) or "SUN". With no usable lamp: the Light Direction key light"""
+    if _LIGHT_OVERRIDE:                                  # sprite export: six-way maps light from one side at a time
+        return _LIGHT_OVERRIDE
     used, _dropped = _scene_lamps(s, box @ Vector((0.5, 0.5, 0.5)))
     out = []
     for o in used:
@@ -1452,7 +1466,7 @@ MASK_MODES = ("NONE", "DENSITY", "TEMPERATURE", "FLAME")
 _UBOS = {}   # one uniform buffer per fire, kept alive: freeing it while the GPU still reads it crashes Blender
 
 
-def _lights_ubo(key, box, lights, s, dye=False):
+def _lights_ubo(key, box, lights, s, dye=False, mode=0.0, fdt=0.0):
     d = np.zeros(16 + 16 * 3 + 12, np.float32)
     d[:16] = [box[r][c] for c in range(4) for r in range(4)]                  # column-major mat4
     for i, (kind, v, col, axis, cone) in enumerate(lights):
@@ -1462,8 +1476,10 @@ def _lights_ubo(key, box, lights, s, dye=False):
     d[64] = len(lights)
     d[65] = s.live_edge_fade
     d[66] = 1.0 if dye else 0.0
+    d[67] = mode
     d[68:72] = (s.live_density_contrast, float(MASK_MODES.index(s.live_emission_mask)), s.live_emission_mask_amount, s.live_transmit)
     d[72:75] = s.live_transmit_color
+    d[75] = fdt
     ubo = _UBOS.get(key)
     if ubo is None:
         ubo = _UBOS[key] = gpu.types.GPUUniformBuf(d)
@@ -1513,7 +1529,6 @@ def read_fire_light(sim, box, s):
 def draw():
     if not SIMS:
         return
-    sh = shaders()["draw"]
     rv3d = bpy.context.region_data
     if rv3d is None:
         return
@@ -1526,23 +1541,29 @@ def draw():
         dom = bpy.data.objects.get(name)
         if dom is None or not dom.visible_get():
             continue
-        s = bpy.context.scene.turbo_fire
-        box = _box(dom, sim)  # [0,1]^3 -> world
         cam_world = view_inv.translation if rv3d.is_perspective else view_inv.translation + view_inv.to_3x3() @ Vector((0, 0, 1e4))
+        _draw_sim(name, sim, dom, bpy.context.scene.turbo_fire, rv3d.perspective_matrix, cam_world, vp, dtex)
+
+
+def _draw_sim(name, sim, dom, s, persp, cam_world, vp, dtex, mode=0.0, fdt=0.0, particles=True):
+    """Draw one fire into the bound framebuffer: persp = projection @ view, cam_world = the eye (far away for orthographic)"""
+    if True:
+        sh = shaders()["draw"]
+        box = _box(dom, sim)  # [0,1]^3 -> world
         cam = box.inverted() @ cam_world
-        mvp = rv3d.perspective_matrix @ box
+        mvp = persp @ box
         sh.uniform_float("mvp", mvp)
         sh.uniform_float("imvp", mvp.inverted())
         sh.uniform_float("vp", vp)
         sh.uniform_sampler("depth", dtex)
         sh.uniform_float("cam", (*cam, 1.0))
         sh.uniform_float("N", (*sim.Nf, max(sim.Nf)))
-        sh.uniform_float("look", (s.live_brightness, s.live_smoke_density, DEPTH_ZERO_TO_ONE, s.live_light_intensity))
+        sh.uniform_float("look", (s.live_brightness, s.live_smoke_density, DEPTH_ZERO_TO_ONE, 1.0 if mode > 3.5 else s.live_light_intensity))
         sh.uniform_float("tint", (*s.live_flame_color, 1.0))
         _update_light(sim, box, s)
         ramps = _ramp_nodes() is not None
         smoke_mode = {"FLAT": 0.0, "TEMPERATURE": 1.0, "DENSITY": 2.0}[s.live_smoke_mode] if ramps else 0.0
-        sh.uniform_float("smk", (*s.live_smoke_color, s.live_ambient))
+        sh.uniform_float("smk", (*s.live_smoke_color, 0.0 if mode > 3.5 else s.live_ambient))   # six-way maps: only the one light
         sh.uniform_float("lgt", (0.0, float(s.live_toon), s.live_glow_strength, 1.0 if s.live_glow else 0.0))
         sh.uniform_float("rmp", (s.live_ramp_start, s.live_ramp_end, smoke_mode, 1.0 if ramps and s.live_flame_mode == "RAMP" else 0.0))
         sh.uniform_sampler("ramps", _ramp_texture())
@@ -1550,7 +1571,8 @@ def draw():
         sh.uniform_sampler("shad", sim.tex["shad"])
         dye = "dye" in sim.tex
         sh.uniform_sampler("dye", sim.tex["dye"] if dye else _dummy3d())
-        sh.uniform_block("U", _lights_ubo(name, box, _lights(box, s), s, dye))
+        sh.uniform_sampler("velt", sim.tex["vel"])
+        sh.uniform_block("U", _lights_ubo(name, box, _lights(box, s), s, dye, mode, fdt))
         sh.uniform_sampler("scal", sim.tex[getattr(sim, "view", "scal")])
         gpu.state.face_culling_set("FRONT")  # back faces: the ray starts at the camera even inside the box
         gpu.state.blend_set("ALPHA_PREMULT")
@@ -1558,7 +1580,7 @@ def draw():
         gpu.state.depth_mask_set(False)
         _box_batch(sh).draw(sh)
         gpu.state.face_culling_set("NONE")
-        if s.live_particles != "NONE" and "ppos" in sim.tex:
+        if particles and s.live_particles != "NONE" and "ppos" in sim.tex:
             ps = shaders()["part"]
             ps.uniform_float("mvp", mvp)
             ps.uniform_float("N", (*sim.Nf, 1.0))

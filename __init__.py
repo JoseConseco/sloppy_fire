@@ -11,9 +11,10 @@ if "bpy" in locals():
     import importlib
 
     importlib.reload(live)  # noqa: F821
+    importlib.reload(sprites)  # noqa: F821
     importlib.reload(fire)  # noqa: F821
 else:
-    from . import live, fire
+    from . import live, sprites, fire
 
 import bpy  # noqa: E402, F401 - its presence in locals() marks a reload
 
@@ -21,8 +22,10 @@ import bpy  # noqa: E402, F401 - its presence in locals() marks a reload
 def register():
     fire.register()
     live.register()
+    sprites.register()
 
 
 def unregister():
+    sprites.unregister()
     live.unregister()
     fire.unregister()

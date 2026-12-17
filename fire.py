@@ -269,6 +269,8 @@ class TURBOFIRE_PT_main(bpy.types.Panel):
 from .live import LIVE_PROPS  # noqa: E402 - the live GPU settings live in the same property group
 
 TURBOFIRE_PG_settings.__annotations__.update(LIVE_PROPS)
+from .sprites import SPRITE_PROPS  # noqa: E402
+TURBOFIRE_PG_settings.__annotations__.update(SPRITE_PROPS)
 
 classes = (TURBOFIRE_PG_settings, TURBOFIRE_OT_make_fire, TURBOFIRE_OT_remove_fire, TURBOFIRE_PT_main)
 
