@@ -19,6 +19,21 @@ from gpu_extras.batch import batch_for_shader
 from mathutils import Matrix, Vector
 
 LIVE_TAG = "turbo_fire_live"  # custom property on a live domain object
+
+FORCES_STRUCT = """
+struct TFForces {
+  mat4 vf;         // voxel -> vector field box [0,1]
+  mat4 vfm;        // field vector -> voxel units (rotation / scale of the box, voxels per metre)
+  vec4 vfp;        // x: field on, y: steer (per second), z: push (per second), w: strength
+  vec4 la[8];      // line start (voxels), w: radius (voxels)
+  vec4 lb[8];      // line end, w: push strength (voxels / s^2, negative pulls)
+  vec4 lf[8];      // x: flow along the line (voxels / s^2)
+  vec4 ec[16];     // eddy centre (voxels), w: radius (voxels)
+  vec4 ea[16];     // eddy axis, w: strength now (voxels / s^2)
+  vec4 cnt;        // x: line forces, y: eddies
+};
+"""
+
 SIMS = {}  # domain object name -> LiveSim
 _DRAW_HANDLE = None
 GROUP = 4  # local group size (4x4x4)
@@ -78,6 +93,48 @@ void main(){
   if (on > 0.5 && e.w > 0.5) d = e.w > 1.5 ? vec4(e.rgb, 1.0) : vec4(0.0);
   if (texelFetch(solid, c, 0).r > 0.5) d = vec4(0.0);
   imageStore(dst, c, d);
+}""",
+    ),
+    # force objects: line forces, eddies, a vector field (all in voxel units, per second); vel -> dst
+    "extforce": dict(
+        samplers=[("vel", "FLOAT_3D"), ("field", "FLOAT_3D")],
+        images=[("dst", "RGBA32F", "WRITE")],
+        consts=[("VEC3", "N"), ("FLOAT", "dt")],
+        ubo=(FORCES_STRUCT, "TFForces", "F"),
+        src="""
+void main(){
+  ivec3 c = cell(); if (outside(c, N)) return;
+  vec3 p = vec3(c) + 0.5;
+  vec4 v = texelFetch(vel, c, 0);
+  vec3 a = vec3(0.0);
+  for (int i = 0; i < 8; i++) {                       // line forces: push away from (or pull to) a segment, carry along it
+    if (float(i) >= F.cnt.x) break;
+    vec3 A = F.la[i].xyz, B = F.lb[i].xyz, ab = B - A;
+    float h = clamp(dot(p - A, ab) / max(dot(ab, ab), 1e-6), 0.0, 1.0);
+    vec3 r = p - (A + ab * h);
+    float d = length(r), R = F.la[i].w;
+    if (d >= R) continue;
+    float fall = 1.0 - smoothstep(0.0, R, d);
+    if (d > 1e-3) a += r / d * F.lb[i].w * fall;
+    a += normalize(ab + vec3(1e-6)) * F.lf[i].x * fall;
+  }
+  for (int i = 0; i < 16; i++) {                      // eddies: swirl around an axis near their centre
+    if (float(i) >= F.cnt.y) break;
+    vec3 r = p - F.ec[i].xyz;
+    float d = length(r), R = F.ec[i].w;
+    if (d >= R || d < 1e-3) continue;
+    vec3 t = cross(F.ea[i].xyz, r);
+    float fall = sin(3.14159 * d / R);                  // 0 at the centre and the rim, strongest between
+    a += normalize(t + vec3(1e-6)) * F.ea[i].w * fall;
+  }
+  if (F.vfp.x > 0.5) {                                // vector field: steer towards its velocity, and / or push along it
+    vec3 u = (F.vf * vec4(p, 1.0)).xyz;
+    if (all(greaterThanEqual(u, vec3(0.0))) && all(lessThanEqual(u, vec3(1.0)))) {
+      vec3 fv = (F.vfm * vec4(texture(field, u).xyz, 0.0)).xyz * F.vfp.w;
+      a += (fv - v.xyz) * min(F.vfp.y, 1.0 / max(dt, 1e-4)) + fv * F.vfp.z;
+    }
+  }
+  imageStore(dst, c, vec4(v.xyz + a * dt, v.w));
 }""",
     ),
     # follow domain: the box moved by d voxels, so its contents move by -d (what leaves the box is gone, new space is empty)
@@ -581,6 +638,9 @@ def _make_compute(name, spec):
         slot += 1
     for typ, nm in spec.get("consts", []):
         info.push_constant(typ, nm)
+    if "ubo" in spec:                                   # (struct source, struct name, variable name)
+        info.typedef_source(spec["ubo"][0])
+        info.uniform_buf(0, spec["ubo"][1], spec["ubo"][2])
     info.compute_source(COMMON + spec["src"])
     return gpu.shader.create_from_info(info)
 
@@ -872,6 +932,84 @@ class LiveSim:
         self.tex[key] = gpu.types.GPUTexture((w, h), format="RGBA32F", data=gpu.types.Buffer("FLOAT", h * w * 4, buf.ravel()))
         return len(vox), w
 
+    def _ext_forces(self, s, dt):
+        """Force objects of the scene (Line Force, Eddies, Vector Field) -> one pass: vel -> vel2. False: none"""
+        objs = [o for o in bpy.context.scene.objects if o.type == "EMPTY" and o.turbo_fire_force.kind != "NONE" and o.visible_get()]
+        if not objs:
+            return False
+        domain = bpy.data.objects[self.domain_name]
+        vs = self.voxel_size() * max(domain.matrix_world.to_scale())            # metres per voxel
+        vox = 1.0 / min(vs)
+        to_vox = (Matrix.Diagonal((*(self.Nf[i] / self.bsize[i] for i in range(3)), 1.0)) @ Matrix.Translation(-self.bmin)
+                  @ domain.matrix_world.inverted())                             # world -> voxels
+        d = np.zeros(16 * 2 + 4 + 8 * 3 * 4 + 16 * 2 * 4 + 4, np.float32)
+        o_la, o_lb, o_lf, o_ec, o_ea = 36, 36 + 32, 36 + 64, 36 + 96, 36 + 96 + 64
+        o_cnt = o_ea + 64
+        nl = ne = 0
+        field = None
+        for o in objs:
+            f = o.turbo_fire_force
+            m = o.matrix_world
+            if f.kind == "LINE" and nl < 8:
+                half = m.to_3x3() @ Vector((0.0, 0.0, o.empty_display_size))
+                a, b = to_vox @ (m.translation - half), to_vox @ (m.translation + half)
+                d[o_la + nl * 4:o_la + nl * 4 + 4] = (*a, f.radius * vox)
+                d[o_lb + nl * 4:o_lb + nl * 4 + 4] = (*b, f.strength * vox)
+                d[o_lf + nl * 4] = f.flow * vox
+                nl += 1
+            elif f.kind == "EDDIES":
+                for e in self._eddies(o, f, dt):
+                    if ne >= 16:
+                        break
+                    c, axis, r, strength = e
+                    d[o_ec + ne * 4:o_ec + ne * 4 + 4] = (*(to_vox @ c), r * vox)
+                    d[o_ea + ne * 4:o_ea + ne * 4 + 4] = (*axis, strength * vox)
+                    ne += 1
+            elif f.kind == "FIELD" and field is None:
+                tex = _field_texture(f)
+                if tex is not None:
+                    field = tex
+                    # voxel -> world -> the empty's cube (-size..size) -> [0,1]
+                    sz = o.empty_display_size
+                    to_uvw = Matrix.Translation((0.5, 0.5, 0.5)) @ Matrix.Diagonal((0.5 / sz, 0.5 / sz, 0.5 / sz, 1.0)) @ m.inverted()
+                    vf = to_uvw @ to_vox.inverted()
+                    vfm = (to_vox.to_3x3() @ m.to_3x3().normalized()).to_4x4()   # field vectors (m/s, in the box's axes) -> voxels/s
+                    d[0:16] = [vf[r][c] for c in range(4) for r in range(4)]
+                    d[16:32] = [vfm[r][c] for c in range(4) for r in range(4)]
+                    d[32:36] = (1.0, f.steer, f.push, f.strength)
+        d[o_cnt:o_cnt + 2] = (nl, ne)
+        if not (nl or ne or field is not None):
+            return False
+        ubo = _UBOS.get(("forces", self.domain_name))
+        if ubo is None:
+            ubo = _UBOS[("forces", self.domain_name)] = gpu.types.GPUUniformBuf(d)
+        else:
+            ubo.update(d)
+        sh = self._run("extforce", samplers=[("vel", "vel")], images=[("dst", "vel2")], N=self.Nf, dt=dt)
+        sh.uniform_sampler("field", field if field is not None else _dummy3d())
+        sh.uniform_block("F", ubo)
+        gpu.compute.dispatch(sh, *self._groups())
+        return True
+
+    def _eddies(self, o, f, dt):
+        """The eddies of one Eddies object: they appear, drift and fade inside its box. -> [(centre, axis, radius, strength)]"""
+        st = self.__dict__.setdefault("eddy_state", {}).setdefault(o.name, [])
+        rng = self.__dict__.setdefault("eddy_rng", np.random.default_rng(7))
+        m, sz = o.matrix_world, o.empty_display_size
+        for e in st:
+            e["age"] += dt
+            e["pos"] += e["drift"] * dt
+        st[:] = [e for e in st if e["age"] < e["life"]][: f.count]
+        while len(st) < f.count:
+            ax = Vector(rng.normal(size=3)).normalized()
+            st.append(dict(pos=Vector(rng.uniform(-1.0, 1.0, 3)), drift=Vector(rng.normal(size=3)) * 0.15, axis=ax,
+                           age=0.0 if st else float(rng.uniform(0.0, f.life)), life=f.life * float(rng.uniform(0.6, 1.4))))
+        out = []
+        for e in st:
+            fade = math.sin(math.pi * min(e["age"] / e["life"], 1.0))
+            out.append((m @ (e["pos"] * sz), (m.to_3x3() @ e["axis"]).normalized(), f.radius, f.strength * fade))
+        return out
+
     def _dyes(self):
         """Per emitter: (r, g, b, 2) when it has its own smoke colour, (0, 0, 0, 1) for plain smoke. None: nobody is coloured"""
         out, any_dye = [], False
@@ -982,6 +1120,8 @@ class LiveSim:
                     N=N, dt=dt, frc=(s.live_buoyancy * scale, 2.0 * scale, s.live_vorticity * scale, s.live_flame_vorticity * scale),
                     wind=(*amb, 0.5), turb=(s.live_turbulence * scale * 4.0, s.live_turbulence_size * max(N) / 64.0, self.time, 0.0),
                     jet=(*jet, 1.0 if any(s.live_jet) else 0.0)), *g)
+        if self._ext_forces(s, dt):
+            self.tex["vel"], self.tex["vel2"] = self.tex["vel2"], self.tex["vel"]
         D(self._run("divergence", samplers=[("vel", "vel"), ("scal", "scal2")], images=[("dst", "div")], N=N, expansion=s.live_expansion * scale), *g)
         a, b = "p", "p2"
         for _ in range(s.live_pressure_iterations):
@@ -1145,6 +1285,46 @@ def _lights(box, s):
     if not out:
         out.append(("SUN", Vector(s.live_light_dir).normalized(), Vector((1.0, 1.0, 1.0)) * (1.0 - s.live_ambient), Vector(), (-2.0, 0.0)))
     return out
+
+
+_FIELDS = {}   # (path, z fastest, mtime) -> 3D texture
+
+
+def _read_fga(path, z_fastest=False):
+    """.fga vector field (text): nx, ny, nz, min xyz, max xyz, then nx*ny*nz vectors, x fastest. -> (nz, ny, nx, 3)"""
+    with open(path) as fh:
+        vals = np.array([float(t) for t in fh.read().replace("\n", ",").split(",") if t.strip()], np.float32)
+    n = [int(v) for v in vals[:3]]
+    if min(n) < 1 or max(n) > 256:
+        raise ValueError("bad size %s (1..256 per side)" % n)
+    vec = vals[9:9 + n[0] * n[1] * n[2] * 3].reshape(-1, 3)
+    if len(vec) < n[0] * n[1] * n[2]:
+        raise ValueError("file too short")
+    if z_fastest:
+        return np.ascontiguousarray(vec.reshape(n[0], n[1], n[2], 3).transpose(2, 1, 0, 3))
+    return vec.reshape(n[2], n[1], n[0], 3)
+
+
+def _field_texture(f):
+    path = bpy.path.abspath(f.filepath)
+    if not path or not os.path.isfile(path):
+        return None
+    key = (path, f.z_fastest, os.path.getmtime(path))
+    if key not in _FIELDS:
+        _FIELDS.clear()
+        try:
+            a = _read_fga(path, f.z_fastest)
+        except (OSError, ValueError) as e:
+            print("Turbo Fire: vector field %s skipped: %s" % (path, e))
+            _FIELDS[key] = None
+            return None
+        nz, ny, nx = a.shape[:3]
+        buf = np.zeros((nz, ny, nx, 4), np.float32)
+        buf[..., :3] = a
+        t = gpu.types.GPUTexture((nx, ny, nz), format="RGBA32F", data=gpu.types.Buffer("FLOAT", buf.size, buf.ravel()))
+        t.filter_mode(True)
+        _FIELDS[key] = t
+    return _FIELDS[key]
 
 
 _DUMMY = {}
@@ -1458,6 +1638,85 @@ class TURBOFIRE_OT_live_play(bpy.types.Operator):
             if not bpy.app.timers.is_registered(_tick):
                 bpy.app.timers.register(_tick)
         return {"FINISHED"}
+
+
+class TurboFireForce(bpy.types.PropertyGroup):
+    kind: bpy.props.EnumProperty(name="Force", items=[("NONE", "None", ""), ("LINE", "Line Force", "Pushes the flow away from a line (negative: pulls it in), Flow carries it along"),
+                                                       ("EDDIES", "Eddies", "Short-lived swirls that drift around inside the box"),
+                                                       ("FIELD", "Vector Field", "A .fga vector field, inside the box")], default="NONE")
+    strength: bpy.props.FloatProperty(name="Strength", default=4.0, soft_min=-30.0, soft_max=30.0,
+                                      description="Line Force: push away (negative pulls in), m/s². Eddies: swirl, m/s². Vector Field: scales its velocities")
+    radius: bpy.props.FloatProperty(name="Radius", default=1.0, min=0.01, soft_max=10.0, subtype="DISTANCE", unit="LENGTH",
+                                    description="Line Force: how far from the line it reaches. Eddies: size of one swirl")
+    flow: bpy.props.FloatProperty(name="Flow", default=0.0, soft_min=-30.0, soft_max=30.0, description="Carry the flow along the line (its arrow), m/s²")
+    count: bpy.props.IntProperty(name="Most At Once", default=6, min=1, max=16, description="How many eddies there are at the same time")
+    life: bpy.props.FloatProperty(name="Life", default=1.5, min=0.1, soft_max=10.0, subtype="TIME_ABSOLUTE", description="Seconds one eddy lasts")
+    filepath: bpy.props.StringProperty(name="File", subtype="FILE_PATH", description="The .fga vector field file")
+    steer: bpy.props.FloatProperty(name="Steer", default=2.0, min=0.0, soft_max=20.0,
+                                   description="How fast the flow turns to the field's velocity (per second). It never gets faster than the field")
+    push: bpy.props.FloatProperty(name="Push", default=0.0, min=0.0, soft_max=10.0, description="Keep accelerating the flow along the field (per second)")
+    z_fastest: bpy.props.BoolProperty(name="Z Fastest", default=False, description="The file lists Z first: try this if the field looks scrambled")
+
+
+class TURBOFIRE_OT_live_add_force(bpy.types.Operator):
+    bl_idname = "turbo_fire.live_add_force"
+    bl_label = "Add Force"
+    bl_description = "Add a force object for the live fire at the 3D cursor"
+    bl_options = {"REGISTER", "UNDO"}
+    kind: bpy.props.EnumProperty(items=[("LINE", "Line Force", ""), ("EDDIES", "Eddies", ""), ("FIELD", "Vector Field", "")])
+
+    def execute(self, context):
+        name = {"LINE": "TF Line Force", "EDDIES": "TF Eddies", "FIELD": "TF Vector Field"}[self.kind]
+        ob = bpy.data.objects.new(name, None)
+        ob.empty_display_type = "SINGLE_ARROW" if self.kind == "LINE" else "CUBE"
+        ob.empty_display_size = 1.0
+        ob.location = context.scene.cursor.location
+        context.collection.objects.link(ob)
+        f = ob.turbo_fire_force
+        f.kind = self.kind
+        if self.kind == "EDDIES":
+            f.strength, f.radius = 6.0, 0.5
+        elif self.kind == "FIELD":
+            f.strength = 1.0
+        for o in context.selected_objects:
+            o.select_set(False)
+        ob.select_set(True)
+        context.view_layer.objects.active = ob
+        return {"FINISHED"}
+
+
+class TURBOFIRE_PT_force(bpy.types.Panel):
+    bl_label = "Turbo Fire Force"
+    bl_space_type = "PROPERTIES"
+    bl_region_type = "WINDOW"
+    bl_context = "object"
+
+    @classmethod
+    def poll(cls, context):
+        return context.object is not None and context.object.type == "EMPTY" and context.object.turbo_fire_force.kind != "NONE"
+
+    def draw(self, context):
+        _draw_force(self.layout, context.object)
+
+
+def _draw_force(layout, ob):
+    f = ob.turbo_fire_force
+    col = layout.column()
+    col.use_property_split = True
+    col.use_property_decorate = False
+    col.prop(f, "kind")
+    if f.kind == "LINE":
+        for p in ("strength", "flow", "radius"):
+            col.prop(f, p)
+        col.label(text="The line runs along the arrow; its length is the empty's Size x 2", icon="INFO")
+    elif f.kind == "EDDIES":
+        for p in ("strength", "radius", "count", "life"):
+            col.prop(f, p)
+    elif f.kind == "FIELD":
+        for p in ("filepath", "strength", "steer", "push", "z_fastest"):
+            col.prop(f, p)
+        if f.filepath and _field_texture(f) is None:
+            col.label(text="The file can't be read (see the console)", icon="ERROR")
 
 
 class TURBOFIRE_OT_live_step(bpy.types.Operator):
@@ -2265,6 +2524,16 @@ class TURBOFIRE_PT_live_forces(_LiveSub, bpy.types.Panel):
                      text=f"Colliders: {len(cols)}" if cols else "Use Selected as Colliders")
         if cols:
             row.operator(TURBOFIRE_OT_live_colliders.bl_idname, text="", icon="X").clear = True
+        self.layout.label(text="Add Force:")
+        row = self.layout.row(align=True)
+        for k, t, i in (("LINE", "Line", "FORCE_FORCE"), ("EDDIES", "Eddies", "FORCE_VORTEX"), ("FIELD", "Field", "FORCE_MAGNETIC")):
+            row.operator(TURBOFIRE_OT_live_add_force.bl_idname, text=t, icon=i).kind = k
+        forces = [o for o in context.scene.objects if o.type == "EMPTY" and o.turbo_fire_force.kind != "NONE"]
+        for o in forces:
+            box = self.layout.box()
+            box.label(text=o.name, icon="FORCE_FORCE")
+            if o == context.active_object or len(forces) <= 2:
+                _draw_force(box, o)
 
 
 class TURBOFIRE_PT_live_look(_LiveSub, bpy.types.Panel):
@@ -2493,7 +2762,7 @@ LIVE_PROPS = dict(
     live_pressure_iterations=bpy.props.IntProperty(name="Pressure Iterations", description="More keeps the flow tighter, costs speed", default=30, min=4, max=200),
 )
 
-classes = (TURBOFIRE_OT_live_start, TURBOFIRE_OT_live_play, TURBOFIRE_OT_live_step, TURBOFIRE_OT_live_render_sun, TURBOFIRE_OT_live_reset, TURBOFIRE_OT_live_remove, TURBOFIRE_OT_live_bake,
+classes = (TurboFireForce, TURBOFIRE_OT_live_add_force, TURBOFIRE_PT_force, TURBOFIRE_OT_live_start, TURBOFIRE_OT_live_play, TURBOFIRE_OT_live_step, TURBOFIRE_OT_live_render_sun, TURBOFIRE_OT_live_reset, TURBOFIRE_OT_live_remove, TURBOFIRE_OT_live_bake,
            TURBOFIRE_OT_live_colliders, TURBOFIRE_PT_live, TURBOFIRE_PT_live_sim, TURBOFIRE_PT_live_forces, TURBOFIRE_PT_live_look, TURBOFIRE_PT_live_glow,
            TURBOFIRE_PT_live_particles, TURBOFIRE_PT_live_advanced)
 
@@ -2501,6 +2770,7 @@ classes = (TURBOFIRE_OT_live_start, TURBOFIRE_OT_live_play, TURBOFIRE_OT_live_st
 def register():
     for c in classes:
         bpy.utils.register_class(c)
+    bpy.types.Object.turbo_fire_force = bpy.props.PointerProperty(type=TurboFireForce)
     bpy.types.Object.turbo_fire_dye = bpy.props.BoolProperty(
         name="Own Smoke Colour", description="This emitter gives its smoke its own colour (Turbo Fire live). Colours mix where the smoke meets")
     bpy.types.Object.turbo_fire_dye_color = bpy.props.FloatVectorProperty(
@@ -2514,7 +2784,8 @@ def unregister():
     global _DRAW_HANDLE
     if _geom_update in bpy.app.handlers.depsgraph_update_post:
         bpy.app.handlers.depsgraph_update_post.remove(_geom_update)
-    del bpy.types.Object.turbo_fire_dye, bpy.types.Object.turbo_fire_dye_color
+    del bpy.types.Object.turbo_fire_dye, bpy.types.Object.turbo_fire_dye_color, bpy.types.Object.turbo_fire_force
+    _FIELDS.clear()
     _DUMMY.clear()
     _PLAYING.clear()
     if bpy.app.timers.is_registered(_tick):
