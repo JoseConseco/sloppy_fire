@@ -149,6 +149,28 @@ void main(){
   imageStore(dst, c, outside(q, N) ? vec4(0.0) : texelFetch(src, q, 0));
 }""",
     ),
+    # particle trails: every live particle marks its voxel with its heat (1 new .. 0 burnt out)
+    "ptrail": dict(
+        samplers=[("ppos", "FLOAT_2D"), ("pvel", "FLOAT_2D")],
+        images=[("dst", "R32F", "WRITE")],
+        consts=[("VEC3", "N"), ("INT", "count"), ("FLOAT", "dt")],
+        group=(64, 1, 1),
+        src="""
+void main(){
+  int i = int(gl_GlobalInvocationID.x);
+  if (i >= count) return;
+  ivec2 t = ivec2(i % 128, i / 128);
+  vec4 P = texelFetch(ppos, t, 0), V = texelFetch(pvel, t, 0);
+  if (P.w <= 0.0) return;
+  float h = 0.25 + 0.75 * clamp(P.w / max(V.w, 1e-6), 0.0, 1.0);
+  vec3 back = V.xyz * dt;                             // the path of this step: a line, not a dot
+  int n = clamp(int(ceil(length(back))), 1, 24);
+  for (int k = 0; k < n; k++) {
+    ivec3 c = ivec3(floor(P.xyz - back * (float(k) / float(n))));
+    if (!outside(c, N)) imageStore(dst, c, vec4(h));
+  }
+}""",
+    ),
     "pshift": dict(
         images=[("ppos", "RGBA32F", "READ|WRITE", "FLOAT_2D")],
         consts=[("VEC4", "d"), ("INT", "count")],
@@ -225,9 +247,10 @@ void main(){
 }""",
     ),
     "advect_scal": dict(
-        samplers=[("vel", "FLOAT_3D"), ("scal", "FLOAT_3D"), ("mask", "FLOAT_3D"), ("hat", "FLOAT_3D"), ("solid", "FLOAT_3D")],
+        samplers=[("vel", "FLOAT_3D"), ("scal", "FLOAT_3D"), ("mask", "FLOAT_3D"), ("hat", "FLOAT_3D"), ("solid", "FLOAT_3D"),
+                  ("trail", "FLOAT_3D")],
         images=[("dst", "RGBA32F", "WRITE")],
-        consts=[("VEC3", "N"), ("FLOAT", "dt"), ("VEC4", "emit"), ("VEC4", "burn"), ("FLOAT", "sharp")],
+        consts=[("VEC3", "N"), ("FLOAT", "dt"), ("VEC4", "emit"), ("VEC4", "burn"), ("FLOAT", "sharp"), ("VEC4", "trl")],
         src="""
 // emit = (fuel amount, emit temperature, smoke amount at emitter, time)
 // burn = (burn rate, heat released, smoke from burning, cooling)
@@ -258,6 +281,12 @@ void main(){
   s.z = max(s.z, e * emit.x);                       // fuel
   s.y = max(s.y, e * emit.y);                       // hot: ignites
   s.x = max(s.x, e * emit.z);
+  float tr = texelFetch(trail, c, 0).r;               // particle trails: smoke (trl.x), fire (trl.y: fuel + heat), heat (trl.z)
+  if (tr > 0.0) {
+    s.x += tr * trl.x * dt;
+    s.z = max(s.z, tr * trl.y);
+    s.y = max(s.y, tr * max(trl.y, trl.z));
+  }
   float b = min(s.z, burn.x * dt * s.z * 3.0 + 0.02 * dt) * step(0.25, s.y);
   s.z -= b;
   s.y += b * burn.y;
@@ -1113,8 +1142,13 @@ class LiveSim:
         D(self._run("advect_vel", samplers=[("vel", "vel")], images=[("dst", "vel2")], N=N, dt=dt, damp=0.998, amb=amb), *g)
         on = 1.0 if s.live_emit_duration <= 0.0 or self.time < s.live_emit_duration else 0.0   # burst: emit only at the start
         D(self._run("advect_sl", samplers=[("vel", "vel2"), ("scal", "scal")], images=[("dst", "hat")], N=N, dt=dt), *g)
-        D(self._run("advect_scal", samplers=[("vel", "vel2"), ("scal", "scal"), ("mask", "mask"), ("hat", "hat"), ("solid", "solid")],
-                    images=[("dst", "scal2")], N=N, dt=dt, sharp=s.live_sharpness, emit=(s.live_fuel * on, on, 0.08 * s.live_smoke_amount * on, self.time), burn=(s.live_burn_rate, 0.6, 0.25 * s.live_smoke_amount, s.live_cooling)), *g)
+        trail = s.live_particles != "NONE" and s.live_particle_trail != "NONE" and "trail" in self.tex
+        amt = s.live_particle_trail_amount
+        trl = {"SMOKE": (amt * 4.0, 0.0, 0.0, 0.0), "FIRE": (amt, min(1.0, amt), 0.0, 0.0), "HEAT": (0.0, 0.0, min(1.0, amt), 0.0)}.get(
+            s.live_particle_trail, (0.0, 0.0, 0.0, 0.0)) if trail else (0.0, 0.0, 0.0, 0.0)
+        D(self._run("advect_scal", samplers=[("vel", "vel2"), ("scal", "scal"), ("mask", "mask"), ("hat", "hat"), ("solid", "solid"),
+                                              ("trail", "trail" if trail else "mask")],
+                    images=[("dst", "scal2")], N=N, dt=dt, sharp=s.live_sharpness, trl=trl, emit=(s.live_fuel * on, on, 0.08 * s.live_smoke_amount * on, self.time), burn=(s.live_burn_rate, 0.6, 0.25 * s.live_smoke_amount, s.live_cooling)), *g)
         D(self._run("curl", samplers=[("vel", "vel2")], images=[("dst", "crl")], N=N), *g)
         D(self._run("forces", samplers=[("vel", "vel2"), ("scal", "scal2"), ("crl", "crl"), ("mask", "mask")], images=[("dst", "vel")],
                     N=N, dt=dt, frc=(s.live_buoyancy * scale, 2.0 * scale, s.live_vorticity * scale, s.live_flame_vorticity * scale),
@@ -1144,6 +1178,14 @@ class LiveSim:
                         birth=(s.live_particle_speed / vmin, s.live_particle_life, float(self.wpts), 1.5),
                         hit=(s.live_particle_bounce, s.live_particle_friction, 0.0, 0.0)), PCOUNT // 64, 1, 1)
             self.pcursor = (self.pcursor + born) % PCOUNT
+            if s.live_particle_trail != "NONE":              # mark the voxels the particles are in, for the next step
+                if "trail" not in self.tex:
+                    t = gpu.types.GPUTexture(self.N, format="R32F")
+                    t.filter_mode(False)
+                    self.tex["trail"] = t
+                self.tex["trail"].clear(format="FLOAT", value=(0.0,))
+                D(self._run("ptrail", samplers=[("ppos", "ppos"), ("pvel", "pvel")], images=[("dst", "trail")], N=N, count=PCOUNT, dt=dt),
+                  PCOUNT // 64, 1, 1)
         self.frame += 1
         self.time += dt
 
@@ -2633,8 +2675,8 @@ class TURBOFIRE_PT_live_particles(_LiveSub, bpy.types.Panel):
         s = context.scene.turbo_fire
         self.props = ("live_particles",) + (() if s.live_particles == "NONE" else (
             "live_particle_rate", "live_particle_speed", "live_particle_life", "live_particle_follow", "live_particle_gravity",
-            "live_particle_flutter", "live_particle_bounce", "live_particle_friction", "live_particle_brightness", "live_particle_streak",
-            "live_particle_size"))
+            "live_particle_flutter", "live_particle_bounce", "live_particle_friction", "live_particle_trail", "live_particle_trail_amount",
+            "live_particle_brightness", "live_particle_streak", "live_particle_size"))
         super().draw(context)
 
 
@@ -2741,6 +2783,14 @@ LIVE_PROPS = dict(
     live_particle_flutter=bpy.props.FloatProperty(name="Flutter", description="Random wobble (embers)", default=0.0, min=0.0, soft_max=10.0),
     live_particle_brightness=bpy.props.FloatProperty(name="Glow", default=1.0, min=0.0, soft_max=5.0,
                                                      description="How bright sparks and embers glow (ash and debris: how light they are)"),
+    live_particle_trail=bpy.props.EnumProperty(
+        name="Trail", default="NONE",
+        items=[("NONE", "None", "The particles don't change the simulation"), ("SMOKE", "Smoke", "Each particle leaves a thin line of smoke"),
+               ("FIRE", "Fire", "Each particle burns: fire and smoke along its path (burning debris)"),
+               ("HEAT", "Heat", "Each particle heats the air: it rises and glows a little")],
+        description="What the particles leave behind in the simulation (costs a little speed)"),
+    live_particle_trail_amount=bpy.props.FloatProperty(name="Trail Amount", default=1.0, min=0.0, soft_max=4.0,
+                                                       description="How much smoke, fire or heat a particle leaves"),
     live_particle_bounce=bpy.props.FloatProperty(name="Bounce", default=0.35, min=0.0, max=1.0, subtype="FACTOR",
                                                  description="How much speed a particle keeps when it bounces off the ground or a collider"),
     live_particle_friction=bpy.props.FloatProperty(name="Friction", default=0.3, min=0.0, max=1.0, subtype="FACTOR",
