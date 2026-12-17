@@ -20,12 +20,19 @@ LIVE_TAG = "turbo_fire_live"  # custom property on a live domain object
 SIMS = {}  # domain object name -> LiveSim
 _DRAW_HANDLE = None
 GROUP = 4  # local group size (4x4x4)
+PCOUNT = 128 * 128  # sparks / embers per fire
 DEPTH_ZERO_TO_ONE = 0.0  # 1.0 if the depth buffer is already in NDC z (0..1), 0.0 for OpenGL style (-1..1 mapped to 0..1)
 
 # ---------------------------------------------------------------- shaders
 COMMON = """
 ivec3 cell() { return ivec3(gl_GlobalInvocationID); }
 bool outside(ivec3 c, vec3 n) { return any(greaterThanEqual(c, ivec3(n))) || any(lessThan(c, ivec3(0))); }
+float hash(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+float noise(vec3 x) {
+  vec3 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(hash(i), hash(i + vec3(1,0,0)), f.x), mix(hash(i + vec3(0,1,0)), hash(i + vec3(1,1,0)), f.x), f.y),
+             mix(mix(hash(i + vec3(0,0,1)), hash(i + vec3(1,0,1)), f.x), mix(hash(i + vec3(0,1,1)), hash(i + vec3(1,1,1)), f.x), f.y), f.z);
+}
 """
 
 SHADERS = {
@@ -57,18 +64,24 @@ void main(){
     "advect_vel": dict(
         samplers=[("vel", "FLOAT_3D")],
         images=[("dst", "RGBA32F", "WRITE")],
-        consts=[("VEC3", "N"), ("FLOAT", "dt"), ("FLOAT", "damp")],
+        consts=[("VEC3", "N"), ("FLOAT", "dt"), ("FLOAT", "damp"), ("VEC3", "amb")],
         src="""
+// amb = the wind (voxels per second): air coming in from outside moves with it
 void main(){
   ivec3 c = cell(); if (outside(c, N)) return;
   vec3 p = vec3(c) + 0.5;
   vec3 v = texture(vel, p / N).xyz;
   vec3 q = p - dt * v;
   vec3 nv = texture(vel, q / N).xyz * damp;
-  if (any(lessThan(q.xy, vec2(0.0))) || any(greaterThan(q.xy, N.xy))) nv = vec3(0.0);   // air from outside is still
-  // sponge at the side walls: absorbs sideways wind so it can not build up over minutes
-  float edge = min(min(p.x, N.x - p.x), min(p.y, N.y - p.y));
-  nv.xy *= mix(0.85, 1.0, smoothstep(0.0, 4.0, edge));
+  if (any(lessThan(q.xy, vec2(0.0))) || any(greaterThan(q.xy, N.xy))) nv = amb;   // air from outside: still, or the wind
+  // sponge at the side walls: pulls the flow back to the wind, so sideways drift can not build up over minutes
+  // only flow coming IN is damped: smoke and jets must be able to leave through the walls
+  vec2 keep = vec2(mix(0.85, 1.0, smoothstep(0.0, 4.0, p.x <  N.x * 0.5 ? p.x : N.x - p.x)),
+                   mix(0.85, 1.0, smoothstep(0.0, 4.0, p.y <  N.y * 0.5 ? p.y : N.y - p.y)));
+  vec2 outward = vec2(p.x < N.x * 0.5 ? -1.0 : 1.0, p.y < N.y * 0.5 ? -1.0 : 1.0);
+  vec2 rel = nv.xy - amb.xy;
+  keep = mix(keep, vec2(1.0), step(0.0, rel * outward));      // leaving: untouched
+  nv.xy = amb.xy + rel * keep;
   float sp = length(nv), vmax = 1.5 * max(N.x, max(N.y, N.z));               // safety cap: 1.5 domain lengths per second
   if (sp > vmax) nv *= vmax / sp;
   imageStore(dst, c, vec4(nv, 0.0));
@@ -97,12 +110,6 @@ void main(){
         src="""
 // emit = (fuel amount, emit temperature, smoke amount at emitter, time)
 // burn = (burn rate, heat released, smoke from burning, cooling)
-float hash(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
-float noise(vec3 x) {
-  vec3 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
-  return mix(mix(mix(hash(i), hash(i + vec3(1,0,0)), f.x), mix(hash(i + vec3(0,1,0)), hash(i + vec3(1,1,0)), f.x), f.y),
-             mix(mix(hash(i + vec3(0,0,1)), hash(i + vec3(1,0,1)), f.x), mix(hash(i + vec3(0,1,1)), hash(i + vec3(1,1,1)), f.x), f.y), f.z);
-}
 void main(){
   ivec3 c = cell(); if (outside(c, N)) return;
   vec3 p = vec3(c) + 0.5;
@@ -160,9 +167,10 @@ void main(){
     "forces": dict(
         samplers=[("vel", "FLOAT_3D"), ("scal", "FLOAT_3D"), ("crl", "FLOAT_3D"), ("mask", "FLOAT_3D")],
         images=[("dst", "RGBA32F", "WRITE")],
-        consts=[("VEC3", "N"), ("FLOAT", "dt"), ("VEC4", "frc")],
+        consts=[("VEC3", "N"), ("FLOAT", "dt"), ("VEC4", "frc"), ("VEC4", "wind"), ("VEC4", "turb"), ("VEC4", "jet")],
         src="""
 // frc = (buoyancy, smoke weight, vorticity, flame vorticity)
+// wind = (wind xyz in voxels/s, pull per second); turb = (strength, size in voxels, time, unused); jet = (velocity xyz, on)
 float W(ivec3 c) { return texelFetch(crl, clamp(c, ivec3(0), ivec3(N) - 1), 0).w; }
 void main(){
   ivec3 c = cell(); if (outside(c, N)) return;
@@ -176,8 +184,15 @@ void main(){
   vec3 conf = vec3(0.0);
   if (length(eta) > 1e-5) conf = cross(normalize(eta), w.xyz) * (frc.z + frc.w * min(s.w, 1.0));
   float m = texelFetch(mask, c, 0).r;
-  v += dt * (vec3(0.0, 0.0, up) + conf);
-  v.z = max(v.z, m * frc.x * 0.6);                  // fuel leaves the emitter upwards
+  // turbulence: an animated noise force, only where there is gas to move
+  vec3 tp = vec3(c) / max(turb.y, 1.0) + vec3(0.0, 0.0, -turb.z * 0.7);
+  vec3 tn = vec3(noise(tp), noise(tp + 31.7), noise(tp + 71.3)) * 2.0 - 1.0;
+  vec3 tf = tn * turb.x * clamp(s.x + s.y, 0.0, 1.0);
+  v += dt * (vec3(0.0, 0.0, up) + conf + tf);
+  v.xy += (wind.xy - v.xy) * min(1.0, wind.w * dt);  // the wind slowly takes the gas along
+  // jet: the fuel stream carries the jet's momentum, so the flow is pulled to the jet velocity wherever fuel is
+  if (jet.w > 0.5) v = mix(v, jet.xyz, max(m, clamp(s.z * 1.5, 0.0, 1.0) * min(1.0, 6.0 * dt)));
+  else v.z = max(v.z, m * frc.x * 0.6);              // fuel leaves the emitter upwards
   imageStore(dst, c, vec4(v, 0.0));
 }""",
     ),
@@ -243,7 +258,70 @@ void main(){
   imageStore(dst, c, vec4(v, 0.0));
 }""",
     ),
+    # sparks and embers: one invocation per particle; ppos = (position in voxels, life left), pvel = (velocity, full life)
+    "particles": dict(
+        samplers=[("vel", "FLOAT_3D"), ("solid", "FLOAT_3D"), ("pts", "FLOAT_2D")],
+        images=[("ppos", "RGBA32F", "READ|WRITE", "FLOAT_2D"), ("pvel", "RGBA32F", "READ|WRITE", "FLOAT_2D")],
+        consts=[("VEC3", "N"), ("FLOAT", "dt"), ("FLOAT", "time"), ("IVEC4", "spawn"), ("VEC4", "motion"), ("VEC4", "birth")],
+        group=(64, 1, 1),
+        src="""
+// spawn = (first index, how many, particle count, emitter points); motion = (follow flow /s, gravity vox/s2, flutter vox/s2, unused)
+// birth = (speed vox/s, life s, emitter point texture width, upward bias)
+float rnd(float x) { return fract(sin(x * 12.9898 + time * 78.233) * 43758.5453); }
+void main(){
+  int i = int(gl_GlobalInvocationID.x);
+  if (i >= spawn.z) return;
+  ivec2 t = ivec2(i % 128, i / 128);
+  vec4 P = imageLoad(ppos, t), V = imageLoad(pvel, t);
+  int k = (i - spawn.x + spawn.z) % spawn.z;
+  if (k < spawn.y && spawn.w > 0) {                 // born this step, on a random emitter point
+    int j = int(rnd(float(i)) * float(spawn.w)) % spawn.w;
+    int w = int(birth.z);
+    vec3 p = texelFetch(pts, ivec2(j % w, j / w), 0).xyz;
+    vec3 d = normalize(vec3(rnd(i + 0.1), rnd(i + 0.2), rnd(i + 0.3)) * 2.0 - 1.0 + vec3(0.0, 0.0, birth.w));
+    float life = birth.y * (0.5 + 0.5 * rnd(i + 0.4));
+    P = vec4(p, life);
+    V = vec4(d * birth.x * (0.4 + 0.6 * rnd(i + 0.5)) + texture(vel, p / N).xyz, life);
+  } else if (P.w > 0.0) {
+    vec3 fv = texture(vel, P.xyz / N).xyz;
+    V.xyz += (fv - V.xyz) * min(1.0, motion.x * dt);
+    V.z -= motion.y * dt;
+    if (motion.z > 0.0) {
+      vec3 q = P.xyz * 0.15 + vec3(0.0, 0.0, time * 1.3) + float(i % 97);
+      V.xyz += (vec3(noise(q), noise(q + 17.1), noise(q + 41.7)) * 2.0 - 1.0) * motion.z * dt;
+    }
+    P.xyz += V.xyz * dt;
+    P.w -= dt;
+    if (P.z < 0.0) { P.z = 0.0; V.z = abs(V.z) * 0.35; V.xy *= 0.7; }          // bounce off the floor
+    if (any(lessThan(P.xyz, vec3(-1.0))) || any(greaterThan(P.xyz, N + 1.0))) P.w = 0.0;
+    else if (texture(solid, P.xyz / N).r > 0.5) P.w = 0.0;                   // die on colliders
+  }
+  imageStore(ppos, t, P);
+  imageStore(pvel, t, V);
+}""",
+    ),
 }
+
+PART_VERT = """
+// two vertices per particle: head and tail of a short streak along its velocity
+void main(){
+  int i = int(pid);
+  ivec2 t = ivec2(i % 128, i / 128);
+  vec4 P = texelFetch(ppos, t, 0), V = texelFetch(pvel, t, 0);
+  heat = V.w > 0.0 ? clamp(P.w / V.w, 0.0, 1.0) : 0.0;
+  vec3 tail = V.xyz * look.y;
+  if (length(tail) < 0.6) tail = (length(V.xyz) > 1e-4 ? normalize(V.xyz) : vec3(0.0, 0.0, 1.0)) * 0.6;
+  vec3 p = (P.xyz - tail * end) / N.xyz;
+  gl_Position = P.w > 0.0 ? mvp * vec4(p, 1.0) : vec4(2.0, 2.0, 2.0, 1.0);
+}"""
+
+PART_FRAG = """
+void main(){
+  float d = texelFetch(depth, ivec2(gl_FragCoord.xy - vp.xy), 0).r;
+  if (gl_FragCoord.z > d + 1e-5) discard;            // behind a mesh
+  vec3 hot = mix(vec3(1.0, 0.25, 0.03), vec3(1.0, 0.85, 0.5), heat * heat);
+  FragColor = vec4(hot * (0.3 + heat) * look.x, 1.0);
+}"""
 
 DRAW_VERT = """
 void main(){
@@ -301,8 +379,9 @@ def _make_compute(name, spec):
     for nm, kind in spec.get("samplers", []):
         info.sampler(slot, kind, nm)
         slot += 1
-    for nm, fmt, q in spec.get("images", []):
-        info.image(slot, fmt, "FLOAT_3D", nm, qualifiers={q})
+    for img in spec.get("images", []):
+        nm, fmt, q = img[:3]
+        info.image(slot, fmt, img[3] if len(img) > 3 else "FLOAT_3D", nm, qualifiers=set(q.split("|")))
         slot += 1
     for typ, nm in spec.get("consts", []):
         info.push_constant(typ, nm)
@@ -335,6 +414,23 @@ def shaders():
         info.vertex_source(DRAW_VERT)
         info.fragment_source(DRAW_FRAG)
         _SHADER_CACHE["draw"] = gpu.shader.create_from_info(info)
+        iface = gpu.types.GPUStageInterfaceInfo("tf_part_iface")
+        iface.smooth("FLOAT", "heat")
+        info = gpu.types.GPUShaderCreateInfo()
+        info.vertex_in(0, "FLOAT", "pid")
+        info.vertex_in(1, "FLOAT", "end")
+        info.vertex_out(iface)
+        info.fragment_out(0, "VEC4", "FragColor")
+        info.sampler(0, "FLOAT_2D", "ppos")
+        info.sampler(1, "FLOAT_2D", "pvel")
+        info.sampler(2, "FLOAT_2D", "depth")
+        info.push_constant("MAT4", "mvp")
+        info.push_constant("VEC4", "N")
+        info.push_constant("VEC4", "vp")
+        info.push_constant("VEC4", "look")
+        info.vertex_source(PART_VERT)
+        info.fragment_source(PART_FRAG)
+        _SHADER_CACHE["part"] = gpu.shader.create_from_info(info)
     return _SHADER_CACHE
 
 
@@ -373,6 +469,34 @@ def _surface_points(objs, voxel, seed=1):
     return pts, own[pick]
 
 
+def _volume_points(objs, voxel, seed=3):
+    """Random points inside closed meshes (local space): ~2 per voxel, inside = the nearest surface faces away"""
+    from mathutils.bvhtree import BVHTree
+
+    rng = np.random.default_rng(seed)
+    deps = bpy.context.evaluated_depsgraph_get()
+    pts, owners = [], []
+    for k, o in enumerate(objs):
+        ev = o.evaluated_get(deps)
+        bvh = BVHTree.FromObject(ev, deps)
+        bb = np.array([list(c) for c in o.bound_box], np.float32)
+        lo, hi = bb.min(0), bb.max(0)
+        size_w = (hi - lo) * np.array(o.matrix_world.to_scale(), np.float32)
+        count = int(np.clip(np.prod(np.maximum(size_w, voxel)) / voxel ** 3 * 2, 500, 150000 // max(1, len(objs))))
+        cand = lo + rng.random((count, 3), dtype=np.float32) * (hi - lo)
+        keep = []
+        for q in cand:
+            hit = bvh.find_nearest(Vector(q))
+            if hit[0] is not None and (Vector(q) - hit[0]).dot(hit[1]) < 0.0:
+                keep.append(q)
+        if keep:
+            pts.append(np.array(keep, np.float32))
+            owners.append(np.full(len(keep), k))
+    if not pts:
+        return np.zeros((0, 3), np.float32), np.zeros(0, int)
+    return np.concatenate(pts), np.concatenate(owners)
+
+
 class LiveSim:
     def __init__(self, domain, emitters, s, colliders=()):
         self.domain_name = domain.name
@@ -386,10 +510,15 @@ class LiveSim:
         self.Nf = tuple(float(n) for n in self.N)
         vox = min(self.bsize[i] / self.N[i] for i in range(3)) * max(domain.matrix_world.to_scale())
         self.points_local, self.points_owner = _surface_points(emitters, vox)
+        if s.live_emit_from == "VOLUME":                 # inside the mesh too
+            vp, vo = _volume_points(emitters, vox)
+            self.points_local = np.concatenate([self.points_local, vp])
+            self.points_owner = np.concatenate([self.points_owner, vo])
         self.cpoints_local, self.cpoints_owner = _surface_points(colliders, vox, seed=2) if colliders else (None, None)
         self.tex = {}
         self.frame = 0
         self.time = 0.0
+        self.pcursor, self.pfrac = 0, 0.0          # sparks: next index to spawn, fraction of a particle carried over
         self._alloc()
 
     def _alloc(self):
@@ -400,6 +529,13 @@ class LiveSim:
             t.clear(format="FLOAT", value=(0.0, 0.0, 0.0, 0.0) if fmt.startswith("RGBA") else (0.0,))
             t.filter_mode(True)
             self.tex[k] = t
+
+    def _ensure_particles(self):
+        if "ppos" not in self.tex:
+            for k in ("ppos", "pvel"):
+                t = gpu.types.GPUTexture((128, PCOUNT // 128), format="RGBA32F")
+                t.clear(format="FLOAT", value=(0.0, 0.0, 0.0, 0.0))
+                self.tex[k] = t
 
     def reset(self):
         for k, t in self.tex.items():
@@ -420,7 +556,7 @@ class LiveSim:
         for nm, tex in images:
             sh.image(nm, self.tex[tex])
         for nm, val in consts.items():
-            if isinstance(val, int):
+            if isinstance(val, int) or (isinstance(val, tuple) and isinstance(val[0], int)):
                 sh.uniform_int(nm, val)
             else:
                 sh.uniform_float(nm, val)
@@ -457,6 +593,7 @@ class LiveSim:
         # emitter mask
         D(self._run("clear", images=[("dst", "mask")], N=N), *g)
         count, width = self._upload_points()
+        self.npts, self.wpts = count, width
         D(self._run("splat", samplers=[("pts", "pts")], images=[("dst", "mask")], N=N, count=count, width=width),
           (count + 63) // 64, 1, 1)
         D(self._run("clear", images=[("dst", "solid")], N=N), *g)
@@ -465,14 +602,19 @@ class LiveSim:
             D(self._run("splat", samplers=[("pts", "cpts")], images=[("dst", "solid")], N=N, count=count, width=width),
               (count + 63) // 64, 1, 1)
         scale = max(N) / 64.0  # forces are tuned at 64 voxels; keep the look when the resolution changes
-        D(self._run("advect_vel", samplers=[("vel", "vel")], images=[("dst", "vel2")], N=N, dt=dt, damp=0.998), *g)
+        vs = self.voxel_size() * max(bpy.data.objects[self.domain_name].matrix_world.to_scale())   # metres per voxel
+        amb = tuple(s.live_wind[i] / vs[i] for i in range(3))
+        jet = tuple(s.live_jet[i] / vs[i] for i in range(3))
+        D(self._run("advect_vel", samplers=[("vel", "vel")], images=[("dst", "vel2")], N=N, dt=dt, damp=0.998, amb=amb), *g)
         on = 1.0 if s.live_emit_duration <= 0.0 or self.time < s.live_emit_duration else 0.0   # burst: emit only at the start
         D(self._run("advect_sl", samplers=[("vel", "vel2"), ("scal", "scal")], images=[("dst", "hat")], N=N, dt=dt), *g)
         D(self._run("advect_scal", samplers=[("vel", "vel2"), ("scal", "scal"), ("mask", "mask"), ("hat", "hat"), ("solid", "solid")],
-                    images=[("dst", "scal2")], N=N, dt=dt, sharp=s.live_sharpness, emit=(s.live_fuel * on, on, 0.05 * on, self.time), burn=(s.live_burn_rate, 0.6, 0.25 * s.live_smoke_amount, s.live_cooling)), *g)
+                    images=[("dst", "scal2")], N=N, dt=dt, sharp=s.live_sharpness, emit=(s.live_fuel * on, on, 0.08 * s.live_smoke_amount * on, self.time), burn=(s.live_burn_rate, 0.6, 0.25 * s.live_smoke_amount, s.live_cooling)), *g)
         D(self._run("curl", samplers=[("vel", "vel2")], images=[("dst", "crl")], N=N), *g)
         D(self._run("forces", samplers=[("vel", "vel2"), ("scal", "scal2"), ("crl", "crl"), ("mask", "mask")], images=[("dst", "vel")],
-                    N=N, dt=dt, frc=(s.live_buoyancy * scale, 2.0 * scale, s.live_vorticity * scale, s.live_flame_vorticity * scale)), *g)
+                    N=N, dt=dt, frc=(s.live_buoyancy * scale, 2.0 * scale, s.live_vorticity * scale, s.live_flame_vorticity * scale),
+                    wind=(*amb, 0.5), turb=(s.live_turbulence * scale * 4.0, s.live_turbulence_size * max(N) / 64.0, self.time, 0.0),
+                    jet=(*jet, 1.0 if any(s.live_jet) else 0.0)), *g)
         D(self._run("divergence", samplers=[("vel", "vel"), ("scal", "scal2")], images=[("dst", "div")], N=N, expansion=s.live_expansion * scale), *g)
         a, b = "p", "p2"
         for _ in range(s.live_pressure_iterations):
@@ -481,8 +623,32 @@ class LiveSim:
         D(self._run("project", samplers=[("vel", "vel"), ("prs", a), ("solid", "solid")], images=[("dst", "vel2")], N=N), *g)
         self.tex["vel"], self.tex["vel2"] = self.tex["vel2"], self.tex["vel"]
         self.tex["scal"], self.tex["scal2"] = self.tex["scal2"], self.tex["scal"]
+        if s.live_particles != "NONE":
+            self._ensure_particles()
+            self.pfrac += s.live_particle_rate * dt * on
+            born = min(int(self.pfrac), PCOUNT)
+            self.pfrac -= born
+            vmin = min(vs)
+            D(self._run("particles", samplers=[("vel", "vel"), ("solid", "solid"), ("pts", "pts")], images=[("ppos", "ppos"), ("pvel", "pvel")],
+                        N=N, dt=dt, time=self.time, spawn=(self.pcursor, born, PCOUNT, self.npts),
+                        motion=(s.live_particle_follow, s.live_particle_gravity / vmin, s.live_particle_flutter / vmin, 0.0),
+                        birth=(s.live_particle_speed / vmin, s.live_particle_life, float(self.wpts), 1.5)), PCOUNT // 64, 1, 1)
+            self.pcursor = (self.pcursor + born) % PCOUNT
         self.frame += 1
         self.time += dt
+
+    def read_particles(self):
+        """(alive positions in world space, heat 0..1) of the sparks"""
+        if "ppos" not in self.tex:
+            return np.zeros((0, 3), np.float32), np.zeros(0, np.float32)
+        P = np.frombuffer(self.tex["ppos"].read(), np.float32).reshape(-1, 4)
+        V = np.frombuffer(self.tex["pvel"].read(), np.float32).reshape(-1, 4)
+        alive = P[:, 3] > 0.0
+        P, V = P[alive], V[alive]
+        dom = bpy.data.objects[self.domain_name]
+        local = np.array(self.bmin, np.float32) + P[:, :3] / np.array(self.Nf, np.float32) * np.array(self.bsize, np.float32)
+        m = np.array(dom.matrix_world, np.float32)
+        return local @ m[:3, :3].T + m[:3, 3], np.clip(P[:, 3] / np.maximum(V[:, 3], 1e-6), 0.0, 1.0).astype(np.float32)
 
     def voxel_size(self):
         return Vector(self.bsize[i] / self.N[i] for i in range(3))
@@ -542,8 +708,33 @@ def draw():
         gpu.state.depth_mask_set(False)
         _box_batch(sh).draw(sh)
         gpu.state.face_culling_set("NONE")
+        if s.live_particles != "NONE" and "ppos" in sim.tex:
+            ps = shaders()["part"]
+            ps.uniform_float("mvp", mvp)
+            ps.uniform_float("N", (*sim.Nf, 1.0))
+            ps.uniform_float("vp", vp)
+            ps.uniform_float("look", (s.live_particle_brightness, s.live_particle_streak, 0.0, 0.0))
+            ps.uniform_sampler("ppos", sim.tex["ppos"])
+            ps.uniform_sampler("pvel", sim.tex["pvel"])
+            ps.uniform_sampler("depth", dtex)
+            gpu.state.blend_set("ADDITIVE")
+            gpu.state.line_width_set(2.0)
+            _part_batch(ps).draw(ps)
+            gpu.state.line_width_set(1.0)
         gpu.state.blend_set("NONE")
         gpu.state.depth_test_set("NONE")
+
+
+_PART = None
+
+
+def _part_batch(sh):
+    global _PART
+    if _PART is None:
+        pid = np.repeat(np.arange(PCOUNT, dtype=np.float32), 2)
+        end = np.tile(np.array([0.0, 1.0], np.float32), PCOUNT)
+        _PART = batch_for_shader(sh, "LINES", {"pid": pid, "end": end})
+    return _PART
 
 
 def _ensure_draw_handler():
@@ -597,6 +788,15 @@ def fit_domain(domain, s):
     c = (lo + hi) / 2
     half = span * s.live_width * 0.5 + span * 0.5
     z0, z1 = lo.z - span * 0.25, hi.z + span * s.live_height
+    push = Vector(s.live_jet) + Vector(s.live_wind) * 0.5        # where the fire is blown to
+    if push.length > 1e-6:
+        d = push.normalized()
+        if d.z < -0.7:                                            # pointing down (a rocket): the room goes below
+            z0, z1 = lo.z - span * s.live_height, hi.z + span * 0.5
+        horiz = Vector((d.x, d.y, 0.0))
+        if horiz.length > 0.3:                                    # sideways: a longer box on that side
+            half *= 1.4
+            c = c + horiz * half * 0.75                           # the emitter near the upwind wall
     mesh = domain.data
     mesh.clear_geometry()
     mesh.from_pydata([(x, y, z) for z in (z0 - c.z, z1 - c.z) for y in (-half, half) for x in (-half, half)],
@@ -783,7 +983,7 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
         self.folder = os.path.join(_cache_dir(self.domain.name), "vdb")
         os.makedirs(self.folder, exist_ok=True)
         for f in os.listdir(self.folder):          # only our own frames
-            if f.startswith("fire_") and f.endswith(".vdb"):
+            if (f.startswith("fire_") and f.endswith(".vdb")) or (f.startswith("sparks_") and f.endswith(".ply")):
                 os.remove(os.path.join(self.folder, f))
         self.f0, self.f1 = scene.frame_start, scene.frame_end
         self.frame = self.f0
@@ -805,6 +1005,8 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
         for _ in range(self.s.live_substeps):
             self.sim.step(self.s, self.dt / self.s.live_substeps)
         _write_vdb(os.path.join(self.folder, f"fire_{self.frame:04d}.vdb"), self.sim.read_scalars(), self.sim.voxel_size())
+        if self.s.live_particles != "NONE":
+            _write_ply(os.path.join(self.folder, f"sparks_{self.frame}.ply"), *self.sim.read_particles())
         context.window_manager.progress_update(self.frame - self.f0)
         context.area.header_text_set(f"Turbo Fire: baking frame {self.frame} / {self.f1}   (Esc cancels)") if context.area else None
         _redraw()
@@ -824,11 +1026,89 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
         if done <= 0:
             return {"CANCELLED"}
         vol = _baked_volume(self.domain, self.sim, os.path.join(self.folder, f"fire_{self.f0:04d}.vdb"), self.f0, done, self.s)
+        if self.s.live_particles != "NONE":
+            _sparks_object(self.domain, self.folder, self.s)
         SIMS.pop(self.domain.name, None)            # the baked volume takes over; Play shows the live preview again
         self.domain.hide_set(True)
         _redraw()
         self.report({"WARNING" if cancelled else "INFO"}, f"{'Cancelled: ' if cancelled else ''}baked {done} frames into {vol.name}")
         return {"FINISHED"}
+
+
+def _write_ply(path, pos, heat):
+    """Binary PLY point cloud: x, y, z and a 'heat' attribute (1 = just born, 0 = burnt out)"""
+    if len(pos) == 0:                      # an empty file confuses importers: one invisible point
+        pos, heat = np.zeros((1, 3), np.float32), np.zeros(1, np.float32)
+    data = np.concatenate([pos.astype(np.float32), heat.astype(np.float32)[:, None]], axis=1)
+    with open(path, "wb") as f:
+        f.write(f"ply\nformat binary_little_endian 1.0\nelement vertex {len(data)}\nproperty float x\nproperty float y\n"
+                f"property float z\nproperty float heat\nend_header\n".encode())
+        f.write(data.tobytes())
+
+
+def _sparks_object(domain, folder, s):
+    """An object whose Geometry Nodes load sparks_<frame>.ply of the current frame: renders in Cycles and EEVEE"""
+    name = domain.name.replace("_LiveFire", "") + "_Sparks"
+    ob = bpy.data.objects.get(name)
+    if ob is None:
+        ob = bpy.data.objects.new(name, bpy.data.meshes.new(name))
+        for col in domain.users_collection:
+            col.objects.link(ob)
+    ob[LIVE_TAG + "_baked"] = domain.name
+    ng = bpy.data.node_groups.new(name, "GeometryNodeTree")
+    ng.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    N, L = ng.nodes.new, ng.links.new
+    t = N("GeometryNodeInputSceneTime")
+    num = N("FunctionNodeFloatToInt")
+    L(t.outputs["Frame"], num.inputs[0])
+    fmt = N("FunctionNodeFormatString")          # (String Join drops parts of the path here; Format String works)
+    fmt.inputs["Format"].default_value = os.path.join(bpy.path.abspath(folder), "sparks_{frame}.ply")
+    fmt.format_items.new("INT", "frame")
+    L(num.outputs[0], fmt.inputs["frame"])
+    imp = N("GeometryNodeImportPLY")
+    L(fmt.outputs[0], imp.inputs["Path"])
+    pts = N("GeometryNodeMeshToPoints")
+    pts.inputs["Radius"].default_value = s.live_particle_size
+    L(imp.outputs[0], pts.inputs["Mesh"])
+    # the importer's 'heat' reaches Cycles as 0 on point clouds: store it again as an attribute of our own
+    na = N("GeometryNodeInputNamedAttribute"); na.data_type = "FLOAT"; na.inputs["Name"].default_value = "heat"
+    st = N("GeometryNodeStoreNamedAttribute"); st.data_type = "FLOAT"; st.domain = "POINT"; st.inputs["Name"].default_value = "tf_heat"
+    L(pts.outputs[0], st.inputs["Geometry"]); L(na.outputs["Attribute"], st.inputs["Value"])
+    mat = _sparks_material(name, s)
+    sm = N("GeometryNodeSetMaterial")
+    sm.inputs["Material"].default_value = mat
+    L(st.outputs[0], sm.inputs["Geometry"])
+    out = N("NodeGroupOutput")
+    L(sm.outputs[0], out.inputs[0])
+    na.location = (520, -200)
+    for i, n in enumerate((t, num, fmt, imp, pts, st, sm, out)):
+        n.location = (i * 220 - 800, 0)
+    mod = ob.modifiers.get("Turbo Fire Sparks") or ob.modifiers.new("Turbo Fire Sparks", "NODES")
+    old = mod.node_group
+    mod.node_group = ng
+    if old and old.users == 0:
+        bpy.data.node_groups.remove(old)
+    return ob
+
+
+def _sparks_material(name, s):
+    mat = bpy.data.materials.get(name) or bpy.data.materials.new(name)
+    mat.use_nodes = True
+    nt = mat.node_tree
+    nt.nodes.clear()
+    N, L = nt.nodes.new, nt.links.new
+    a = N("ShaderNodeAttribute"); a.attribute_type = "GEOMETRY"; a.attribute_name = "tf_heat"
+    ramp = N("ShaderNodeValToRGB")
+    el = ramp.color_ramp.elements
+    el[0].color, el[1].color = (0.6, 0.03, 0.0, 1.0), (1.0, 0.45, 0.06, 1.0)
+    mul = N("ShaderNodeMath"); mul.operation = "MULTIPLY"; mul.inputs[1].default_value = 40.0 * s.live_particle_brightness
+    em = N("ShaderNodeEmission"); out = N("ShaderNodeOutputMaterial")
+    L(a.outputs["Fac"], ramp.inputs["Fac"]); L(a.outputs["Fac"], mul.inputs[0])
+    L(ramp.outputs["Color"], em.inputs["Color"]); L(mul.outputs[0], em.inputs["Strength"])
+    L(em.outputs[0], out.inputs["Surface"])
+    for i, n in enumerate((a, ramp, mul, em, out)):
+        n.location = (i * 220 - 500, 0)
+    return mat
 
 
 def _live_material(name, s, voxel):
@@ -928,39 +1208,148 @@ class TURBOFIRE_OT_live_colliders(bpy.types.Operator):
 
 # ---------------------------------------------------------------- presets
 QUALITY = {"DRAFT": 64, "MID": 128, "HIGH": 192, "ULTRA": 256}
-PRESETS = {
-    "CAMPFIRE": dict(live_width=1.5, live_height=4.0, live_fuel=1.0, live_burn_rate=1.6, live_buoyancy=12.0, live_vorticity=2.0, live_flame_vorticity=8.0, live_cooling=1.2,
-                     live_smoke_amount=1.0, live_brightness=0.6, live_smoke_density=0.5, live_expansion=0.0, live_emit_duration=0.0,
-                     live_flame_color=(1.0, 0.38, 0.05)),
-    "TORCH": dict(live_width=1.0, live_height=5.0, live_fuel=1.5, live_burn_rate=1.0, live_buoyancy=16.0, live_vorticity=1.0, live_flame_vorticity=5.0, live_cooling=1.6,
-                  live_smoke_amount=0.5, live_brightness=0.7, live_smoke_density=0.35, live_expansion=0.0, live_emit_duration=0.0,
-                  live_flame_color=(1.0, 0.42, 0.08)),
-    "CANDLE": dict(live_width=1.0, live_height=4.0, live_fuel=0.8, live_burn_rate=0.6, live_buoyancy=10.0, live_vorticity=0.0, live_flame_vorticity=0.5, live_cooling=2.5,
-                   live_smoke_amount=0.1, live_brightness=0.8, live_smoke_density=0.2, live_expansion=0.0, live_emit_duration=0.0,
-                   live_flame_color=(1.0, 0.55, 0.15)),
-    "INFERNO": dict(live_width=2.0, live_height=5.0, live_fuel=2.5, live_burn_rate=1.2, live_buoyancy=20.0, live_vorticity=4.0, live_flame_vorticity=12.0, live_cooling=0.9,
-                    live_smoke_amount=2.5, live_brightness=0.7, live_smoke_density=0.7, live_expansion=0.5, live_emit_duration=0.0,
-                    live_flame_color=(1.0, 0.33, 0.04)),
-    "EXPLOSION": dict(live_width=4.0, live_height=5.0, live_fuel=2.5, live_burn_rate=0.7, live_buoyancy=10.0, live_vorticity=4.0, live_flame_vorticity=8.0, live_cooling=0.6,
-                      live_smoke_amount=1.0, live_brightness=1.2, live_smoke_density=0.4, live_expansion=1.2, live_emit_duration=0.5,
-                      live_flame_color=(1.0, 0.36, 0.05)),
-    "SMOKE": dict(live_width=2.0, live_height=6.0, live_fuel=0.6, live_burn_rate=0.4, live_buoyancy=8.0, live_vorticity=3.0, live_flame_vorticity=0.0, live_cooling=4.0,
-                  live_smoke_amount=4.0, live_brightness=0.0, live_smoke_density=0.9, live_expansion=0.0, live_emit_duration=0.0,
-                  live_flame_color=(1.0, 0.38, 0.05)),
-    "GAS": dict(live_width=1.0, live_height=4.0, live_fuel=1.2, live_burn_rate=1.8, live_buoyancy=14.0, live_vorticity=1.0, live_flame_vorticity=6.0, live_cooling=1.8,
-                live_smoke_amount=0.0, live_brightness=0.45, live_smoke_density=0.2, live_expansion=0.0, live_emit_duration=0.0,
-                live_flame_color=(0.15, 0.45, 1.0)),
+
+# every preset starts from BASE (so no setting is left over from the previous one) and changes what makes it different
+BASE = dict(live_fuel=1.0, live_burn_rate=1.6, live_buoyancy=12.0, live_vorticity=2.0, live_flame_vorticity=8.0, live_cooling=1.2,
+            live_smoke_amount=1.0, live_brightness=0.6, live_smoke_density=0.5, live_expansion=0.0, live_emit_duration=0.0,
+            live_flame_color=(1.0, 0.38, 0.05), live_width=1.5, live_height=4.0, live_wind=(0.0, 0.0, 0.0), live_turbulence=0.0,
+            live_turbulence_size=8.0, live_jet=(0.0, 0.0, 0.0), live_emit_from="SURFACE", live_particles="NONE")
+ORANGE, DEEP, YELLOW = (1.0, 0.38, 0.05), (1.0, 0.28, 0.03), (1.0, 0.55, 0.15)
+BLUE, GREEN, PURPLE, CYAN = (0.15, 0.45, 1.0), (0.3, 1.0, 0.15), (0.7, 0.2, 1.0), (0.2, 0.9, 1.0)
+EXPLODE = dict(live_fuel=2.5, live_burn_rate=0.7, live_buoyancy=10.0, live_vorticity=4.0, live_flame_vorticity=8.0, live_cooling=0.6,
+               live_brightness=1.2, live_smoke_density=0.4, live_expansion=1.2, live_emit_duration=0.5, live_width=4.0, live_height=5.0)
+
+CATEGORIES = [("FIRE", "Fire", "Campfires, torches, candles, big fires"), ("EXPLOSION", "Explosions", "Short bursts that expand into fireballs"),
+              ("SMOKE", "Smoke & Steam", "Smoke, steam and dust without much flame"), ("JET", "Jets", "Fire blown out of the emitter: rockets, burners"),
+              ("MAGIC", "Magic", "Coloured and stylised fire")]
+PRESETS = {  # id: (category, name, description, overrides)
+    # ---- fire
+    "CAMPFIRE": ("FIRE", "Campfire", "Steady fire with some smoke, embers", dict(live_particles="EMBERS")),
+    "BONFIRE": ("FIRE", "Bonfire", "Big, tall fire", dict(live_fuel=1.8, live_buoyancy=16.0, live_flame_vorticity=10.0, live_smoke_amount=1.5, live_width=2.0, live_height=5.0, live_particles="EMBERS", live_particle_rate=80.0)),
+    "TORCH": ("FIRE", "Torch", "Tall, narrow flame", dict(live_fuel=1.5, live_burn_rate=1.0, live_buoyancy=16.0, live_vorticity=1.0, live_flame_vorticity=5.0,
+                                                        live_cooling=1.6, live_smoke_amount=0.5, live_brightness=0.7, live_smoke_density=0.35, live_width=1.0, live_height=5.0, live_particles="EMBERS", live_particle_rate=15.0)),
+    "CANDLE": ("FIRE", "Candle", "Small, calm flame, almost no smoke", dict(live_fuel=0.8, live_burn_rate=0.6, live_buoyancy=10.0, live_vorticity=0.0, live_flame_vorticity=0.5,
+                                                                           live_cooling=2.5, live_smoke_amount=0.1, live_brightness=0.8, live_smoke_density=0.2,
+                                                                           live_flame_color=YELLOW, live_width=1.0)),
+    "FIREPLACE": ("FIRE", "Fireplace", "Lively flames, little smoke", dict(live_flame_vorticity=10.0, live_smoke_amount=0.4, live_cooling=1.6, live_turbulence=1.0, live_particles="EMBERS", live_particle_rate=20.0)),
+    "BRAZIER": ("FIRE", "Brazier", "Bowl of burning coals", dict(live_fuel=1.2, live_burn_rate=1.2, live_flame_vorticity=6.0, live_cooling=1.8, live_smoke_amount=0.6, live_emit_from="VOLUME", live_particles="EMBERS", live_particle_rate=30.0)),
+    "LANTERN": ("FIRE", "Lantern", "Small steady flame", dict(live_fuel=0.7, live_burn_rate=0.8, live_vorticity=0.3, live_flame_vorticity=1.5, live_cooling=2.2,
+                                                         live_smoke_amount=0.05, live_flame_color=YELLOW, live_width=1.0, live_height=3.0)),
+    "LOG": ("FIRE", "Burning Log", "Flames licking along a log", dict(live_fuel=0.9, live_flame_vorticity=9.0, live_cooling=1.5, live_turbulence=0.8, live_particles="EMBERS", live_particle_rate=25.0)),
+    "INFERNO": ("FIRE", "Inferno", "Big, wild fire with thick smoke", dict(live_fuel=2.5, live_burn_rate=1.2, live_buoyancy=20.0, live_vorticity=4.0, live_flame_vorticity=12.0,
+                                                                         live_cooling=0.9, live_smoke_amount=2.5, live_brightness=0.7, live_smoke_density=0.7,
+                                                                         live_expansion=0.5, live_flame_color=DEEP, live_width=2.0, live_height=5.0, live_particles="EMBERS", live_particle_rate=150.0)),
+    "WILDFIRE": ("FIRE", "Wildfire", "Fire bent by the wind", dict(live_fuel=1.8, live_smoke_amount=2.0, live_wind=(1.5, 0.0, 0.0), live_turbulence=1.5, live_width=3.0, live_height=4.0, live_particles="EMBERS", live_particle_rate=120.0)),
+    "FIRE_WALL": ("FIRE", "Wall of Fire", "A curtain of flame (use a long, thin emitter)", dict(live_fuel=1.5, live_buoyancy=15.0, live_flame_vorticity=10.0, live_width=1.2, live_height=3.0)),
+    "SMOLDER": ("FIRE", "Smoldering", "Low flames, lots of smoke", dict(live_fuel=0.6, live_burn_rate=0.5, live_buoyancy=7.0, live_cooling=2.5, live_smoke_amount=3.0, live_smoke_density=0.6)),
+    "STOVE": ("FIRE", "Gas Ring", "Small blue gas flames", dict(live_fuel=0.8, live_burn_rate=2.0, live_vorticity=0.3, live_flame_vorticity=2.0, live_cooling=3.0,
+                                                           live_smoke_amount=0.0, live_brightness=0.5, live_flame_color=BLUE, live_width=1.0, live_height=2.5)),
+    "FIRE_PIT": ("FIRE", "Fire Pit", "Wide, low fire", dict(live_fuel=1.3, live_buoyancy=10.0, live_flame_vorticity=9.0, live_cooling=1.6, live_width=2.0, live_height=3.0, live_particles="EMBERS", live_particle_rate=50.0)),
+    # ---- explosions
+    "FIREBALL": ("EXPLOSION", "Fireball", "A rolling ball of fire", dict(EXPLODE, live_particles="SPARKS", live_particle_rate=3000.0, live_particle_speed=8.0, live_particle_life=2.2)),
+    "SMALL_BLAST": ("EXPLOSION", "Small Blast", "Quick, small explosion", dict(EXPLODE, live_fuel=1.8, live_emit_duration=0.2, live_expansion=1.5, live_cooling=1.2, live_particles="SPARKS", live_particle_rate=2500.0, live_particle_speed=6.0, live_particle_life=1.8)),
+    "BIG_BLAST": ("EXPLOSION", "Big Blast", "Large explosion with a big smoke cloud", dict(EXPLODE, live_fuel=3.0, live_expansion=1.8, live_smoke_amount=2.5,
+                                                                                      live_emit_duration=0.7, live_width=5.0, live_height=6.0, live_particles="SPARKS", live_particle_rate=4000.0, live_particle_speed=12.0, live_particle_life=2.8)),
+    "MUSHROOM": ("EXPLOSION", "Mushroom Cloud", "Rises into a mushroom shape", dict(EXPLODE, live_buoyancy=22.0, live_expansion=0.8, live_vorticity=6.0,
+                                                                                live_smoke_amount=2.0, live_width=4.0, live_height=8.0)),
+    "GAS_BLAST": ("EXPLOSION", "Gas Explosion", "Bright flash, little smoke", dict(EXPLODE, live_burn_rate=2.0, live_smoke_amount=0.3, live_brightness=1.5, live_flame_color=YELLOW)),
+    "GRENADE": ("EXPLOSION", "Grenade", "Short, smoky pop", dict(EXPLODE, live_fuel=1.5, live_emit_duration=0.15, live_expansion=2.0, live_cooling=2.0, live_smoke_amount=2.5, live_particles="SPARKS", live_particle_rate=6000.0, live_particle_speed=10.0, live_particle_life=1.6)),
+    "FUEL_TANK": ("EXPLOSION", "Fuel Tank", "Long burn, black smoke", dict(EXPLODE, live_emit_duration=1.2, live_smoke_amount=3.0, live_smoke_density=0.7, live_flame_color=DEEP, live_particles="EMBERS", live_particle_rate=400.0, live_particle_speed=3.0)),
+    "DUST_BLAST": ("EXPLOSION", "Dust Explosion", "A cloud of dust", dict(EXPLODE, live_brightness=0.0, live_smoke_amount=3.5, live_cooling=3.0, live_buoyancy=4.0)),
+    "NAPALM": ("EXPLOSION", "Napalm", "Wide, low burst of fire", dict(EXPLODE, live_buoyancy=6.0, live_emit_duration=1.0, live_flame_vorticity=12.0, live_width=6.0, live_height=4.0, live_particles="EMBERS", live_particle_rate=600.0, live_particle_speed=2.0)),
+    "SPARK_BURST": ("EXPLOSION", "Flash Burst", "A brief flash of fire", dict(EXPLODE, live_emit_duration=0.08, live_expansion=2.5, live_smoke_amount=0.2, live_cooling=2.5, live_particles="SPARKS", live_particle_rate=8000.0, live_particle_speed=9.0, live_particle_life=1.8)),
+    # ---- smoke and steam
+    "SMOKE": ("SMOKE", "Smoke Plume", "Smoke without visible flames", dict(live_fuel=0.6, live_burn_rate=0.4, live_buoyancy=8.0, live_vorticity=3.0, live_flame_vorticity=0.0,
+                                                                         live_cooling=4.0, live_smoke_amount=4.0, live_brightness=0.0, live_smoke_density=0.9,
+                                                                         live_width=2.0, live_height=6.0)),
+    "CHIMNEY": ("SMOKE", "Chimney", "Thin smoke drifting in the wind", dict(live_fuel=0.5, live_burn_rate=0.4, live_buoyancy=6.0, live_cooling=4.0, live_smoke_amount=2.5,
+                                                                         live_brightness=0.0, live_smoke_density=0.5, live_wind=(0.8, 0.0, 0.0), live_turbulence=1.0,
+                                                                         live_width=3.0, live_height=5.0)),
+    "STEAM": ("SMOKE", "Steam Vent", "White steam jet", dict(live_fuel=0.8, live_burn_rate=0.4, live_cooling=5.0, live_smoke_amount=3.0, live_brightness=0.0,
+                                                           live_smoke_density=0.4, live_jet=(0.0, 0.0, 4.0), live_turbulence=2.0, live_height=5.0)),
+    "SMOKE_BOMB": ("SMOKE", "Smoke Bomb", "Thick smoke spreading out", dict(live_fuel=1.0, live_burn_rate=0.6, live_buoyancy=3.0, live_cooling=3.0, live_smoke_amount=5.0,
+                                                                          live_brightness=0.0, live_smoke_density=0.8, live_expansion=0.4, live_width=4.0, live_height=3.0)),
+    "BLACK_SMOKE": ("SMOKE", "Black Smoke", "Heavy, dark smoke column", dict(live_fuel=1.2, live_burn_rate=0.8, live_buoyancy=14.0, live_smoke_amount=4.0,
+                                                                           live_smoke_density=1.2, live_brightness=0.2, live_width=2.0, live_height=6.0)),
+    "SIGNAL": ("SMOKE", "Signal Smoke", "Tall, thin column", dict(live_fuel=0.6, live_burn_rate=0.4, live_buoyancy=10.0, live_vorticity=1.0, live_cooling=4.0,
+                                                               live_smoke_amount=3.0, live_brightness=0.0, live_width=1.2, live_height=8.0)),
+    "DUST": ("SMOKE", "Dust Cloud", "Dust kicked up, settles slowly", dict(live_fuel=1.2, live_burn_rate=0.6, live_buoyancy=2.0, live_cooling=5.0, live_smoke_amount=5.0,
+                                                                        live_brightness=0.0, live_smoke_density=0.9, live_expansion=0.6, live_emit_duration=0.6,
+                                                                        live_width=4.0, live_height=2.5)),
+    "FOG": ("SMOKE", "Low Fog", "Fog creeping along the ground", dict(live_fuel=0.6, live_burn_rate=0.2, live_buoyancy=0.5, live_vorticity=1.0, live_cooling=8.0,
+                                                                   live_smoke_amount=5.0, live_brightness=0.0, live_smoke_density=0.7, live_wind=(0.4, 0.0, 0.0),
+                                                                   live_width=5.0, live_height=1.5)),
+    "INCENSE": ("SMOKE", "Incense", "A thin, curling thread of smoke", dict(live_fuel=0.3, live_burn_rate=0.3, live_buoyancy=5.0, live_vorticity=0.5, live_cooling=5.0,
+                                                                         live_smoke_amount=2.0, live_brightness=0.0, live_smoke_density=0.6, live_width=1.0, live_height=6.0)),
+    "EXHAUST": ("SMOKE", "Exhaust Pipe", "Puffs of exhaust out of a pipe", dict(live_fuel=0.6, live_burn_rate=0.5, live_buoyancy=3.0, live_cooling=4.0, live_smoke_amount=3.0,
+                                                                             live_brightness=0.0, live_smoke_density=0.4, live_jet=(2.5, 0.0, 0.0), live_turbulence=1.5,
+                                                                             live_width=2.5, live_height=2.5)),
+    # ---- jets
+    "ROCKET": ("JET", "Rocket Engine", "Fire blasting down", dict(live_fuel=2.0, live_burn_rate=2.5, live_buoyancy=4.0, live_cooling=1.5, live_smoke_amount=1.5,
+                                                               live_brightness=0.9, live_jet=(0.0, 0.0, -10.0), live_flame_color=YELLOW, live_width=2.0, live_height=5.0, live_particles="SPARKS", live_particle_rate=300.0, live_particle_follow=3.0, live_particle_gravity=2.0)),
+    "BURNER": ("JET", "Jet Burner", "Roaring flame shooting up", dict(live_fuel=1.5, live_burn_rate=2.0, live_cooling=1.5, live_smoke_amount=0.3, live_jet=(0.0, 0.0, 6.0),
+                                                                    live_width=1.2, live_height=5.0)),
+    "FLAMETHROWER": ("JET", "Flamethrower", "Stream of fire to the side", dict(live_fuel=2.0, live_burn_rate=1.2, live_buoyancy=6.0, live_flame_vorticity=10.0, live_cooling=1.0,
+                                                                            live_smoke_amount=0.5, live_jet=(8.0, 0.0, 0.0), live_turbulence=1.5, live_width=3.0, live_height=3.0, live_particles="EMBERS", live_particle_rate=150.0, live_particle_follow=4.0)),
+    "BLOWTORCH": ("JET", "Blowtorch", "Thin blue jet", dict(live_fuel=1.0, live_burn_rate=3.0, live_vorticity=0.0, live_flame_vorticity=1.0, live_cooling=3.0,
+                                                          live_smoke_amount=0.0, live_jet=(5.0, 0.0, 0.0), live_flame_color=BLUE, live_width=2.0, live_height=2.0, live_particles="SPARKS", live_particle_rate=60.0, live_particle_speed=2.0)),
+    "AFTERBURNER": ("JET", "Afterburner", "Hot jet with a long flame", dict(live_fuel=2.0, live_burn_rate=1.5, live_buoyancy=2.0, live_cooling=0.8, live_smoke_amount=0.2,
+                                                                          live_brightness=0.9, live_jet=(12.0, 0.0, 0.0), live_flame_color=YELLOW, live_width=3.0, live_height=2.0)),
+    "FLARE": ("JET", "Gas Flare", "Tall flame on a stack, in the wind", dict(live_fuel=1.5, live_burn_rate=1.0, live_jet=(0.0, 0.0, 5.0), live_wind=(1.0, 0.0, 0.0),
+                                                                           live_smoke_amount=1.5, live_turbulence=1.0, live_width=2.5, live_height=5.0)),
+    "THRUSTER": ("JET", "Thruster", "Blue engine jet", dict(live_fuel=1.2, live_burn_rate=2.5, live_buoyancy=0.0, live_cooling=2.0, live_smoke_amount=0.0,
+                                                          live_jet=(0.0, 0.0, -8.0), live_flame_color=CYAN, live_width=1.5, live_height=4.0)),
+    "DRAGON": ("JET", "Dragon Breath", "Wide cone of fire", dict(live_fuel=2.5, live_burn_rate=1.0, live_buoyancy=5.0, live_flame_vorticity=12.0, live_cooling=0.9,
+                                                               live_smoke_amount=0.8, live_jet=(7.0, 0.0, 1.0), live_turbulence=2.5, live_expansion=0.4,
+                                                               live_flame_color=DEEP, live_width=3.5, live_height=3.0, live_particles="EMBERS", live_particle_rate=200.0, live_particle_follow=4.0)),
+    # ---- magic
+    "GAS": ("MAGIC", "Blue Gas", "Clean blue gas flame", dict(live_fuel=1.2, live_burn_rate=1.8, live_buoyancy=14.0, live_vorticity=1.0, live_flame_vorticity=6.0,
+                                                            live_cooling=1.8, live_smoke_amount=0.0, live_brightness=0.45, live_smoke_density=0.2,
+                                                            live_flame_color=BLUE, live_width=1.0)),
+    "GREEN": ("MAGIC", "Green Flame", "Chemical green fire", dict(live_smoke_amount=0.3, live_flame_color=GREEN, live_brightness=0.5)),
+    "PURPLE": ("MAGIC", "Purple Magic", "Swirling purple fire", dict(live_flame_vorticity=14.0, live_turbulence=2.0, live_smoke_amount=0.2, live_flame_color=PURPLE)),
+    "HELLFIRE": ("MAGIC", "Hellfire", "Dark red fire, black smoke", dict(live_fuel=2.0, live_flame_vorticity=12.0, live_smoke_amount=3.0, live_smoke_density=1.0,
+                                                                      live_flame_color=(1.0, 0.1, 0.02), live_width=2.0, live_height=5.0, live_particles="EMBERS", live_particle_rate=120.0)),
+    "SPIRIT": ("MAGIC", "Spirit Fire", "Ghostly cyan flames", dict(live_fuel=0.9, live_burn_rate=0.8, live_flame_vorticity=10.0, live_cooling=1.6, live_smoke_amount=0.0,
+                                                                 live_flame_color=CYAN, live_brightness=0.5)),
+    "TOXIC": ("MAGIC", "Toxic Cloud", "Glowing green smoke", dict(live_fuel=0.8, live_burn_rate=0.5, live_buoyancy=5.0, live_cooling=3.0, live_smoke_amount=3.0,
+                                                                live_brightness=0.3, live_flame_color=GREEN, live_width=3.0, live_height=4.0)),
+    "ICE_FIRE": ("MAGIC", "Ice Fire", "Pale blue-white flames", dict(live_flame_color=(0.6, 0.85, 1.0), live_smoke_amount=0.0, live_brightness=0.4, live_cooling=1.6)),
+    "GOLD": ("MAGIC", "Golden Fire", "Bright yellow, calm", dict(live_flame_color=YELLOW, live_flame_vorticity=4.0, live_smoke_amount=0.2, live_brightness=0.6, live_particles="SPARKS", live_particle_rate=40.0, live_particle_speed=1.5, live_particle_gravity=1.0)),
 }
-PRESET_ITEMS = [("CAMPFIRE", "Campfire", "Steady fire with some smoke"), ("TORCH", "Torch", "Tall, narrow flame"),
-                ("CANDLE", "Candle", "Small, calm flame, almost no smoke"), ("INFERNO", "Inferno", "Big, wild fire with thick smoke"),
-                ("EXPLOSION", "Explosion", "A short burst of fuel that expands into a fireball"),
-                ("SMOKE", "Smoke Plume", "Smoke without visible flames"), ("GAS", "Blue Gas", "Clean blue gas flame")]
+PARTICLE_KINDS = {
+    "SPARKS": dict(live_particle_rate=150.0, live_particle_speed=4.0, live_particle_life=1.2, live_particle_follow=0.8, live_particle_gravity=9.8,
+                   live_particle_flutter=0.0, live_particle_brightness=1.0, live_particle_streak=0.04, live_particle_size=0.008),
+    "EMBERS": dict(live_particle_rate=40.0, live_particle_speed=0.6, live_particle_life=3.0, live_particle_follow=3.0, live_particle_gravity=0.4,
+                   live_particle_flutter=3.0, live_particle_brightness=0.8, live_particle_streak=0.01, live_particle_size=0.012),
+}
+
+
+def _set_particle_kind(self, context):
+    for k, v in PARTICLE_KINDS.get(self.live_particles, {}).items():
+        setattr(self, k, v)
+
+
+_PRESET_ITEMS = {}   # kept alive here: Blender needs the dynamic enum items to stay referenced
+
+
+def _preset_items(self, context):
+    cat = self.live_preset_category
+    if cat not in _PRESET_ITEMS:
+        _PRESET_ITEMS[cat] = [(k, v[1], v[2]) for k, v in PRESETS.items() if v[0] == cat]
+    return _PRESET_ITEMS[cat]
 
 
 def _apply_preset(self, context):
-    for k, v in PRESETS[self.live_preset].items():
+    if self.live_preset not in PRESETS:
+        return
+    for k, v in {**BASE, **PRESETS[self.live_preset][3]}.items():
         setattr(self, k, v)
     _restart_all(self)
+
+
+def _set_category(self, context):
+    self.live_preset = _preset_items(self, context)[0][0]   # its first preset (also applies it)
 
 
 def _restart_all(s, context=None):
@@ -985,53 +1374,95 @@ class TURBOFIRE_PT_live(bpy.types.Panel):
     bl_parent_id = "TURBOFIRE_PT_main"
 
     def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        s = context.scene.turbo_fire
+        domain = find_live_domain(context)
+        col = layout.column()
+        col.prop(s, "live_preset_category")
+        col.prop(s, "live_preset")
+        layout.row().prop(s, "live_quality", expand=True)
+        if domain is None:
+            col = layout.column()
+            col.prop(s, "live_width")
+            col.prop(s, "live_height")
+            layout.operator(TURBOFIRE_OT_live_start.bl_idname, icon="PLAY")
+            return
+        sim = SIMS.get(domain.name)
+        playing = domain.name in _PLAYING
+        row = layout.row(align=True)
+        row.operator(TURBOFIRE_OT_live_play.bl_idname, text="Pause" if playing else "Play", icon="PAUSE" if playing else "PLAY")
+        row.operator(TURBOFIRE_OT_live_reset.bl_idname, icon="FILE_REFRESH")
+        if sim:
+            layout.label(text=f"Grid {sim.N[0]} x {sim.N[1]} x {sim.N[2]}, step {sim.frame}")
+        sc = context.scene
+        layout.operator(TURBOFIRE_OT_live_bake.bl_idname, icon="FILE_VOLUME", text=f"Bake to VDB (frames {sc.frame_start}-{sc.frame_end})")
+        layout.operator(TURBOFIRE_OT_live_remove.bl_idname, icon="TRASH")
+
+
+class _LiveSub:
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "Turbo Fire"
+    bl_parent_id = "TURBOFIRE_PT_live"
+    bl_options = {"DEFAULT_CLOSED"}
+    props = ()
+
+    @classmethod
+    def poll(cls, context):
+        return find_live_domain(context) is not None
+
+    def draw(self, context):
         self.layout.use_property_split = True
         self.layout.use_property_decorate = False
-        draw_panel(self.layout, context)
+        col = self.layout.column()
+        for p in self.props:
+            col.prop(context.scene.turbo_fire, p)
 
 
-def draw_panel(layout, context):
-    s = context.scene.turbo_fire
-    box = layout
-    domain = find_live_domain(context)
-    col = box.column()
-    col.prop(s, "live_preset")
-    box.row().prop(s, "live_quality", expand=True)
-    if domain is None:
-        col = box.column()
-        col.prop(s, "live_width")
-        col.prop(s, "live_height")
-        box.operator(TURBOFIRE_OT_live_start.bl_idname, icon="PLAY")
-        return
-    sim = SIMS.get(domain.name)
-    playing = domain.name in _PLAYING
-    row = box.row(align=True)
-    row.operator(TURBOFIRE_OT_live_play.bl_idname, text="Pause" if playing else "Play", icon="PAUSE" if playing else "PLAY")
-    row.operator(TURBOFIRE_OT_live_reset.bl_idname, icon="FILE_REFRESH")
-    if sim:
-        box.label(text=f"Grid {sim.N[0]} x {sim.N[1]} x {sim.N[2]}, step {sim.frame}")
-    for p in ("live_resolution", "live_width", "live_height"):
-        col.prop(s, p)
-    col = box.column()
-    for p in ("live_fuel", "live_burn_rate", "live_buoyancy", "live_vorticity", "live_flame_vorticity",
-              "live_cooling", "live_smoke_amount", "live_expansion", "live_emit_duration", "live_sharpness"):
-        col.prop(s, p)
-    cols = domain.get("colliders", [])
-    row = box.row(align=True)
-    row.operator(TURBOFIRE_OT_live_colliders.bl_idname, icon="MOD_PHYSICS",
-                 text=f"Colliders: {len(cols)}" if cols else "Use Selected as Colliders")
-    if cols:
-        row.operator(TURBOFIRE_OT_live_colliders.bl_idname, text="", icon="X").clear = True
-    col = box.column()
-    col.prop(s, "live_flame_color")
-    col.prop(s, "live_brightness")
-    col.prop(s, "live_smoke_density")
-    col = box.column()
-    for p in ("live_speed", "live_substeps", "live_pressure_iterations"):
-        col.prop(s, p)
-    sc = context.scene
-    box.operator(TURBOFIRE_OT_live_bake.bl_idname, icon="FILE_VOLUME", text=f"Bake to VDB (frames {sc.frame_start}-{sc.frame_end})")
-    box.operator(TURBOFIRE_OT_live_remove.bl_idname, icon="TRASH")
+class TURBOFIRE_PT_live_sim(_LiveSub, bpy.types.Panel):
+    bl_label = "Simulation"
+    bl_options = set()
+    props = ("live_resolution", "live_width", "live_height", "live_emit_from", "live_fuel", "live_burn_rate", "live_buoyancy", "live_vorticity",
+             "live_flame_vorticity", "live_cooling", "live_smoke_amount", "live_expansion", "live_emit_duration", "live_sharpness")
+
+
+class TURBOFIRE_PT_live_forces(_LiveSub, bpy.types.Panel):
+    bl_label = "Forces & Colliders"
+    props = ("live_wind", "live_turbulence", "live_turbulence_size", "live_jet")
+
+    def draw(self, context):
+        super().draw(context)
+        domain = find_live_domain(context)
+        cols = domain.get("colliders", [])
+        row = self.layout.row(align=True)
+        row.operator(TURBOFIRE_OT_live_colliders.bl_idname, icon="MOD_PHYSICS",
+                     text=f"Colliders: {len(cols)}" if cols else "Use Selected as Colliders")
+        if cols:
+            row.operator(TURBOFIRE_OT_live_colliders.bl_idname, text="", icon="X").clear = True
+
+
+class TURBOFIRE_PT_live_look(_LiveSub, bpy.types.Panel):
+    bl_label = "Look"
+    bl_options = set()
+    props = ("live_flame_color", "live_brightness", "live_smoke_density")
+
+
+class TURBOFIRE_PT_live_particles(_LiveSub, bpy.types.Panel):
+    bl_label = "Sparks & Embers"
+
+    def draw(self, context):
+        s = context.scene.turbo_fire
+        self.props = ("live_particles",) + (() if s.live_particles == "NONE" else (
+            "live_particle_rate", "live_particle_speed", "live_particle_life", "live_particle_follow", "live_particle_gravity",
+            "live_particle_flutter", "live_particle_brightness", "live_particle_streak", "live_particle_size"))
+        super().draw(context)
+
+
+class TURBOFIRE_PT_live_advanced(_LiveSub, bpy.types.Panel):
+    bl_label = "Advanced"
+    props = ("live_speed", "live_substeps", "live_pressure_iterations")
 
 
 LIVE_PROPS = dict(
@@ -1048,8 +1479,32 @@ LIVE_PROPS = dict(
     live_expansion=bpy.props.FloatProperty(name="Expansion", description="Burning gas pushes outwards: a fireball. 0 for normal fire", default=0.0, min=0.0, soft_max=12.0),
     live_emit_duration=bpy.props.FloatProperty(name="Emit For", description="Seconds the emitter gives off fuel. 0 = all the time; short for an explosion", default=0.0, min=0.0, soft_max=5.0, subtype="TIME_ABSOLUTE", unit="TIME_ABSOLUTE"),
     live_flame_color=bpy.props.FloatVectorProperty(name="Flame Color", subtype="COLOR", size=3, default=(1.0, 0.38, 0.05), min=0.0, max=1.0),
-    live_preset=bpy.props.EnumProperty(name="Preset", items=PRESET_ITEMS, default="CAMPFIRE", update=_apply_preset,
-                                       description="Set all the settings below for a kind of fire"),
+    live_preset_category=bpy.props.EnumProperty(name="Category", items=CATEGORIES, default="FIRE", update=_set_category,
+                                                description="Kind of effect"),
+    live_preset=bpy.props.EnumProperty(name="Preset", items=_preset_items, update=_apply_preset,
+                                       description="Set all the settings below for this effect (and restart it)"),
+    live_emit_from=bpy.props.EnumProperty(name="Emit From", items=[("SURFACE", "Surface", "Fuel comes off the surface of the mesh"),
+                                          ("VOLUME", "Volume", "Fuel comes from the whole inside of the mesh (needs a closed mesh)")],
+                                          default="SURFACE", description="Where the fuel comes from. Restart to apply"),
+    live_wind=bpy.props.FloatVectorProperty(name="Wind", description="Air movement in metres per second", subtype="VELOCITY", size=3,
+                                            default=(0.0, 0.0, 0.0), soft_min=-20.0, soft_max=20.0),
+    live_turbulence=bpy.props.FloatProperty(name="Turbulence", description="Random gusts that break up flames and smoke", default=0.0, min=0.0, soft_max=10.0),
+    live_turbulence_size=bpy.props.FloatProperty(name="Turbulence Size", description="Size of the gusts, in voxels at Mid quality", default=8.0, min=1.0, soft_max=40.0),
+    live_jet=bpy.props.FloatVectorProperty(name="Jet", description="Fuel leaves the emitter with this velocity (metres per second): a burner, rocket or flamethrower. 0 = rises by itself",
+                                           subtype="VELOCITY", size=3, default=(0.0, 0.0, 0.0), soft_min=-40.0, soft_max=40.0),
+    live_particles=bpy.props.EnumProperty(name="Particles", items=[("NONE", "None", "No particles"), ("SPARKS", "Sparks", "Fast sparks that fall with gravity"),
+                                          ("EMBERS", "Embers", "Glowing bits that drift with the hot air and flutter")], default="NONE",
+                                          update=_set_particle_kind, description="Sparks or embers thrown off by the fire (picking one sets the values below)"),
+    live_particle_rate=bpy.props.FloatProperty(name="Rate", description="New particles per second (a burst: also only while Emit For lasts)", default=150.0, min=0.0, soft_max=10000.0),
+    live_particle_speed=bpy.props.FloatProperty(name="Speed", description="Launch speed, metres per second", default=4.0, min=0.0, soft_max=30.0),
+    live_particle_life=bpy.props.FloatProperty(name="Life", description="Seconds a particle glows", default=1.2, min=0.05, soft_max=8.0),
+    live_particle_follow=bpy.props.FloatProperty(name="Follow Flow", description="How strongly the hot air carries the particles", default=0.8, min=0.0, soft_max=10.0),
+    live_particle_gravity=bpy.props.FloatProperty(name="Gravity", description="Pull down, metres per second squared", default=9.8, soft_min=-5.0, soft_max=20.0),
+    live_particle_flutter=bpy.props.FloatProperty(name="Flutter", description="Random wobble (embers)", default=0.0, min=0.0, soft_max=10.0),
+    live_particle_brightness=bpy.props.FloatProperty(name="Glow", default=1.0, min=0.0, soft_max=5.0),
+    live_particle_streak=bpy.props.FloatProperty(name="Streak", description="Viewport: length of the trail, in seconds of motion", default=0.04, min=0.0, soft_max=0.2),
+    live_particle_size=bpy.props.FloatProperty(name="Render Size", description="Radius of the baked particles, in metres", default=0.008, min=0.0005, soft_max=0.05,
+                                               subtype="DISTANCE", unit="LENGTH"),
     live_width=bpy.props.FloatProperty(name="Domain Width", description="Room beside the emitters, in emitter sizes. Restart to apply",
                                        default=1.5, min=0.2, soft_max=6.0),
     live_height=bpy.props.FloatProperty(name="Domain Height", description="Room above the emitters, in emitter sizes. Restart to apply",
@@ -1065,8 +1520,8 @@ LIVE_PROPS = dict(
 )
 
 classes = (TURBOFIRE_OT_live_start, TURBOFIRE_OT_live_play, TURBOFIRE_OT_live_reset, TURBOFIRE_OT_live_remove, TURBOFIRE_OT_live_bake,
-           TURBOFIRE_OT_live_colliders,
-           TURBOFIRE_PT_live)
+           TURBOFIRE_OT_live_colliders, TURBOFIRE_PT_live, TURBOFIRE_PT_live_sim, TURBOFIRE_PT_live_forces, TURBOFIRE_PT_live_look,
+           TURBOFIRE_PT_live_particles, TURBOFIRE_PT_live_advanced)
 
 
 def register():
@@ -1086,7 +1541,7 @@ def unregister():
         sim.free()
     SIMS.clear()
     _SHADER_CACHE.clear()
-    global _BOX
-    _BOX = None
+    global _BOX, _PART
+    _BOX = _PART = None
     for c in reversed(classes):
         bpy.utils.unregister_class(c)
