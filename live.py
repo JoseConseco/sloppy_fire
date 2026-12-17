@@ -44,6 +44,42 @@ SHADERS = {
         consts=[("VEC3", "N")],
         src="void main(){ ivec3 c = cell(); if (outside(c, N)) return; imageStore(dst, c, vec4(0.0)); }",
     ),
+    # coloured smoke: each emitter point writes its emitter's dye (rgb, w: 2 = coloured, 1 = plain smoke) into emc
+    "dye_splat": dict(
+        samplers=[("pts", "FLOAT_2D"), ("pcol", "FLOAT_2D")],
+        images=[("dst", "RGBA32F", "WRITE")],
+        consts=[("VEC3", "N"), ("INT", "count"), ("INT", "width")],
+        src="""
+void main(){
+  int i = int(gl_GlobalInvocationID.x);
+  if (i >= count) return;
+  ivec2 t = ivec2(i % width, i / width);
+  vec3 p = texelFetch(pts, t, 0).xyz;
+  vec4 col = texelFetch(pcol, t, 0);
+  ivec3 b = ivec3(floor(p - 0.5));
+  for (int z = 0; z < 2; z++) for (int y = 0; y < 2; y++) for (int x = 0; x < 2; x++) {
+    ivec3 c = b + ivec3(x, y, z);
+    if (!outside(c, N)) imageStore(dst, c, col);
+  }
+}""",
+        group=(64, 1, 1),
+    ),
+    # the dye moves with the flow: rgb = colour x weight, a = weight (0: the smoke's own colour). Emitters set it while emitting
+    "advect_dye": dict(
+        samplers=[("vel", "FLOAT_3D"), ("dye", "FLOAT_3D"), ("emc", "FLOAT_3D"), ("solid", "FLOAT_3D")],
+        images=[("dst", "RGBA32F", "WRITE")],
+        consts=[("VEC3", "N"), ("FLOAT", "dt"), ("FLOAT", "on")],
+        src="""
+void main(){
+  ivec3 c = cell(); if (outside(c, N)) return;
+  vec3 p = vec3(c) + 0.5;
+  vec4 d = texture(dye, (p - dt * texture(vel, p / N).xyz) / N);
+  vec4 e = texelFetch(emc, c, 0);
+  if (on > 0.5 && e.w > 0.5) d = e.w > 1.5 ? vec4(e.rgb, 1.0) : vec4(0.0);
+  if (texelFetch(solid, c, 0).r > 0.5) d = vec4(0.0);
+  imageStore(dst, c, d);
+}""",
+    ),
     # splat emitter points (pts: RGBA32F 2D, xyz in voxel coords) into the mask, 2x2x2 voxels each
     "splat": dict(
         samplers=[("pts", "FLOAT_2D")],
@@ -401,7 +437,7 @@ struct TFLights {
   vec4 pos[4];     // world position (w = 1) or direction towards the lamp (w = 2: Sun / key light)
   vec4 dir[4];     // Spot / Area axis (where it shines), w: cos of the cone edge, -2 = no cone
   vec4 col[4];     // colour x strength x gain (Point: / 4 pi, divided by distance^2 in the shader), w: spot blend
-  vec4 misc;       // x: number of lamps, y: edge fade (part of the box)
+  vec4 misc;       // x: number of lamps, y: edge fade (part of the box), z: coloured smoke on
 };
 """
 DRAW_FRAG = """
@@ -467,6 +503,10 @@ void main(){
     sh *= look.w;                                                               // light intensity
     vec3 base = smk.rgb;
     if (rmp.z > 0.5) base = texture(ramps, vec2(clamp(rmp.z < 1.5 ? s.y : s.x, 0.0, 1.0), 0.75)).rgb;
+    if (U.misc.z > 0.5) {                                                       // coloured smoke from the emitters
+      vec4 dy = texture(dye, P);
+      base = mix(base, dy.rgb / max(dy.a, 1e-4), clamp(dy.a, 0.0, 1.0));
+    }
     vec3 smoke = base * sh * a;
     if (lgt.w > 0.5) {                                                          // inner glow: the fire lights its smoke
       float g = lgt.y > 0.5 ? floor(L.g * lgt.y * 2.0 + 0.5) / (lgt.y * 2.0) : L.g;
@@ -524,6 +564,7 @@ def shaders():
         info.sampler(2, "FLOAT_3D", "lit")
         info.sampler(3, "FLOAT_2D", "ramps")
         info.sampler(4, "FLOAT_3D", "shad")
+        info.sampler(5, "FLOAT_3D", "dye")
         info.typedef_source(LIGHTS_STRUCT)
         info.uniform_buf(0, "TFLights", "U")
         info.push_constant("MAT4", "mvp")
@@ -769,7 +810,7 @@ class LiveSim:
             self.csurf.refresh(names, local)
         domain = bpy.data.objects[self.domain_name]
         to_dom = domain.matrix_world.inverted()
-        out = []
+        out, owners = [], []
         for i, name in enumerate(names):
             o = bpy.data.objects.get(name)
             if o is None:
@@ -778,7 +819,10 @@ class LiveSim:
             p = local[owner == i]
             p = p @ m[:3, :3].T + m[:3, 3]
             out.append(p)
+            owners.append(np.full(len(p), i))
         pts = np.concatenate(out) if out else np.zeros((1, 3), np.float32)
+        if key == "pts":
+            self.points_owner_live = np.concatenate(owners) if owners else np.zeros(1, int)   # emitter of each uploaded point
         vox = (pts - np.array(self.bmin, np.float32)) / np.array(self.bsize, np.float32) * np.array(self.Nf, np.float32)
         w = 256
         h = (len(vox) + w - 1) // w
@@ -786,6 +830,46 @@ class LiveSim:
         buf[: len(vox), :3] = vox
         self.tex[key] = gpu.types.GPUTexture((w, h), format="RGBA32F", data=gpu.types.Buffer("FLOAT", h * w * 4, buf.ravel()))
         return len(vox), w
+
+    def _dyes(self):
+        """Per emitter: (r, g, b, 2) when it has its own smoke colour, (0, 0, 0, 1) for plain smoke. None: nobody is coloured"""
+        out, any_dye = [], False
+        for name in self.emitter_names:
+            o = bpy.data.objects.get(name)
+            if o is not None and o.turbo_fire_dye:
+                out.append((*o.turbo_fire_dye_color, 2.0))
+                any_dye = True
+            else:
+                out.append((0.0, 0.0, 0.0, 1.0))
+        return out if any_dye else None
+
+    def _dye_step(self, dt, on):
+        dyes = self._dyes()
+        if dyes is None:
+            for k in ("dye", "dye2", "emc", "pcol"):
+                self.tex.pop(k, None)
+            return
+        N, g = self.Nf, self._groups()
+        for k in ("dye", "dye2", "emc"):
+            if k not in self.tex:
+                t = gpu.types.GPUTexture(self.N, format="RGBA32F")
+                t.clear(format="FLOAT", value=(0.0, 0.0, 0.0, 0.0))
+                t.filter_mode(True)
+                self.tex[k] = t
+        self.tex["emc"].clear(format="FLOAT", value=(0.0, 0.0, 0.0, 0.0))
+        w = self.wpts
+        h = (self.npts + w - 1) // w
+        buf = np.zeros((h * w, 4), np.float32)
+        cols = np.array(dyes, np.float32)
+        own = self.points_owner_live
+        buf[: len(own)] = cols[own]
+        self.tex["pcol"] = gpu.types.GPUTexture((w, h), format="RGBA32F", data=gpu.types.Buffer("FLOAT", h * w * 4, buf.ravel()))
+        D = gpu.compute.dispatch
+        D(self._run("dye_splat", samplers=[("pts", "pts"), ("pcol", "pcol")], images=[("dst", "emc")], N=N, count=self.npts, width=w),
+          (self.npts + 63) // 64, 1, 1)
+        D(self._run("advect_dye", samplers=[("vel", "vel"), ("dye", "dye"), ("emc", "emc"), ("solid", "solid")], images=[("dst", "dye2")],
+                    N=N, dt=dt, on=on), *g)
+        self.tex["dye"], self.tex["dye2"] = self.tex["dye2"], self.tex["dye"]
 
     def step(self, s, dt):
         N, g = self.Nf, self._groups()
@@ -823,6 +907,7 @@ class LiveSim:
         D(self._run("project", samplers=[("vel", "vel"), ("prs", a), ("solid", "solid")], images=[("dst", "vel2")], N=N), *g)
         self.tex["vel"], self.tex["vel2"] = self.tex["vel2"], self.tex["vel"]
         self.tex["scal"], self.tex["scal2"] = self.tex["scal2"], self.tex["scal"]
+        self._dye_step(dt, on)
         if s.live_particles != "NONE":
             self._ensure_particles()
             self.pfrac += s.live_particle_rate * dt * on
@@ -857,6 +942,13 @@ class LiveSim:
         """(nz, ny, nx, 3) numpy array: velocity in voxels per second"""
         arr = np.frombuffer(self.tex["vel"].read(), dtype=np.float32)
         return arr.reshape(self.N[2], self.N[1], self.N[0], 4)[..., :3].copy()
+
+    def read_dye(self):
+        """(nz, ny, nx, 4) dye: rgb x weight, weight; None when no emitter has its own smoke colour"""
+        if "dye" not in self.tex:
+            return None
+        arr = np.frombuffer(self.tex["dye"].read(), dtype=np.float32)
+        return arr.reshape(self.N[2], self.N[1], self.N[0], 4)
 
     def read_scalars(self):
         """(nz, ny, nx, 4) numpy array of density, temperature, fuel, flame"""
@@ -970,10 +1062,20 @@ def _lights(box, s):
     return out
 
 
+_DUMMY = {}
+
+
+def _dummy3d():
+    if "t" not in _DUMMY:
+        _DUMMY["t"] = gpu.types.GPUTexture((1, 1, 1), format="RGBA32F")
+        _DUMMY["t"].clear(format="FLOAT", value=(0.0, 0.0, 0.0, 0.0))
+    return _DUMMY["t"]
+
+
 _UBOS = {}   # one uniform buffer per fire, kept alive: freeing it while the GPU still reads it crashes Blender
 
 
-def _lights_ubo(key, box, lights, edge=0.0):
+def _lights_ubo(key, box, lights, edge=0.0, dye=False):
     d = np.zeros(16 + 16 * 3 + 4, np.float32)
     d[:16] = [box[r][c] for c in range(4) for r in range(4)]                  # column-major mat4
     for i, (kind, v, col, axis, cone) in enumerate(lights):
@@ -982,6 +1084,7 @@ def _lights_ubo(key, box, lights, edge=0.0):
         d[48 + i * 4:52 + i * 4] = (*col, cone[1])
     d[64] = len(lights)
     d[65] = edge
+    d[66] = 1.0 if dye else 0.0
     ubo = _UBOS.get(key)
     if ubo is None:
         ubo = _UBOS[key] = gpu.types.GPUUniformBuf(d)
@@ -1066,7 +1169,9 @@ def draw():
         sh.uniform_sampler("ramps", _ramp_texture())
         sh.uniform_sampler("lit", sim.tex["light"])
         sh.uniform_sampler("shad", sim.tex["shad"])
-        sh.uniform_block("U", _lights_ubo(name, box, _lights(box, s), s.live_edge_fade))
+        dye = "dye" in sim.tex
+        sh.uniform_sampler("dye", sim.tex["dye"] if dye else _dummy3d())
+        sh.uniform_block("U", _lights_ubo(name, box, _lights(box, s), s.live_edge_fade, dye))
         sh.uniform_sampler("scal", sim.tex["scal"])
         gpu.state.face_culling_set("FRONT")  # back faces: the ray starts at the camera even inside the box
         gpu.state.blend_set("ALPHA_PREMULT")
@@ -1324,7 +1429,7 @@ def _edge_fade(n, e):
     return t * t * (3.0 - 2.0 * t)
 
 
-def _write_vdb(path, arr, voxel, fire_light=None, velocity=None):
+def _write_vdb(path, arr, voxel, fire_light=None, velocity=None, dye=None):
     """arr (nz, ny, nx, 4): density, temperature, fuel, flame -> one .vdb with the grids Principled Volume / the fire material read.
     fire_light (nz, ny, nx): the inner glow, written as the grid 'fire_light'.
     velocity (nz, ny, nx, 3): metres per second in the volume object's space, the grid 'velocity' (motion blur)"""
@@ -1341,6 +1446,16 @@ def _write_vdb(path, arr, voxel, fire_light=None, velocity=None):
         g.name = name
         g.transform = vdb.createLinearTransform(m)
         grids.append(g)
+    if dye is not None:                                 # coloured smoke: 'dye' colour and 'dye_weight' (how much of it)
+        wgt = np.clip(dye[..., 3], 0.0, 1.0)
+        col = dye[..., :3] / np.maximum(dye[..., 3:4], 1e-4)
+        col[wgt < 1e-3] = 0.0
+        for name, a, G, tol in (("dye", col, vdb.Vec3SGrid, (1e-3,) * 3), ("dye_weight", wgt, vdb.FloatGrid, 1e-3)):
+            g = G()
+            g.copyFromArray(np.ascontiguousarray(a.transpose(2, 1, 0, 3) if a.ndim == 4 else a.transpose(2, 1, 0)), (0, 0, 0), tol)
+            g.name = name
+            g.transform = vdb.createLinearTransform(m)
+            grids.append(g)
     if velocity is not None:
         g = vdb.Vec3SGrid()
         g.copyFromArray(np.ascontiguousarray(velocity.transpose(2, 1, 0, 3)), (0, 0, 0), (1e-4, 1e-4, 1e-4))
@@ -1379,6 +1494,7 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
                 os.remove(os.path.join(self.folder, f))
         # new file names for every bake: Blender caches volume / PLY files by path and would keep showing an older bake
         self.tag = f"{int(time.time() * 10) % 10 ** 8:08d}"
+        self.dyed = False
         self.f0, self.f1 = scene.frame_start, scene.frame_end
         self.frame = self.f0
         self.frame_before = scene.frame_current
@@ -1407,7 +1523,11 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
         vs = self.sim.voxel_size()
         vel = self.sim.read_velocity() * np.array((vs.x, vs.y, vs.z), np.float32) * self.s.live_speed   # voxels/sim s -> m/s
         vel[(arr[..., 0] + arr[..., 3]) < 1e-3] = 0.0                    # only where there is smoke or fire: small files
-        _write_vdb(os.path.join(self.folder, f"fire_{self.tag}_{self.frame:04d}.vdb"), arr, vs, glow, vel)
+        dye = self.sim.read_dye()
+        if dye is not None:
+            self.dyed = True
+            dye = dye * fade[..., None] if fade is not None else dye
+        _write_vdb(os.path.join(self.folder, f"fire_{self.tag}_{self.frame:04d}.vdb"), arr, vs, glow, vel, dye)
         if self.s.live_particles != "NONE":
             _write_ply(os.path.join(self.folder, f"sparks_{self.tag}_{self.frame}.ply"), *self.sim.read_particles())
         context.window_manager.progress_update(self.frame - self.f0)
@@ -1428,7 +1548,8 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
         done = self.frame - self.f0
         if done <= 0:
             return {"CANCELLED"}
-        vol = _baked_volume(self.domain, self.sim, os.path.join(self.folder, f"fire_{self.tag}_{self.f0:04d}.vdb"), self.f0, done, self.s)
+        vol = _baked_volume(self.domain, self.sim, os.path.join(self.folder, f"fire_{self.tag}_{self.f0:04d}.vdb"), self.f0, done, self.s,
+                            self.dyed)
         if self.s.live_particles != "NONE":
             _sparks_object(self.domain, self.folder, self.s, self.tag)
         SIMS.pop(self.domain.name, None)            # the baked volume takes over; Play shows the live preview again
@@ -1514,7 +1635,7 @@ def _sparks_material(name, s):
     return mat
 
 
-def _live_material(name, s, voxel):
+def _live_material(name, s, voxel, dyed=False):
     """Principled Volume for the baked grids. Colour follows the heat (dark red -> flame colour), brightness is
     heat^3 x flame. Colours are saturated on purpose: Blender's default AgX view turns bright orange into pale peach"""
     mat = bpy.data.materials.new(name)
@@ -1554,6 +1675,20 @@ def _live_material(name, s, voxel):
         _copy_ramp(rn[1], sr.color_ramp)
         L(heat if s.live_smoke_mode == "TEMPERATURE" else attr("density", 300), sr.inputs["Fac"])
         L(sr.outputs["Color"], vol.inputs["Color"])
+    if dyed:                                                                   # coloured smoke from the emitters
+        mix = N("ShaderNodeMix"); mix.data_type = "RGBA"; mix.location = (150, 300)
+        mix.name = mix.label = "TF Smoke Dye"
+        a_in, b_in = (next(i for i in mix.inputs if i.name == n and i.type == "RGBA") for n in ("A", "B"))
+        fac = next(i for i in mix.inputs if i.name == "Factor" and i.type == "VALUE")
+        res = next(o for o in mix.outputs if o.name == "Result" and o.type == "RGBA")
+        src = vol.inputs["Color"].links[0].from_socket if vol.inputs["Color"].links else None
+        if src is not None:
+            L(src, a_in)
+        else:
+            a_in.default_value = (*s.live_smoke_color, 1.0)
+        da = N("ShaderNodeAttribute"); da.attribute_type = "GEOMETRY"; da.attribute_name = "dye"; da.location = (-50, 450)
+        L(da.outputs["Color"], b_in); L(attr("dye_weight", 500), fac)
+        L(res, vol.inputs["Color"])
     cube = N("ShaderNodeMath"); cube.operation = "POWER"; cube.location = (-450, -300); cube.inputs[1].default_value = 3.0
     L(heat, cube.inputs[0])
     mul = N("ShaderNodeMath"); mul.operation = "MULTIPLY"; mul.location = (-250, -300)
@@ -1594,7 +1729,7 @@ def _glow_color(s):
     return tuple(x ** 1.6 for x in s.live_flame_color)
 
 
-def _baked_volume(domain, sim, first_file, frame_start, count, s):
+def _baked_volume(domain, sim, first_file, frame_start, count, s, dyed=False):
     name = domain.name.replace("_LiveFire", "") + "_Baked"
     vol = bpy.data.objects.get(name)
     if vol is None or vol.type != "VOLUME":
@@ -1613,7 +1748,7 @@ def _baked_volume(domain, sim, first_file, frame_start, count, s):
     vs = sim.voxel_size()
     vol.matrix_world = domain.matrix_world @ Matrix.Translation(sim.bmin + vs * 0.5)   # VDB voxel i sits at i * voxel size
     vol[LIVE_TAG + "_baked"] = domain.name
-    mat = _live_material(name, s, min(vs) * max(domain.matrix_world.to_scale()))
+    mat = _live_material(name, s, min(vs) * max(domain.matrix_world.to_scale()), dyed)
     old = vol.data.materials[:]
     vol.data.materials.clear()
     vol.data.materials.append(mat)
@@ -1979,10 +2114,21 @@ class TURBOFIRE_PT_live_look(_LiveSub, bpy.types.Panel):
         else:
             col.prop(s, "live_smoke_color")
         col.prop(s, "live_smoke_density")
-        col.separator()
-        col.prop(s, "live_scene_lights")
         dom = find_live_domain(context)
         sim = SIMS.get(dom.name) if dom else None
+        names = sim.emitter_names if sim else [n for n in (dom.get("emitters", []) if dom else [])]
+        emitters = [bpy.data.objects[n] for n in names if n in bpy.data.objects]
+        if emitters:
+            box = col.box()
+            box.label(text="Smoke Colour per Emitter", icon="COLOR")
+            for o in emitters:
+                row = box.row(align=True)
+                row.prop(o, "turbo_fire_dye", text=o.name)
+                sub = row.row(align=True)
+                sub.active = o.turbo_fire_dye
+                sub.prop(o, "turbo_fire_dye_color", text="")
+        col.separator()
+        col.prop(s, "live_scene_lights")
         used, dropped = _scene_lamps(s, _box(dom, sim) @ Vector((0.5, 0.5, 0.5))) if sim else ([], [])
         sub = col.column()
         sub.active = s.live_scene_lights
@@ -2135,6 +2281,11 @@ classes = (TURBOFIRE_OT_live_start, TURBOFIRE_OT_live_play, TURBOFIRE_OT_live_re
 def register():
     for c in classes:
         bpy.utils.register_class(c)
+    bpy.types.Object.turbo_fire_dye = bpy.props.BoolProperty(
+        name="Own Smoke Colour", description="This emitter gives its smoke its own colour (Turbo Fire live). Colours mix where the smoke meets")
+    bpy.types.Object.turbo_fire_dye_color = bpy.props.FloatVectorProperty(
+        name="Smoke Colour", subtype="COLOR", size=3, min=0.0, max=1.0, default=(0.9, 0.2, 0.6),
+        description="The colour of this emitter's smoke")
     if _geom_update not in bpy.app.handlers.depsgraph_update_post:
         bpy.app.handlers.depsgraph_update_post.append(_geom_update)
 
@@ -2143,6 +2294,8 @@ def unregister():
     global _DRAW_HANDLE
     if _geom_update in bpy.app.handlers.depsgraph_update_post:
         bpy.app.handlers.depsgraph_update_post.remove(_geom_update)
+    del bpy.types.Object.turbo_fire_dye, bpy.types.Object.turbo_fire_dye_color
+    _DUMMY.clear()
     _PLAYING.clear()
     if bpy.app.timers.is_registered(_tick):
         bpy.app.timers.unregister(_tick)
