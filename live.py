@@ -1091,7 +1091,8 @@ class LiveSim:
                         break
                     c, axis, r, strength = e
                     d[o_ec + ne * 4:o_ec + ne * 4 + 4] = (*(to_vox @ c), r * vox)
-                    d[o_ea + ne * 4:o_ea + ne * 4 + 4] = (*axis, strength * vox)
+                    va = (to_vox.to_3x3() @ axis).normalized()          # world -> voxel axes (a turned or squashed box)
+                    d[o_ea + ne * 4:o_ea + ne * 4 + 4] = (*va, strength * vox)
                     ne += 1
             elif f.kind == "FIELD" and field is None:
                 tex = _field_texture(f)
@@ -1140,6 +1141,10 @@ class LiveSim:
 
     def _filters(self, s):
         """Volume filters -> the texture the viewport and the bake show (self.view): 'scal' when none is on"""
+        key = (self.frame, _filter_key(s))
+        if key != getattr(self, "filter_key", None):
+            self.light_key = None                           # the light pass reads the filtered volume
+        self.filter_key = key
         on = (s.live_filter_sharpen != 0.0 or s.live_filter_dilate != 0 or s.live_filter_modulation > 0.0 or s.live_slice != "NONE"
               or s.live_filter_motion_blur > 0.0)
         if not on:
@@ -1298,7 +1303,6 @@ class LiveSim:
         self.tex["vel"], self.tex["vel2"] = self.tex["vel2"], self.tex["vel"]
         self.tex["scal"], self.tex["scal2"] = self.tex["scal2"], self.tex["scal"]
         self._dye_step(dt, on)
-        self._filters(s)
         systems = particle_systems(s)
         trails = [x for x in systems if x[1].live_particle_trail != "NONE"]
         if trails:
@@ -1330,6 +1334,7 @@ class LiveSim:
                   PCOUNT // 64, 1, 1)
         self.frame += 1
         self.time += dt
+        self._filters(s)                                   # after the frame count: the draw sees an up-to-date key
 
     def read_particles(self, slot=0):
         """(alive positions in world space, heat 0..1) of particle system slot"""
@@ -1529,7 +1534,7 @@ MASK_MODES = ("NONE", "DENSITY", "TEMPERATURE", "FLAME")
 _UBOS = {}   # one uniform buffer per fire, kept alive: freeing it while the GPU still reads it crashes Blender
 
 
-def _lights_ubo(key, box, lights, s, dye=False, mode=0.0, fdt=0.0):
+def _lights_ubo(key, box, lights, s, dye=False, mode=0.0, fdt=0.0, baked=False):
     d = np.zeros(16 + 16 * 3 + 16, np.float32)
     d[:16] = [box[r][c] for c in range(4) for r in range(4)]                  # column-major mat4
     for i, (kind, v, col, axis, cone) in enumerate(lights):
@@ -1537,7 +1542,7 @@ def _lights_ubo(key, box, lights, s, dye=False, mode=0.0, fdt=0.0):
         d[32 + i * 4:36 + i * 4] = (*axis, cone[0])
         d[48 + i * 4:52 + i * 4] = (*col, cone[1])
     d[64] = len(lights)
-    d[65] = s.live_edge_fade
+    d[65] = 0.0 if baked else s.live_edge_fade           # a bake has the fade in its grids already
     d[66] = 1.0 if dye else 0.0
     d[67] = mode
     d[68:72] = (s.live_density_contrast, float(MASK_MODES.index(s.live_emission_mask)), s.live_emission_mask_amount, s.live_transmit)
@@ -1639,6 +1644,9 @@ def _draw_sim(name, sim, dom, s, persp, cam_world, vp, dtex, mode=0.0, fdt=0.0, 
         sh.uniform_float("N", (*sim.Nf, max(sim.Nf)))
         sh.uniform_float("look", (s.live_brightness, s.live_smoke_density, DEPTH_ZERO_TO_ONE, 1.0 if mode > 3.5 else s.live_light_intensity))
         sh.uniform_float("tint", (*s.live_flame_color, 1.0))
+        fkey = (sim.frame, _filter_key(s))
+        if getattr(sim, "filter_key", None) != fkey:         # filters changed while paused, or a new baked frame
+            sim._filters(s)
         _update_light(sim, box, s)
         ramps = _ramp_nodes() is not None
         smoke_mode = {"FLAT": 0.0, "TEMPERATURE": 1.0, "DENSITY": 2.0}[s.live_smoke_mode] if ramps else 0.0
@@ -1651,7 +1659,7 @@ def _draw_sim(name, sim, dom, s, persp, cam_world, vp, dtex, mode=0.0, fdt=0.0, 
         dye = "dye" in sim.tex
         sh.uniform_sampler("dye", sim.tex["dye"] if dye else _dummy3d())
         sh.uniform_sampler("velt", sim.tex["vel"])
-        sh.uniform_block("U", _lights_ubo(name, box, _lights(box, s), s, dye, mode, fdt))
+        sh.uniform_block("U", _lights_ubo(name, box, _lights(box, s), s, dye, mode, fdt, isinstance(sim, _BakedView)))
         sh.uniform_sampler("scal", sim.tex[getattr(sim, "view", "scal")])
         gpu.state.face_culling_set("FRONT")  # back faces: the ray starts at the camera even inside the box
         gpu.state.blend_set("ALPHA_PREMULT")
@@ -1768,7 +1776,8 @@ def _sim_hash(context):
     """A fingerprint of everything that changes the simulation (not the look): stored with the bake, compared in the panel"""
     s = context.scene.turbo_fire
     keys = (TURBOFIRE_PT_live_sim.props + TURBOFIRE_PT_live_forces.props + PARTICLE_PROPS
-            + ("live_speed", "live_substeps", "live_pressure_iterations", "live_quality"))
+            + ("live_speed", "live_substeps", "live_pressure_iterations", "live_quality", "live_edge_fade", "live_glow",
+               "live_glow_strength", "live_glow_radius", "live_glow_detail") + FILTER_PROPS)
     vals = [repr(getattr(s, k, None)) for k in keys]
     vals += [repr([tuple(getattr(ps, k) for k in PARTICLE_PROPS) for ps in context.scene.turbo_fire_psystems])]
     for o in context.scene.objects:
@@ -1783,6 +1792,19 @@ def _sim_hash(context):
 
 def _baked_volumes(scene):
     return [o for o in scene.objects if o.type == "VOLUME" and o.get(LIVE_TAG + "_baked") and o.get(LIVE_TAG + "_grid")]
+
+
+@bpy.app.handlers.persistent
+def _load_post(_dummy):
+    """A file with a bake: Baked Playback draws it without the user starting anything"""
+    BAKED.clear()
+    try:
+        scene = bpy.context.scene
+        if scene is not None and scene.turbo_fire.live_show_bake and _baked_volumes(scene):
+            _ensure_draw_handler()
+            _redraw()
+    except (AttributeError, RuntimeError):
+        pass
 
 
 def _set_show_bake(self, context):
@@ -1848,7 +1870,7 @@ def fit_domain(domain, s):
         keep = sc.frame_current
         n = sc.frame_end - sc.frame_start
         boxes = []
-        for f in range(sc.frame_start, sc.frame_end + 1, max(1, n // 24)):
+        for f in sorted(set(range(sc.frame_start, sc.frame_end + 1, max(1, n // 24))) | {sc.frame_end}):
             sc.frame_set(f)
             boxes.append(_fit_box(*_world_bounds(emitters), s))
         sc.frame_set(keep)
@@ -2247,11 +2269,13 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
         self.domain = find_live_domain(context)
         _PLAYING.discard(self.domain.name)
         self.frame_before = scene.frame_current
+        self.matrix_before = self.domain.matrix_world.copy()   # Follow Emitters moves the box during the bake: put it back after
         if self.s.live_follow:                     # the box moved with the emitters: put it back around them at the first frame
             scene.frame_set(scene.frame_start)
         self.sim = new_sim(self.domain, self.s, refit=self.s.live_follow)
         self.dom_matrix0 = self.domain.matrix_world.copy() if self.sim else None   # follow domain: the box moves during the bake
         if self.sim is None:
+            scene.frame_set(self.frame_before)
             self.report({"ERROR"}, "The emitters of this fire are gone")
             return {"CANCELLED"}
         self.folder = os.path.join(_cache_dir(self.domain.name), "vdb")
@@ -2323,6 +2347,9 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
         if context.area:
             context.area.header_text_set(None)
         context.scene.frame_set(self.frame_before)
+        if self.s.live_follow:
+            self.domain.matrix_world = self.matrix_before
+            SIMS.pop(self.domain.name, None)
         done = self.frame - self.f0
         if done <= 0:
             return {"CANCELLED"}
@@ -2827,6 +2854,14 @@ for _k in ("SPARKS", "EMBERS"):
 PARTICLE_GLOWS = ("SPARKS", "EMBERS")      # these glow; ash and debris are dark, lit bits
 
 
+FILTER_PROPS = ("live_filter_sharpen", "live_filter_sharpen_what", "live_filter_dilate", "live_filter_dilate_what",
+                "live_filter_motion_blur", "live_filter_modulation", "live_slice", "live_slice_from", "live_slice_to", "live_slice_soft")
+
+
+def _filter_key(s):
+    return tuple(getattr(s, k) for k in FILTER_PROPS)
+
+
 FILTER_FIELDS = {"ALL": (1.0, 1.0, 1.0, 1.0), "SMOKE": (1.0, 0.0, 0.0, 0.0), "FIRE": (0.0, 1.0, 1.0, 1.0)}
 FILTER_WHAT = [("ALL", "Smoke and Fire", "Both"), ("SMOKE", "Smoke", "Only the smoke density"),
                ("FIRE", "Fire", "Only the flames and the heat")]
@@ -2873,8 +2908,8 @@ def _thumb(key):
 def _preset_items(self, context):
     cat = self.live_preset_category
     if cat not in _PRESET_ITEMS:
-        keys = list(PRESETS)
-        _PRESET_ITEMS[cat] = [(k, v[1], v[2], _thumb(k), keys.index(k)) for k, v in PRESETS.items() if v[0] == cat]
+        items = [(k, v) for k, v in PRESETS.items() if v[0] == cat]     # numbered by place in the category, as files store it
+        _PRESET_ITEMS[cat] = [(k, v[1], v[2], _thumb(k), i) for i, (k, v) in enumerate(items)]
     return _PRESET_ITEMS[cat]
 
 
@@ -3073,10 +3108,10 @@ class TURBOFIRE_PT_live_look(_LiveSub, bpy.types.Panel):
         if s.live_scene_lights:
             sub.label(text="Lit by: " + ", ".join(o.name for o in used) if used else "No visible lamp: the key light is used",
                       icon="LIGHT")
+        if s.live_scene_lights and dropped:
+            sub.label(text="Not used (only 4): " + ", ".join(dropped), icon="INFO")
         if not used:
             col.operator(TURBOFIRE_OT_live_render_sun.bl_idname, icon="LIGHT_SUN")
-            if dropped:
-                sub.label(text="Not used (only 4): " + ", ".join(dropped), icon="INFO")
         for p in ("live_light_intensity", "live_shadow", "live_ambient", "live_edge_fade", "live_ray_quality", "live_pixelate"):
             col.prop(s, p)
         sub = col.column()
@@ -3389,12 +3424,17 @@ def register():
         description="The colour of this emitter's smoke")
     if _geom_update not in bpy.app.handlers.depsgraph_update_post:
         bpy.app.handlers.depsgraph_update_post.append(_geom_update)
+    if _load_post not in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.append(_load_post)
+    bpy.app.timers.register(lambda: _load_post(None) and None, first_interval=0.5)   # enabled in an open file
 
 
 def unregister():
     global _DRAW_HANDLE
     if _geom_update in bpy.app.handlers.depsgraph_update_post:
         bpy.app.handlers.depsgraph_update_post.remove(_geom_update)
+    if _load_post in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.remove(_load_post)
     del bpy.types.Object.turbo_fire_dye, bpy.types.Object.turbo_fire_dye_color, bpy.types.Object.turbo_fire_force
     del bpy.types.Scene.turbo_fire_psystems
     if _PREVIEWS.get("pc") is not None:

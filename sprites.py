@@ -60,7 +60,7 @@ SPRITE_PROPS = dict(
                                                 ("TARGA", "TGA", "8 bit, with the scene's view transform (colour passes)"),
                                                 ("OPEN_EXR", "EXR", "Linear float")]),
     sprite_straight=bpy.props.BoolProperty(name="Straight Alpha", default=False,
-                                           description="Colours not multiplied by alpha (off: premultiplied, best for additive / premultiplied blending)"),
+                                           description="EXR: colours not multiplied by alpha (off: premultiplied). PNG and TGA files always have straight alpha"),
     **{k: bpy.props.BoolProperty(name=n, description=d, default=(k == "sprite_full")) for k, n, d in PASSES},
 )
 
@@ -235,11 +235,13 @@ def _save(path, px, fmt, colour, scene):
         if fmt in ("PNG", "TARGA") and colour:
             st = scene.render.image_settings
             old = (st.file_format, st.color_mode, st.color_depth)
-            st.file_format, st.color_mode = fmt, "RGBA"
-            if fmt == "PNG":
-                st.color_depth = "8"
-            img.save_render(path, scene=scene)
-            st.file_format, st.color_mode, st.color_depth = old
+            try:
+                st.file_format, st.color_mode = fmt, "RGBA"
+                if fmt == "PNG":
+                    st.color_depth = "8"
+                img.save_render(path, scene=scene)       # Blender stores straight alpha in 8-bit files
+            finally:
+                st.file_format, st.color_mode, st.color_depth = old
         else:
             img.file_format = fmt
             img.save(filepath=path)
@@ -273,6 +275,17 @@ class TURBOFIRE_OT_sprite_export(bpy.types.Operator):
         if not passes:
             self.report({"ERROR"}, "Pick at least one pass")
             return {"CANCELLED"}
+        straight = s.sprite_straight or s.sprite_format != "OPEN_EXR"
+        folder = s.sprite_folder
+        if folder.startswith("//") and not bpy.data.filepath:      # unsaved file: "//" means nothing yet
+            folder = os.path.join(bpy.app.tempdir, folder[2:] or "sprites")
+        folder = bpy.path.abspath(folder) or os.path.join(bpy.app.tempdir, "sprites")
+        try:
+            os.makedirs(folder, exist_ok=True)                   # before the slow part
+        except OSError as e:
+            self.report({"ERROR"}, f"Can't write to {folder}: {e}")
+            return {"CANCELLED"}
+        dom_matrix = dom.matrix_world.copy()                     # Follow Emitters moves the box: put it back after
         sheet = s.sprite_layout == "SHEET"
         count = s.sprite_columns * s.sprite_rows if sheet else s.sprite_count
         loop = min(s.sprite_loop, count)
@@ -339,6 +352,8 @@ class TURBOFIRE_OT_sprite_export(bpy.types.Operator):
                     rot = cam.matrix_world.to_3x3().normalized()
                     right, up, fwd = rot @ Vector((1, 0, 0)), rot @ Vector((0, 1, 0)), rot @ Vector((0, 0, -1))
                     eye = cam.matrix_world.translation
+                    if cam.data.type == "ORTHO":                 # parallel rays: the eye far behind the view
+                        eye = eye - fwd * 1e4
                 name = ob.name
                 full = _render(name, sim, ob, s, persp, eye, w, h) if {"sprite_full", "sprite_alpha"} & set(passes) else None
                 if "sprite_full" in passes:
@@ -396,6 +411,9 @@ class TURBOFIRE_OT_sprite_export(bpy.types.Operator):
             live._LIGHT_OVERRIDE.clear()
             wm.progress_end()
             scene.frame_set(frame_before)
+            if vol is None and s.live_follow:                    # the box moved with the fire: put it back, Play starts afresh
+                dom.matrix_world = dom_matrix
+                live.SIMS.pop(dom.name, None)
 
         # motion vectors: 0.5 = still, scaled so the fastest motion just fits
         mrange = max(mrange, 1e-4)
@@ -416,12 +434,10 @@ class TURBOFIRE_OT_sprite_export(bpy.types.Operator):
             if s.sprite_bloom > 0.0 or s.sprite_vignette > 0.0 or s.sprite_posterize > 1:
                 if colour or key in ("sprite_alpha", "sprite_sixway"):
                     seq[:] = [_finish(f, s, colour) for f in seq]
-            if s.sprite_straight and colour:
+            if straight and colour and s.sprite_format == "OPEN_EXR":     # 8-bit files come out straight on save anyway
                 for f in seq:
                     f[..., :3] /= np.maximum(f[..., 3:4], 1e-4)
 
-        folder = bpy.path.abspath(s.sprite_folder) or os.path.join(bpy.app.tempdir, "sprites")
-        os.makedirs(folder, exist_ok=True)
         base = bpy.path.clean_name(dom.name.replace("_LiveFire", ""))
         ext = {"PNG": ".png", "TARGA": ".tga"}.get(s.sprite_format, ".exr")
         names = {"sprite_full": "full", "sprite_smoke": "smoke", "sprite_flames": "flames", "sprite_alpha": "alpha",
@@ -445,7 +461,7 @@ class TURBOFIRE_OT_sprite_export(bpy.types.Operator):
                     _save(path, f, s.sprite_format, colour, scene)
                 written.append(os.path.join(folder, f"{base}_{names[key]}_####{ext}"))
         meta = dict(frames=count, columns=s.sprite_columns if sheet else 1, rows=s.sprite_rows if sheet else count,
-                    cell=[w, h], fps=24.0 / s.sprite_step, loop=bool(loop), alpha="straight" if s.sprite_straight else "premultiplied",
+                    cell=[w, h], fps=24.0 / s.sprite_step, loop=bool(loop), alpha="straight" if straight else "premultiplied",
                     motion_range_uv=mrange, motion_encoding="rg = 0.5 + uv_per_frame / (2 * motion_range_uv)",
                     sixway="sixway_RTBA: R right, G top, B back, A alpha; sixway_LBFE: R left, G bottom, B front, A flames (Unity VFX Graph)",
                     files=[os.path.basename(p) for p in written])
@@ -454,6 +470,7 @@ class TURBOFIRE_OT_sprite_export(bpy.types.Operator):
         s["sprite_last_folder"] = folder
         s["sprite_last_sheet"] = os.path.join(folder, f"{base}_full{ext}") if sheet and "sprite_full" in out else ""
         s["sprite_last_meta"] = [s.sprite_columns, s.sprite_rows, count, w, h, s.sprite_step]
+        s["sprite_last_straight"] = straight
         self.report({"INFO"}, f"Saved {len(written)} {'sheets' if sheet else 'sequences'} to {folder}")
         live._redraw()
         return {"FINISHED"}
@@ -486,7 +503,7 @@ class TURBOFIRE_OT_sprite_plane(bpy.types.Operator):
             self.report({"ERROR"}, "Export a sheet with the Full Image pass first")
             return {"CANCELLED"}
         cols, rows, count, w, h, _step = s["sprite_last_meta"]
-        ob = _flipbook_plane(context, path, cols, rows, count, w, h, 1, "TF Sprite Flipbook", s.sprite_straight)
+        ob = _flipbook_plane(context, path, cols, rows, count, w, h, 1, "TF Sprite Flipbook", bool(s.get("sprite_last_straight", True)))
         for o in context.selected_objects:
             o.select_set(False)
         ob.select_set(True)
