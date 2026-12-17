@@ -664,7 +664,8 @@ void main(){
   float q = max(U.disp.y, 0.1);
   float st = 0.6 / N.w / q;                   // step in box space (0.6 voxel of the longest side at quality 1)
   float sv = 0.6 / q;                         // the same step in voxels
-  vec3 col = vec3(0.0), glow = vec3(0.0), mv = vec3(0.0);
+  vec3 col = vec3(0.0), glow = vec3(0.0), mv = vec3(0.0), hitP = vec3(-1.0);
+  vec4 dat = vec4(0.0);
   float T = 1.0;
   float t = tn + st * fract(sin(dot(fc, vec2(12.9898, 78.233))) * 43758.5453);  // jitter: no banding
   for (int i = 0; i < 4096 && t < tf && T > 0.01; i++) {
@@ -707,10 +708,24 @@ void main(){
       float m = U.fx.y < 1.5 ? s.x * 2.0 : (U.fx.y < 2.5 ? s.y : s.w * 1.5);
       emit *= mix(1.0, clamp(m, 0.0, 1.0), U.fx.z);
     }
+    if (U.misc.w > 4.5) {                                                       // data passes for sprites
+      float e = (s.w * s.w + 0.15 * s.y * s.y) * sv;
+      dat += vec4(T * a, T * e, T * a * clamp(s.y, 0.0, 1.0), 0.0);
+      if (T * (1.0 - a) < 0.5 && hitP.x < -0.5) hitP = P;                       // the surface: where it turns half opaque
+    }
     col += T * smoke;
     glow += T * emit;
     T *= 1.0 - a;
     t += st;
+  }
+  if (U.misc.w > 4.5 && U.misc.w < 5.5) { FragColor = vec4(dat.x, 1.0 - exp(-dat.y), dat.z / max(dat.x, 1e-4), 1.0); return; }
+  if (U.misc.w > 5.5 && U.misc.w < 6.5) { FragColor = vec4(hitP, hitP.x < -0.5 ? 0.0 : 1.0); return; }
+  if (U.misc.w > 6.5) {                                                         // density gradient at the surface (box space)
+    vec3 d = 1.5 / N.xyz, g = vec3(0.0);
+    if (hitP.x > -0.5) g = vec3(texture(scal, hitP + vec3(d.x, 0, 0)).x - texture(scal, hitP - vec3(d.x, 0, 0)).x,
+                                texture(scal, hitP + vec3(0, d.y, 0)).x - texture(scal, hitP - vec3(0, d.y, 0)).x,
+                                texture(scal, hitP + vec3(0, 0, d.z)).x - texture(scal, hitP - vec3(0, 0, d.z)).x);
+    FragColor = vec4(g, hitP.x < -0.5 ? 0.0 : 1.0); return;
   }
   glow = 1.0 - exp(-glow);                     // soft tone curve: bright flames stay orange instead of clipping to white
   if (U.misc.w > 0.5 && U.misc.w < 1.5) { FragColor = vec4(mv.xy / max(mv.z, 1e-5), 0.0, 1.0 - T); return; }

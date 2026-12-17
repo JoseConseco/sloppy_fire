@@ -23,6 +23,9 @@ PASSES = (("sprite_full", "Full Image", "The fire as the viewport shows it"),
           ("sprite_smoke", "Smoke", "Only the lit smoke, no flames"),
           ("sprite_flames", "Flames", "Only the glowing fire"),
           ("sprite_alpha", "Alpha", "How opaque the volume is (greyscale)"),
+          ("sprite_masks", "Masks", "Data: R = smoke coverage, G = flames, B = heat of what is seen"),
+          ("sprite_depth", "Depth", "Data: distance to the smoke's surface, 0 = nearest, 1 = farthest over all frames; alpha = covered"),
+          ("sprite_normal", "Normal From Density", "Data: the smoke surface's normal in view space, RGB = 0.5 + normal / 2 (+X right, +Y up, +Z to the viewer)"),
           ("sprite_motion", "Motion Vectors", "Screen motion per frame for frame blending: RG, 0.5 = no motion"),
           ("sprite_sixway", "Six-Way Lightmaps", "Two sheets for lit smoke in game engines (Unity VFX Graph): "
                                                  "RGB = light from right, top, back + alpha, and left, bottom, front + flames"))
@@ -321,6 +324,7 @@ class TURBOFIRE_OT_sprite_export(bpy.types.Operator):
             if "sprite_sixway" in passes:
                 out["sixway_b"] = []
             mrange = 0.0
+            drange = [1e30, -1e30]
             for k, sim, ob in frames():
                 wm.progress_update(total + k)
                 if s.sprite_view == "AUTO":
@@ -352,6 +356,27 @@ class TURBOFIRE_OT_sprite_export(bpy.types.Operator):
                     if seen.any():
                         mrange = max(mrange, float(np.abs(m[..., :2][seen]).max()))
                     out["sprite_motion"].append(m)
+                if "sprite_masks" in passes:
+                    out["sprite_masks"].append(_render(name, sim, ob, s, persp, eye, w, h, mode=5.0, particles=False))
+                if "sprite_depth" in passes or "sprite_normal" in passes:
+                    box = live._box(ob, sim)
+                    hit = _render(name, sim, ob, s, persp, eye, w, h, mode=6.0, particles=False)
+                    seen = hit[..., 3] > 0.5
+                    if "sprite_depth" in passes:
+                        m = np.array(box, np.float32)
+                        wp = hit[..., :3] @ m[:3, :3].T + m[:3, 3]
+                        dist = (wp - np.array(eye, np.float32)) @ np.array(fwd, np.float32)
+                        if seen.any():
+                            drange[0], drange[1] = min(drange[0], float(dist[seen].min())), max(drange[1], float(dist[seen].max()))
+                        out["sprite_depth"].append(np.stack([dist, dist, dist, seen.astype(np.float32)], axis=-1))
+                    if "sprite_normal" in passes:
+                        g = _render(name, sim, ob, s, persp, eye, w, h, mode=7.0, particles=False)[..., :3]
+                        nm = np.array(box.to_3x3().inverted().transposed(), np.float32)
+                        n = -(g @ nm.T)                                   # outward: against the density gradient
+                        view = np.stack([n @ np.array(right, np.float32), n @ np.array(up, np.float32), -(n @ np.array(fwd, np.float32))], axis=-1)
+                        view /= np.maximum(np.linalg.norm(view, axis=-1, keepdims=True), 1e-6)
+                        view[~seen] = (0.0, 0.0, 1.0)
+                        out["sprite_normal"].append(np.concatenate([0.5 + 0.5 * view, seen[..., None].astype(np.float32)], axis=-1))
                 if "sprite_sixway" in passes:
                     maps = []
                     for d in (right, up, fwd, -right, -up, -fwd):        # light towards each side (where the light comes from)
@@ -374,6 +399,10 @@ class TURBOFIRE_OT_sprite_export(bpy.types.Operator):
         if "sprite_motion" in out:
             out["sprite_motion"] = [np.concatenate([np.clip(0.5 + m[..., :2] / (2.0 * mrange), 0.0, 1.0),
                                                     np.zeros_like(m[..., :1]), m[..., 3:4]], axis=-1) for m in out["sprite_motion"]]
+        if "sprite_depth" in out:                               # 0 = nearest .. 1 = farthest point seen in any frame
+            lo, span = drange[0], max(drange[1] - drange[0], 1e-6)
+            for f in out["sprite_depth"]:
+                f[..., :3] = np.clip((f[..., :3] - lo) / span, 0.0, 1.0) * f[..., 3:4] + (1.0 - f[..., 3:4])
         # seamless loop: the first frames fade in from the frames that follow the last one
         for key, seq in out.items():
             for i in range(loop):
@@ -393,7 +422,7 @@ class TURBOFIRE_OT_sprite_export(bpy.types.Operator):
         base = bpy.path.clean_name(dom.name.replace("_LiveFire", ""))
         ext = ".png" if s.sprite_format == "PNG" else ".exr"
         names = {"sprite_full": "full", "sprite_smoke": "smoke", "sprite_flames": "flames", "sprite_alpha": "alpha",
-                 "sprite_motion": "motion", "sprite_sixway": "sixway_RTBA", "sixway_b": "sixway_LBFE"}
+                 "sprite_motion": "motion", "sprite_masks": "masks", "sprite_depth": "depth", "sprite_normal": "normal", "sprite_sixway": "sixway_RTBA", "sixway_b": "sixway_LBFE"}
         written = []
         for key, seq in out.items():
             colour = key in ("sprite_full", "sprite_smoke", "sprite_flames")
