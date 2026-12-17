@@ -13,6 +13,7 @@ import os
 import time
 
 import bpy
+import bpy.utils.previews
 import gpu
 import numpy as np
 from gpu_extras.batch import batch_for_shader
@@ -2651,10 +2652,27 @@ def _set_particle_kind(self, context):
 _PRESET_ITEMS = {}   # kept alive here: Blender needs the dynamic enum items to stay referenced
 
 
+_PREVIEWS = {}
+
+
+def _thumb(key):
+    """Icon id of a preset's thumbnail (thumbs/<KEY>.png, made by promo/make_thumbs.py), 0 if there is none"""
+    pc = _PREVIEWS.get("pc")
+    if pc is None:
+        return 0
+    if key not in pc:
+        path = os.path.join(os.path.dirname(__file__), "thumbs", f"{key}.png")
+        if not os.path.isfile(path):
+            return 0
+        pc.load(key, path, "IMAGE")
+    return pc[key].icon_id
+
+
 def _preset_items(self, context):
     cat = self.live_preset_category
     if cat not in _PRESET_ITEMS:
-        _PRESET_ITEMS[cat] = [(k, v[1], v[2]) for k, v in PRESETS.items() if v[0] == cat]
+        keys = list(PRESETS)
+        _PRESET_ITEMS[cat] = [(k, v[1], v[2], _thumb(k), keys.index(k)) for k, v in PRESETS.items() if v[0] == cat]
     return _PRESET_ITEMS[cat]
 
 
@@ -2704,6 +2722,8 @@ class TURBOFIRE_PT_live(bpy.types.Panel):
         col = layout.column()
         col.prop(s, "live_preset_category")
         col.prop(s, "live_preset")
+        if _PREVIEWS.get("pc") is not None:
+            layout.template_icon_view(s, "live_preset", show_labels=True, scale=5.0, scale_popup=4.0)
         layout.row().prop(s, "live_quality", expand=True)
         if domain is None:
             col = layout.column()
@@ -3094,6 +3114,8 @@ classes = (TurboFireForce, TURBOFIRE_OT_live_add_force, TURBOFIRE_PT_force, TURB
 def register():
     for c in classes:
         bpy.utils.register_class(c)
+    _PREVIEWS["pc"] = bpy.utils.previews.new()
+    _PRESET_ITEMS.clear()
     bpy.types.Object.turbo_fire_force = bpy.props.PointerProperty(type=TurboFireForce)
     bpy.utils.register_class(TurboFireParticles)
     bpy.types.Scene.turbo_fire_psystems = bpy.props.CollectionProperty(type=TurboFireParticles)
@@ -3112,6 +3134,9 @@ def unregister():
         bpy.app.handlers.depsgraph_update_post.remove(_geom_update)
     del bpy.types.Object.turbo_fire_dye, bpy.types.Object.turbo_fire_dye_color, bpy.types.Object.turbo_fire_force
     del bpy.types.Scene.turbo_fire_psystems
+    if _PREVIEWS.get("pc") is not None:
+        bpy.utils.previews.remove(_PREVIEWS.pop("pc"))
+    _PRESET_ITEMS.clear()
     bpy.utils.unregister_class(TurboFireParticles)
     _FIELDS.clear()
     _DUMMY.clear()
