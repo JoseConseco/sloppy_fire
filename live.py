@@ -1549,7 +1549,9 @@ def read_fire_light(sim, box, s):
 
 
 def draw():
-    if not SIMS:
+    sc = bpy.context.scene
+    vols = _baked_volumes(sc) if sc.turbo_fire.live_show_bake else []
+    if not SIMS and not vols:
         return
     rv3d = bpy.context.region_data
     if rv3d is None:
@@ -1565,6 +1567,19 @@ def draw():
             continue
         cam_world = view_inv.translation if rv3d.is_perspective else view_inv.translation + view_inv.to_3x3() @ Vector((0, 0, 1e4))
         _draw_sim(name, sim, dom, bpy.context.scene.turbo_fire, rv3d.perspective_matrix, cam_world, vp, dtex)
+    for vol in vols:                    # baked playback
+        if vol.hide_viewport or vol.data.get(LIVE_TAG + "_none"):
+            continue
+        bv = BAKED.get(vol.name)
+        if bv is None or bv.N != tuple(vol[LIVE_TAG + "_grid"]):
+            bv = BAKED[vol.name] = _BakedView(vol)
+        try:
+            bv.load(vol, sc.frame_current, sc.turbo_fire)
+        except Exception as e:          # a missing / broken file: draw nothing rather than break the viewport
+            print("Turbo Fire: baked playback", e)
+            continue
+        cam_world = view_inv.translation if rv3d.is_perspective else view_inv.translation + view_inv.to_3x3() @ Vector((0, 0, 1e4))
+        _draw_sim(vol.name, bv, vol, sc.turbo_fire, rv3d.perspective_matrix, cam_world, vp, dtex, particles=False)
 
 
 def _draw_sim(name, sim, dom, s, persp, cam_world, vp, dtex, mode=0.0, fdt=0.0, particles=True):
@@ -1633,6 +1648,94 @@ def _part_batch(sh):
         end = np.tile(np.array([0.0, 1.0], np.float32), PCOUNT)
         _PART = batch_for_shader(sh, "LINES", {"pid": pid, "end": end})
     return _PART
+
+
+BAKED = {}      # baked volume object name -> _BakedView
+
+
+class _BakedView(LiveSim):
+    """A finished bake drawn with the live renderer: the VDB of the current frame goes into the textures, no solver runs.
+    The look (lights, ramps, glow, filters of the draw) still acts at once"""
+
+    def __init__(self, vol):
+        self.domain_name = vol.name
+        self.N = tuple(int(n) for n in vol[LIVE_TAG + "_grid"])
+        self.Nf = tuple(float(n) for n in self.N)
+        self.vs = Vector(vol[LIVE_TAG + "_voxel"])
+        self.bsize = Vector(self.N[i] * self.vs[i] for i in range(3))
+        self.bmin = -self.vs * 0.5
+        self.tex, self.frame, self.light_key, self.loaded, self.path = {}, 0, None, None, None
+        self.shift = [0, 0, 0]
+        for k in ("light", "shad"):
+            t = gpu.types.GPUTexture(tuple((v + 1) // 2 for v in self.N), format="RGBA32F")
+            t.filter_mode(True)
+            self.tex[k] = t
+        self._put("scal", np.zeros((*self.N[::-1], 4), np.float32))
+        self._put("vel", np.zeros((*self.N[::-1], 4), np.float32))
+
+    def _put(self, key, arr):
+        """(nz, ny, nx, 4) float32 -> an RGBA32F 3D texture"""
+        t = gpu.types.GPUTexture(self.N, format="RGBA32F", data=gpu.types.Buffer("FLOAT", arr.size, np.ascontiguousarray(arr).ravel()))
+        t.filter_mode(True)
+        self.tex[key] = t
+
+    def load(self, vol, frame, s):
+        import re
+
+        import openvdb as vdb
+
+        v = vol.data
+        f = min(max(frame, v.frame_start), v.frame_start + v.frame_duration - 1)
+        path = re.sub(r"\d{4}\.vdb$", f"{f:04d}.vdb", bpy.path.abspath(v.filepath))
+        if path == self.path:
+            return
+        self.path = path
+        if not os.path.isfile(path):
+            return
+        grids = {g.name: g for g in vdb.readAll(path)[0]}
+        nx, ny, nz = self.N
+
+        def get(name, comps=1):
+            a = np.zeros((nx, ny, nz, comps) if comps > 1 else (nx, ny, nz), np.float32)
+            if name in grids:
+                grids[name].copyToArray(a, ijk=(0, 0, 0))
+            return a.transpose(2, 1, 0, 3) if comps > 1 else a.transpose(2, 1, 0)
+
+        sc = np.zeros((nz, ny, nx, 4), np.float32)
+        sc[..., 0], sc[..., 1], sc[..., 3] = get("density"), get("temperature"), get("flame")
+        self._put("scal", sc)
+        vel = np.zeros((nz, ny, nx, 4), np.float32)
+        vel[..., :3] = get("velocity", 3) / np.array(self.vs, np.float32) / max(s.live_speed, 1e-3)   # m/s -> voxels per sim second
+        self._put("vel", vel)
+        if "dye" in grids:
+            w = get("dye_weight")
+            dye = np.zeros((nz, ny, nx, 4), np.float32)
+            dye[..., :3], dye[..., 3] = get("dye", 3) * w[..., None], w
+            self._put("dye", dye)
+        else:
+            self.tex.pop("dye", None)
+        g = next(iter(grids.values()), None)
+        if g is not None:                                   # follow domain: the box of this frame
+            o = g.transform.indexToWorld((0, 0, 0))
+            self.bmin = Vector(o) - self.vs * 0.5
+        self.frame = f
+        self.light_key = None
+
+
+def _baked_volumes(scene):
+    return [o for o in scene.objects if o.type == "VOLUME" and o.get(LIVE_TAG + "_baked") and o.get(LIVE_TAG + "_grid")]
+
+
+def _set_show_bake(self, context):
+    for vol in _baked_volumes(context.scene):
+        try:
+            vol.hide_set(self.live_show_bake)          # one or the other: Blender's volume display or ours
+        except RuntimeError:
+            pass
+    if not self.live_show_bake:
+        BAKED.clear()
+    _ensure_draw_handler()
+    _redraw()
 
 
 def _ensure_draw_handler():
@@ -2142,6 +2245,9 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
             _sparks_object(self.domain, self.folder, ps, self.tag, slot)
         SIMS.pop(self.domain.name, None)            # the baked volume takes over; Play shows the live preview again
         self.domain.hide_set(True)
+        if self.s.live_show_bake:
+            vol.hide_set(True)                      # baked playback draws it with the live renderer
+        _ensure_draw_handler()
         _redraw()
         self.report({"WARNING" if cancelled else "INFO"}, f"{'Cancelled: ' if cancelled else ''}baked {done} frames into {vol.name}")
         return {"FINISHED"}
@@ -2368,6 +2474,9 @@ def _baked_volume(domain, sim, first_file, frame_start, count, s, dyed=False, do
     vs = sim.voxel_size()
     vol.matrix_world = (dom_matrix or domain.matrix_world) @ Matrix.Translation(sim.bmin + vs * 0.5)   # VDB voxel i sits at i * voxel size
     vol[LIVE_TAG + "_baked"] = domain.name
+    vol[LIVE_TAG + "_grid"] = list(sim.N)                 # baked playback reads the VDBs back into textures of this size
+    vol[LIVE_TAG + "_voxel"] = list(vs)
+    BAKED.pop(vol.name, None)
     mat = _live_material(name, s, min(vs) * max(domain.matrix_world.to_scale()), dyed)
     old = vol.data.materials[:]
     vol.data.materials.clear()
@@ -2741,6 +2850,8 @@ class TURBOFIRE_PT_live(bpy.types.Panel):
             layout.label(text=f"Grid {sim.N[0]} x {sim.N[1]} x {sim.N[2]}, step {sim.frame}")
         sc = context.scene
         layout.operator(TURBOFIRE_OT_live_bake.bl_idname, icon="FILE_VOLUME", text=f"Bake to VDB (frames {sc.frame_start}-{sc.frame_end})")
+        if _baked_volumes(sc):
+            layout.prop(s, "live_show_bake", toggle=True, icon="PLAY" if s.live_show_bake else "HIDE_OFF")
         layout.operator(TURBOFIRE_OT_live_remove.bl_idname, icon="TRASH")
 
 
@@ -3019,6 +3130,9 @@ LIVE_PROPS = dict(
     live_slice_from=bpy.props.FloatProperty(name="From", default=0.4, min=0.0, max=1.0, subtype="FACTOR"),
     live_slice_to=bpy.props.FloatProperty(name="To", default=0.6, min=0.0, max=1.0, subtype="FACTOR"),
     live_slice_soft=bpy.props.FloatProperty(name="Softness", default=0.02, min=0.0, max=0.5, subtype="FACTOR"),
+    live_show_bake=bpy.props.BoolProperty(name="Baked Playback", default=True, update=_set_show_bake,
+                                          description="Play the bake in the viewport with the live renderer: look changes show at once, "
+                                                      "scrub the timeline both ways. Off: Blender's own volume display"),
     live_bake_step=bpy.props.IntProperty(name="Frame Step", default=1, min=1, soft_max=8,
                                          description="Write a VDB only every this many frames; the frames between hold the last one "
                                                      "(saves disk space for slow smoke). The simulation still runs every frame"),
