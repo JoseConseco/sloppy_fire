@@ -1922,19 +1922,19 @@ def _sim_for(domain, context):
 class TURBOFIRE_OT_live_start(bpy.types.Operator):
     bl_idname = "turbo_fire.live_start"
     bl_label = "Live GPU Fire"
-    bl_description = "Set the selected meshes on fire with the GPU solver: it runs live in the viewport, no bake"
+    bl_description = ("Set the selected meshes on fire with the GPU solver: it runs live in the viewport, no bake. "
+                      "With nothing selected: a new emitter that suits the preset, at the 3D cursor")
     bl_options = {"REGISTER", "UNDO"}
 
     @classmethod
     def poll(cls, context):
-        return context.mode == "OBJECT" and any(o.type == "MESH" for o in context.selected_objects)
+        return context.mode == "OBJECT"
 
     def execute(self, context):
         s = context.scene.turbo_fire
         emitters = [o for o in context.selected_objects if o.type == "MESH" and not o.get(LIVE_TAG)]
         if not emitters:
-            self.report({"WARNING"}, "Select at least one mesh")
-            return {"CANCELLED"}
+            emitters = [_new_emitter(context, s)]
         domain = bpy.data.objects.new(f"{emitters[0].name}_LiveFire", bpy.data.meshes.new("TurboFireLive"))
         context.collection.objects.link(domain)
         domain[LIVE_TAG] = True
@@ -1953,6 +1953,34 @@ class TURBOFIRE_OT_live_start(bpy.types.Operator):
         sim = SIMS[domain.name]
         self.report({"INFO"}, f"Live fire on the GPU, grid {sim.N[0]} x {sim.N[1]} x {sim.N[2]}")
         return {"FINISHED"}
+
+
+def _new_emitter(context, s):
+    """A simple emitter mesh at the 3D cursor, shaped for the preset's category"""
+    import bmesh
+
+    cat = s.live_preset_category
+    name = {"FIRE": "Fire Emitter", "EXPLOSION": "Blast Emitter", "SMOKE": "Smoke Emitter", "JET": "Jet Nozzle"}.get(cat, "Emitter")
+    bm = bmesh.new()
+    if cat == "EXPLOSION":
+        bmesh.ops.create_icosphere(bm, subdivisions=2, radius=0.4)
+        lift = 0.4
+    elif cat == "JET":
+        bmesh.ops.create_cone(bm, cap_ends=True, segments=16, radius1=0.12, radius2=0.12, depth=0.3)
+        lift = 0.15
+    elif cat == "MAGIC":
+        bmesh.ops.create_icosphere(bm, subdivisions=2, radius=0.25)
+        lift = 0.25
+    else:                                                    # fire / smoke: a low, round bed
+        bmesh.ops.create_cone(bm, cap_ends=True, segments=24, radius1=0.4, radius2=0.35, depth=0.2)
+        lift = 0.1
+    me = bpy.data.meshes.new(name)
+    bm.to_mesh(me)
+    bm.free()
+    ob = bpy.data.objects.new(name, me)
+    context.collection.objects.link(ob)
+    ob.location = context.scene.cursor.location + Vector((0.0, 0.0, lift))
+    return ob
 
 
 class TURBOFIRE_OT_live_play(bpy.types.Operator):
