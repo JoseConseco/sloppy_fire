@@ -149,6 +149,50 @@ void main(){
   imageStore(dst, c, outside(q, N) ? vec4(0.0) : texelFetch(src, q, 0));
 }""",
     ),
+    # volume filters (on a copy: the simulation doesn't change). fp = (sharpen, post modulation, slice axis 0 none / 1-3 xyz, slice softness)
+    # sl = (slice from, slice to, -, -) as parts of the box
+    "vfilter": dict(
+        samplers=[("src", "FLOAT_3D")],
+        images=[("dst", "RGBA32F", "WRITE")],
+        consts=[("VEC3", "N"), ("VEC4", "fp"), ("VEC4", "sl")],
+        src="""
+void main(){
+  ivec3 c = cell(); if (outside(c, N)) return;
+  ivec3 hi = ivec3(N) - 1;
+  vec4 s = texelFetch(src, c, 0);
+  if (fp.x != 0.0) {                                  // sharpen: away from the average of the 6 neighbours (negative: towards it = blur)
+    vec4 avg = (texelFetch(src, clamp(c + ivec3(1, 0, 0), ivec3(0), hi), 0) + texelFetch(src, clamp(c - ivec3(1, 0, 0), ivec3(0), hi), 0)
+              + texelFetch(src, clamp(c + ivec3(0, 1, 0), ivec3(0), hi), 0) + texelFetch(src, clamp(c - ivec3(0, 1, 0), ivec3(0), hi), 0)
+              + texelFetch(src, clamp(c + ivec3(0, 0, 1), ivec3(0), hi), 0) + texelFetch(src, clamp(c - ivec3(0, 0, 1), ivec3(0), hi), 0)) / 6.0;
+    s = max(s + (s - avg) * fp.x * 2.0, vec4(0.0));
+  }
+  if (fp.y > 0.0) s.x *= 1.0 - fp.y * clamp(s.y, 0.0, 1.0);   // post modulation: hot smoke thins out
+  if (fp.z > 0.5) {                                   // slice: keep a band of the box
+    float u = (vec3(c) + 0.5)[int(fp.z) - 1] / N[int(fp.z) - 1];
+    float w = smoothstep(sl.x - fp.w, sl.x, u) * (1.0 - smoothstep(sl.y, sl.y + fp.w, u));
+    s *= w;
+  }
+  imageStore(dst, c, s);
+}""",
+    ),
+    # dilate (grow by one voxel: the max of the 6 neighbours) or erode (shrink: the min); run n times
+    "vdilate": dict(
+        samplers=[("src", "FLOAT_3D")],
+        images=[("dst", "RGBA32F", "WRITE")],
+        consts=[("VEC3", "N"), ("FLOAT", "grow")],
+        src="""
+void main(){
+  ivec3 c = cell(); if (outside(c, N)) return;
+  ivec3 hi = ivec3(N) - 1;
+  vec4 s = texelFetch(src, c, 0);
+  for (int k = 0; k < 6; k++) {
+    ivec3 o = ivec3(0); o[k / 2] = (k % 2 == 0) ? 1 : -1;
+    vec4 t = texelFetch(src, clamp(c + o, ivec3(0), hi), 0);
+    s = grow > 0.0 ? max(s, t * 0.85) : min(s, t);
+  }
+  imageStore(dst, c, s);
+}""",
+    ),
     # particle trails: every live particle marks its voxel with its heat (1 new .. 0 burnt out)
     "ptrail": dict(
         samplers=[("ppos", "FLOAT_2D"), ("pvel", "FLOAT_2D")],
@@ -1039,6 +1083,30 @@ class LiveSim:
             out.append((m @ (e["pos"] * sz), (m.to_3x3() @ e["axis"]).normalized(), f.radius, f.strength * fade))
         return out
 
+    def _filters(self, s):
+        """Volume filters -> the texture the viewport and the bake show (self.view): 'scal' when none is on"""
+        on = s.live_filter_sharpen != 0.0 or s.live_filter_dilate != 0 or s.live_filter_modulation > 0.0 or s.live_slice != "NONE"
+        if not on:
+            self.view = "scal"
+            for k in ("fscal", "fscal2"):
+                self.tex.pop(k, None)
+            return
+        for k in ("fscal", "fscal2"):
+            if k not in self.tex:
+                t = gpu.types.GPUTexture(self.N, format="RGBA32F")
+                t.filter_mode(True)
+                self.tex[k] = t
+        D, g = gpu.compute.dispatch, self._groups()
+        axis = {"NONE": 0.0, "X": 1.0, "Y": 2.0, "Z": 3.0}[s.live_slice]
+        D(self._run("vfilter", samplers=[("src", "scal")], images=[("dst", "fscal")], N=self.Nf,
+                    fp=(s.live_filter_sharpen, s.live_filter_modulation, axis, s.live_slice_soft),
+                    sl=(s.live_slice_from, s.live_slice_to, 0.0, 0.0)), *g)
+        a, b = "fscal", "fscal2"
+        for _ in range(abs(s.live_filter_dilate)):
+            D(self._run("vdilate", samplers=[("src", a)], images=[("dst", b)], N=self.Nf, grow=float(s.live_filter_dilate)), *g)
+            a, b = b, a
+        self.view = a
+
     def _dyes(self):
         """Per emitter: (r, g, b, 2) when it has its own smoke colour, (0, 0, 0, 1) for plain smoke. None: nobody is coloured"""
         out, any_dye = [], False
@@ -1165,6 +1233,7 @@ class LiveSim:
         self.tex["vel"], self.tex["vel2"] = self.tex["vel2"], self.tex["vel"]
         self.tex["scal"], self.tex["scal2"] = self.tex["scal2"], self.tex["scal"]
         self._dye_step(dt, on)
+        self._filters(s)
         if s.live_particles != "NONE":
             self._ensure_particles()
             self.pfrac += s.live_particle_rate * dt * on
@@ -1219,7 +1288,7 @@ class LiveSim:
 
     def read_scalars(self):
         """(nz, ny, nx, 4) numpy array of density, temperature, fuel, flame"""
-        arr = np.frombuffer(self.tex["scal"].read(), dtype=np.float32)
+        arr = np.frombuffer(self.tex[getattr(self, "view", "scal")].read(), dtype=np.float32)
         return arr.reshape(self.N[2], self.N[1], self.N[0], 4)
 
 
@@ -1429,7 +1498,7 @@ def _update_light(sim, box, s, force=False):
         return
     sim.light_key = key
     g = [((n + 1) // 2 + GROUP - 1) // GROUP for n in sim.N]
-    gpu.compute.dispatch(sim._run("light", samplers=[("scal", "scal")], images=[("dst", "light"), ("shad", "shad")], N=sim.Nf,
+    gpu.compute.dispatch(sim._run("light", samplers=[("scal", getattr(sim, "view", "scal"))], images=[("dst", "light"), ("shad", "shad")], N=sim.Nf,
                                   k=(k, 0.0, 0.0, 0.0), gl=gl, l0=srcs[0], l1=srcs[1], l2=srcs[2], l3=srcs[3]), *g)
 
 
@@ -1482,7 +1551,7 @@ def draw():
         dye = "dye" in sim.tex
         sh.uniform_sampler("dye", sim.tex["dye"] if dye else _dummy3d())
         sh.uniform_block("U", _lights_ubo(name, box, _lights(box, s), s, dye))
-        sh.uniform_sampler("scal", sim.tex["scal"])
+        sh.uniform_sampler("scal", sim.tex[getattr(sim, "view", "scal")])
         gpu.state.face_culling_set("FRONT")  # back faces: the ray starts at the camera even inside the box
         gpu.state.blend_set("ALPHA_PREMULT")
         gpu.state.depth_test_set("NONE")        # occlusion is done in the shader with the depth texture
@@ -2668,6 +2737,18 @@ class TURBOFIRE_PT_live_glow(_LiveSub, bpy.types.Panel):
             col.prop(s, p)
 
 
+class TURBOFIRE_PT_live_filters(_LiveSub, bpy.types.Panel):
+    bl_label = "Volume Filters"
+    bl_parent_id = "TURBOFIRE_PT_live_look"
+
+    def draw(self, context):
+        s = context.scene.turbo_fire
+        self.props = ("live_filter_sharpen", "live_filter_dilate", "live_filter_modulation", "live_slice") + (
+            ("live_slice_from", "live_slice_to", "live_slice_soft") if s.live_slice != "NONE" else ())
+        super().draw(context)
+        self.layout.label(text="Filters change what you see and bake, not the simulation", icon="INFO")
+
+
 class TURBOFIRE_PT_live_particles(_LiveSub, bpy.types.Panel):
     bl_label = "Sparks & Embers"
 
@@ -2738,6 +2819,19 @@ LIVE_PROPS = dict(
         description="Light that passes through thick smoke takes on the Transmitted Colour (like a sunset through smoke)"),
     live_transmit_color=bpy.props.FloatVectorProperty(name="Transmitted Colour", subtype="COLOR", size=3, min=0.0, max=1.0,
                                                       default=(1.0, 0.45, 0.15), description="The colour light takes on deep in the smoke"),
+    live_filter_sharpen=bpy.props.FloatProperty(name="Sharpen", default=0.0, soft_min=-1.0, soft_max=1.0,
+                                                description="Crisper detail. Negative values blur. A filter: the simulation itself doesn't change"),
+    live_filter_dilate=bpy.props.IntProperty(name="Dilate", default=0, min=-4, max=4,
+                                             description="Grow the smoke and fire by this many voxels. Negative values erode (thin) them"),
+    live_filter_modulation=bpy.props.FloatProperty(name="Hot Smoke Thins", default=0.0, min=0.0, max=1.0, subtype="FACTOR",
+                                                   description="Post modulation: smoke thins out where it is hot, so flames show through"),
+    live_slice=bpy.props.EnumProperty(name="Slice", default="NONE",
+                                      items=[("NONE", "None", "Show the whole volume"), ("X", "X", "Keep a band along X"),
+                                             ("Y", "Y", "Keep a band along Y"), ("Z", "Z", "Keep a band along Z")],
+                                      description="Keep only a band of the volume: a cut-away look"),
+    live_slice_from=bpy.props.FloatProperty(name="From", default=0.4, min=0.0, max=1.0, subtype="FACTOR"),
+    live_slice_to=bpy.props.FloatProperty(name="To", default=0.6, min=0.0, max=1.0, subtype="FACTOR"),
+    live_slice_soft=bpy.props.FloatProperty(name="Softness", default=0.02, min=0.0, max=0.5, subtype="FACTOR"),
     live_edge_fade=bpy.props.FloatProperty(
         name="Edge Fade", default=0.0, min=0.0, max=0.5, subtype="FACTOR",
         description="Smoke and fire fade out near the sides and the top of the domain, so they never end in a hard straight edge "
@@ -2814,7 +2908,7 @@ LIVE_PROPS = dict(
 
 classes = (TurboFireForce, TURBOFIRE_OT_live_add_force, TURBOFIRE_PT_force, TURBOFIRE_OT_live_start, TURBOFIRE_OT_live_play, TURBOFIRE_OT_live_step, TURBOFIRE_OT_live_render_sun, TURBOFIRE_OT_live_reset, TURBOFIRE_OT_live_remove, TURBOFIRE_OT_live_bake,
            TURBOFIRE_OT_live_colliders, TURBOFIRE_PT_live, TURBOFIRE_PT_live_sim, TURBOFIRE_PT_live_forces, TURBOFIRE_PT_live_look, TURBOFIRE_PT_live_glow,
-           TURBOFIRE_PT_live_particles, TURBOFIRE_PT_live_advanced)
+           TURBOFIRE_PT_live_filters, TURBOFIRE_PT_live_particles, TURBOFIRE_PT_live_advanced)
 
 
 def register():
