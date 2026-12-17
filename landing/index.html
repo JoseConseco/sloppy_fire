@@ -46,6 +46,8 @@
   .btn { display: inline-block; background: var(--ember); color: #1a0d03; font-weight: 700; text-decoration: none; padding: 0.85rem 1.5rem; border-radius: 6px; }
   .btn:hover { background: var(--spark); }
   .quiet { color: var(--bone); font-weight: 700; }
+  .pause { position: absolute; z-index: 2; right: clamp(1rem, 3vw, 2rem); bottom: clamp(1rem, 3vw, 2rem); font: 700 .9rem var(--body);
+    color: var(--bone); background: rgba(13,24,40,.6); border: 1px solid var(--dusk); border-radius: 6px; padding: .45rem .8rem; cursor: pointer; }
 
   /* ---------- sections */
   section { padding: clamp(4rem, 10vw, 7rem) clamp(1.25rem, 6vw, 6rem); }
@@ -58,16 +60,17 @@
   .steps video { width: 100%; border-radius: 8px; background: var(--dusk); }
   .caption { font-size: 0.95rem; margin-top: 0.6rem; }
 
-  .gallery { background: var(--dusk); }
+  .gallery { background: var(--night); border-top: 1px solid var(--dusk); border-bottom: 1px solid var(--dusk); }
   .gallery-inner { max-width: 76rem; margin: 0 auto; }
   .shots { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin-top: 2rem; }
   .shots figure { margin: 0; }
-  .shots img { width: 100%; display: block; border-radius: 6px; aspect-ratio: 16 / 9; object-fit: cover; }
+  .shots img { width: 100%; display: block; aspect-ratio: 16 / 9; object-fit: cover; mix-blend-mode: screen;
+    -webkit-mask-image: radial-gradient(closest-side, #000 72%, transparent); mask-image: radial-gradient(closest-side, #000 72%, transparent); }
   .shots figcaption { font-size: 0.95rem; margin-top: 0.5rem; }
 
   .install { max-width: 60rem; margin: 0 auto; }
   .url { display: flex; gap: 0.5rem; margin: 1.2rem 0 0.6rem; max-width: 44rem; }
-  .url code { flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; background: var(--dusk); color: var(--bone); padding: 0.8rem 1rem; border-radius: 6px; font-size: 0.95rem; }
+  .url code { flex: 1; min-width: 0; overflow-wrap: anywhere; background: var(--dusk); color: var(--bone); padding: 0.8rem 1rem; border-radius: 6px; font-size: 0.95rem; }
   .url button { font: 700 1rem var(--body); background: var(--bone); color: var(--night); border: 0; border-radius: 6px; padding: 0 1.1rem; cursor: pointer; }
   .url button:hover { background: var(--spark); }
   .install ol { padding-left: 1.3rem; max-width: var(--measure); }
@@ -81,9 +84,13 @@
     .hero video, .hero img.poster { left: 0; width: 100%; height: 62%; object-position: 50% 70%; -webkit-mask-image: linear-gradient(0deg, transparent 0%, #000 30%); mask-image: linear-gradient(0deg, transparent 0%, #000 30%); }
     .hero::after { background: linear-gradient(0deg, var(--night) 38%, rgba(13,24,40,0) 62%); }
     .steps, .shots { grid-template-columns: 1fr; }
+    .url { flex-direction: column; }
+    .url button { padding: .7rem 1.1rem; align-self: flex-start; }
   }
+  .hero img.poster { display: none; }
   @media (prefers-reduced-motion: reduce) {
-    .hero video { display: none; }
+    .hero video, .pause { display: none; }
+    .hero img.poster { display: block; }
   }
 </style>
 </head>
@@ -91,10 +98,11 @@
 
 <header class="hero">
   <img class="poster" src="media/campfire_poster.jpg" alt="">
-  <video autoplay muted loop playsinline poster="media/campfire_poster.jpg" aria-label="A campfire simulated and rendered with Turbo Fire">
+  <video id="hero-video" autoplay muted loop playsinline poster="media/campfire_poster.jpg" aria-hidden="true">
     <source src="media/campfire.webm" type="video/webm">
     <source src="media/campfire.mp4" type="video/mp4">
   </video>
+  <button type="button" class="pause" id="pause">Pause</button>
   <div class="hero-text">
     <h1>Turbo Fire<span>Set any mesh on fire in Blender</span></h1>
     <p>Select a mesh, click Make Fire, press Play. You get a fire simulation, a domain sized to fit and a fire material that is ready to render.</p>
@@ -130,8 +138,8 @@
       <h2>Rendered in Cycles</h2>
       <p>Made with Turbo Fire, plus a camera, a dark sky and one warm light. No compositing.</p>
       <div class="shots">
-        <figure><img src="media/monkey.jpg" alt="Suzanne, the Blender monkey, in flames" loading="lazy"><figcaption>Suzanne, Fire + Smoke style.</figcaption></figure>
-        <figure><img src="media/torch.jpg" alt="A torch with a burning rag head" loading="lazy"><figcaption>A torch: only the rag head is the emitter.</figcaption></figure>
+        <figure><img src="media/monkey.jpg" alt="Suzanne, the Blender monkey, in flames" loading="lazy"><figcaption>Suzanne in flames.</figcaption></figure>
+        <figure><img src="media/torch.jpg" alt="A torch with a burning rag head" loading="lazy"><figcaption>A torch. Only the rag head is the emitter.</figcaption></figure>
       </div>
     </div>
   </section>
@@ -146,6 +154,7 @@
       </div>
       <ol>
         <li>In Blender, open Edit &gt; Preferences &gt; Get Extensions.</li>
+        <li>If you see Allow Online Access, click it.</li>
         <li>In the Repositories menu (top right), click + and then Add Remote Repository.</li>
         <li>Paste the URL and click Create.</li>
         <li>Search for Turbo Fire and click Install.</li>
@@ -162,6 +171,10 @@
 </footer>
 
 <script>
+  const vid = document.getElementById("hero-video"), pause = document.getElementById("pause");
+  pause.addEventListener("click", () => {
+    if (vid.paused) { vid.play(); pause.textContent = "Pause"; } else { vid.pause(); pause.textContent = "Play"; }
+  });
   const btn = document.getElementById("copy");
   btn.addEventListener("click", async () => {
     try {
