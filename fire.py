@@ -33,7 +33,7 @@ class TURBOFIRE_PG_settings(bpy.types.PropertyGroup):
     )
     fuel: bpy.props.FloatProperty(name="Fuel", description="How much fuel the emitter gives off", default=1.0, min=0.0, soft_max=5.0)
     flame_strength: bpy.props.FloatProperty(
-        name="Flame Brightness", description="Emission strength of the flames", default=3.0, min=0.0, soft_max=100.0,
+        name="Brightness", description="Emission strength of the flames", default=3.0, min=0.0, soft_max=100.0,
     )
     smoke_density: bpy.props.FloatProperty(
         name="Smoke Density", description="How thick the smoke renders", default=2.0, min=0.0, soft_max=50.0,
@@ -144,6 +144,7 @@ class TURBOFIRE_OT_make_fire(bpy.types.Operator):
         domain.display_type = "WIRE"
         domain.hide_render = False
         domain[DOMAIN_TAG] = True
+        domain["turbo_fire_style"] = s.style
 
         mod = domain.modifiers.new("Fluid", "FLUID")
         mod.fluid_type = "DOMAIN"
@@ -176,7 +177,7 @@ class TURBOFIRE_OT_make_fire(bpy.types.Operator):
         domain.select_set(True)
         context.view_layer.objects.active = domain
         context.scene.frame_set(context.scene.frame_start)
-        self.report({"INFO"}, f"Fire domain '{domain.name}' made: press Play (Space) to simulate")
+        self.report({"INFO"}, f"Fire domain '{domain.name}' made: press Play in the timeline to simulate")
         return {"FINISHED"}
 
 
@@ -245,18 +246,20 @@ class TURBOFIRE_PT_main(bpy.types.Panel):
             col = layout.column()
             col.prop(ds, "resolution_max", text="Resolution")
             col.prop(ds, "vorticity")
-            col.prop(ds, "flame_vorticity", text="Flame Swirl")
-            col.prop(ds, "burning_rate")
-            col.prop(ds, "flame_smoke", text="Smoke from Flame")
+            if domain.get("turbo_fire_style", "BOTH") != "SMOKE":
+                col.prop(ds, "flame_vorticity", text="Flame Swirl")
+                col.prop(ds, "burning_rate")
+                col.prop(ds, "flame_smoke", text="Flame Smoke")
         mat = domain.active_material
         if mat and mat.node_tree:
             nodes = mat.node_tree.nodes
             col = layout.column()
-            if NODE_FLAME_STRENGTH in nodes:
-                col.prop(nodes[NODE_FLAME_STRENGTH].inputs[1], "default_value", text="Flame Brightness")
+            has_flame = domain.get("turbo_fire_style", "BOTH") != "SMOKE"
+            if has_flame and NODE_FLAME_STRENGTH in nodes:
+                col.prop(nodes[NODE_FLAME_STRENGTH].inputs[1], "default_value", text="Brightness")
             if NODE_DENSITY in nodes:
                 col.prop(nodes[NODE_DENSITY].inputs["Density"], "default_value", text="Smoke Density")
-            if NODE_FLAME_RAMP in nodes:
+            if has_flame and NODE_FLAME_RAMP in nodes:
                 layout.label(text="Flame Color")
                 layout.template_color_ramp(nodes[NODE_FLAME_RAMP], "color_ramp")
         layout.operator(TURBOFIRE_OT_remove_fire.bl_idname, icon="TRASH")

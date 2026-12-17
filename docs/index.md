@@ -1,0 +1,26 @@
+# Turbo Fire
+
+Turbo Fire is a Blender extension. It sets any mesh on fire with one click.
+
+You select a mesh and click `Make Fire`. Turbo Fire then makes everything that a fire needs:
+
+- a **fire domain**: a box around the mesh where the fire is simulated,
+- the **emitter**: your mesh. It gives off fuel and smoke,
+- a **fire material**: flames glow orange and yellow, smoke is dark grey.
+
+The fire is simulated while the timeline plays. You do not need to bake it first.
+
+![The Turbo Fire panel and a burning Suzanne](./img/tf_panel_edit.jpg)
+*The Turbo Fire tab in the sidebar, after `Make Fire`.*
+
+## Where to find it
+
+Open the sidebar of the 3D Viewport with `N`. Click the `Turbo Fire` tab on its right edge.
+
+## Next steps
+
+1. [Install](install.md) the extension.
+2. Watch the [Getting Started](getting_started.md) video (45 seconds, with a voice-over).
+3. Read what every setting does in the [Panel Reference](panel.md).
+
+Turbo Fire needs Blender 4.2 or newer. It is free software (GPL 3).

@@ -1,0 +1,42 @@
+WEBVTT
+
+1
+00:00:00.150 --> 00:00:04.065
+This is Turbo Fire. It sets any mesh on fire, with one click.
+
+2
+00:00:04.450 --> 00:00:06.826
+Select the object that should burn.
+
+3
+00:00:07.200 --> 00:00:10.559
+Open the sidebar with N, and go to the Turbo Fire tab.
+
+4
+00:00:10.950 --> 00:00:13.844
+Pick the style. Fire and smoke is the default.
+
+5
+00:00:14.200 --> 00:00:15.810
+Click Make Fire.
+
+6
+00:00:16.200 --> 00:00:21.879
+Turbo Fire adds a box around the object, the fire domain. Numpad period shows all of it.
+
+7
+00:00:22.250 --> 00:00:26.379
+Click Play in the timeline. The fire is simulated while it plays.
+
+8
+00:00:26.750 --> 00:00:34.144
+The panel now edits this fire. More flame swirl makes it wilder. The simulation starts again.
+
+9
+00:00:34.500 --> 00:00:36.959
+And here you can make the flames brighter.
+
+10
+00:00:37.350 --> 00:00:41.744
+To start again, click Remove Fire. The object is back to normal.
+

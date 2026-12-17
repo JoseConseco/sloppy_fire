@@ -1,0 +1,8 @@
+ul, p, ol, dl {font-size: 17px}
+h1, h2, h3, h4, h5, h6, legend {margin-top: 30px; margin-bottom: 5px}
+p {margin-top: 10px; margin-bottom: 5px}
+img {display: block; margin-left: auto; margin-right: auto}
+/* image / video caption: a line in *italics* right after the media */
+img + em, p > em:only-child {display: block; text-align: center; font-style: normal; font-size: 90%; color: #666}
+video {display: block; margin: 10px auto; max-width: 100%}
+.wy-nav-content {max-width: 980px}

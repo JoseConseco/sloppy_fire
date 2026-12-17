@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Turbo Fire: one-click fire and smoke for Blender</title>
+<meta name="description" content="Turbo Fire is a free Blender extension. Select a mesh, click Make Fire, press Play: a fire simulation with a ready fire material.">
+<meta property="og:title" content="Turbo Fire for Blender">
+<meta property="og:description" content="Select a mesh, click Make Fire, press Play.">
+<meta property="og:image" content="https://joseconseco.github.io/turbo_fire/media/campfire_poster.jpg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&family=Big+Shoulders+Display:wght@600;800&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --night: #0d1828;
+    --dusk: #18263b;
+    --ember: #ff8a2a;
+    --spark: #ffd27a;
+    --ash: #c3cad4;
+    --bone: #eef1f5;
+    --display: "Big Shoulders Display", "Arial Narrow", sans-serif;
+    --body: "Atkinson Hyperlegible", system-ui, sans-serif;
+    --measure: 62ch;
+  }
+  * { box-sizing: border-box; }
+  html { background: var(--night); color: var(--ash); }
+  body { margin: 0; font: 400 1.125rem/1.6 var(--body); }
+  a { color: var(--spark); text-underline-offset: 0.2em; }
+  a:focus-visible, button:focus-visible { outline: 3px solid var(--spark); outline-offset: 3px; border-radius: 4px; }
+  h1, h2 { font-family: var(--display); color: var(--bone); line-height: 0.95; margin: 0; }
+  h2 { font-size: clamp(2.4rem, 5vw, 3.6rem); font-weight: 800; }
+  p { max-width: var(--measure); }
+
+  /* ---------- hero: the fire is the page */
+  .hero { position: relative; min-height: min(100svh, 56.25vw + 12rem); display: grid; align-items: end; overflow: hidden; background: var(--night); }
+  /* the render's black sky turns into the page's night blue with a screen blend, so the video needs no visible edge */
+  .hero video, .hero img.poster { position: absolute; top: 0; bottom: 0; left: 30%; right: 0; width: 70%; height: 100%; object-fit: cover; object-position: 50% 60%; mix-blend-mode: screen;
+    -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 22%); mask-image: linear-gradient(90deg, transparent 0%, #000 22%); }
+  .hero::after { content: ""; position: absolute; inset: 0; background: linear-gradient(0deg, var(--night) 0%, rgba(13,24,40,0) 25%); }
+  .hero-text { position: relative; z-index: 1; padding: 0 clamp(1.25rem, 6vw, 6rem) clamp(3rem, 9vh, 6rem); max-width: 46rem; }
+  .hero h1 { font-size: clamp(4rem, 12vw, 10rem); font-weight: 800; letter-spacing: -0.01em; }
+  .hero h1 span { display: block; font-weight: 600; font-size: 0.42em; letter-spacing: 0.01em; color: var(--ash); margin-top: 0.35em; }
+  .hero p { font-size: 1.25rem; color: var(--bone); margin: 1.4rem 0 2rem; }
+  .actions { display: flex; flex-wrap: wrap; gap: 0.9rem 1.6rem; align-items: center; }
+  .btn { display: inline-block; background: var(--ember); color: #1a0d03; font-weight: 700; text-decoration: none; padding: 0.85rem 1.5rem; border-radius: 6px; }
+  .btn:hover { background: var(--spark); }
+  .quiet { color: var(--bone); font-weight: 700; }
+
+  /* ---------- sections */
+  section { padding: clamp(4rem, 10vw, 7rem) clamp(1.25rem, 6vw, 6rem); }
+  .intro { max-width: 72rem; margin: 0 auto; }
+  .steps { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); gap: clamp(2rem, 5vw, 4.5rem); align-items: start; max-width: 76rem; margin: 0 auto; }
+  .steps ol { list-style: none; counter-reset: s; padding: 0; margin: 2rem 0 0; }
+  .steps li { counter-increment: s; display: grid; grid-template-columns: 3.2rem 1fr; padding: 1.1rem 0; border-top: 1px solid var(--dusk); }
+  .steps li::before { content: counter(s); font: 800 2.4rem/1 var(--display); color: var(--ember); }
+  .steps li strong { color: var(--bone); display: block; }
+  .steps video { width: 100%; border-radius: 8px; background: var(--dusk); }
+  .caption { font-size: 0.95rem; margin-top: 0.6rem; }
+
+  .gallery { background: var(--dusk); }
+  .gallery-inner { max-width: 76rem; margin: 0 auto; }
+  .shots { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin-top: 2rem; }
+  .shots figure { margin: 0; }
+  .shots img { width: 100%; display: block; border-radius: 6px; aspect-ratio: 16 / 9; object-fit: cover; }
+  .shots figcaption { font-size: 0.95rem; margin-top: 0.5rem; }
+
+  .install { max-width: 60rem; margin: 0 auto; }
+  .url { display: flex; gap: 0.5rem; margin: 1.2rem 0 0.6rem; max-width: 44rem; }
+  .url code { flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; background: var(--dusk); color: var(--bone); padding: 0.8rem 1rem; border-radius: 6px; font-size: 0.95rem; }
+  .url button { font: 700 1rem var(--body); background: var(--bone); color: var(--night); border: 0; border-radius: 6px; padding: 0 1.1rem; cursor: pointer; }
+  .url button:hover { background: var(--spark); }
+  .install ol { padding-left: 1.3rem; max-width: var(--measure); }
+  .install li { margin: 0.35rem 0; }
+  .other { margin-top: 2.2rem; }
+
+  footer { padding: 2.5rem clamp(1.25rem, 6vw, 6rem); border-top: 1px solid var(--dusk); font-size: 0.95rem; display: flex; flex-wrap: wrap; gap: 0.5rem 2rem; }
+
+  @media (max-width: 760px) {
+    .hero { min-height: 88svh; }
+    .hero video, .hero img.poster { left: 0; width: 100%; height: 62%; object-position: 50% 70%; -webkit-mask-image: linear-gradient(0deg, transparent 0%, #000 30%); mask-image: linear-gradient(0deg, transparent 0%, #000 30%); }
+    .hero::after { background: linear-gradient(0deg, var(--night) 38%, rgba(13,24,40,0) 62%); }
+    .steps, .shots { grid-template-columns: 1fr; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .hero video { display: none; }
+  }
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <img class="poster" src="media/campfire_poster.jpg" alt="">
+  <video autoplay muted loop playsinline poster="media/campfire_poster.jpg" aria-label="A campfire simulated and rendered with Turbo Fire">
+    <source src="media/campfire.webm" type="video/webm">
+    <source src="media/campfire.mp4" type="video/mp4">
+  </video>
+  <div class="hero-text">
+    <h1>Turbo Fire<span>Set any mesh on fire in Blender</span></h1>
+    <p>Select a mesh, click Make Fire, press Play. You get a fire simulation, a domain sized to fit and a fire material that is ready to render.</p>
+    <div class="actions">
+      <a class="btn" href="#install">Install in Blender</a>
+      <a class="quiet" href="docs/">Read the docs</a>
+    </div>
+  </div>
+</header>
+
+<main>
+  <section>
+    <div class="steps">
+      <div>
+        <h2>One click, then play</h2>
+        <ol>
+          <li><div><strong>Select a mesh</strong>Any mesh burns: a log, a torch, a character. Select several to burn them together.</div></li>
+          <li><div><strong>Click Make Fire</strong>In the sidebar (N), Turbo Fire tab. It adds the fire domain, the emitter and the material.</div></li>
+          <li><div><strong>Press Play</strong>The fire is simulated while the timeline plays. Change brightness, swirl and color in the same panel.</div></li>
+        </ol>
+      </div>
+      <div>
+        <video controls preload="metadata" poster="docs/img/tf_panel_edit.jpg" src="docs/video/getting_started.mp4">
+          <track kind="captions" src="docs/video/getting_started.vtt" srclang="en" label="English">
+        </video>
+        <p class="caption">The whole workflow in 45 seconds, with a voice-over. Captions are available.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="gallery">
+    <div class="gallery-inner">
+      <h2>Rendered in Cycles</h2>
+      <p>Made with Turbo Fire, plus a camera, a dark sky and one warm light. No compositing.</p>
+      <div class="shots">
+        <figure><img src="media/monkey.jpg" alt="Suzanne, the Blender monkey, in flames" loading="lazy"><figcaption>Suzanne, Fire + Smoke style.</figcaption></figure>
+        <figure><img src="media/torch.jpg" alt="A torch with a burning rag head" loading="lazy"><figcaption>A torch: only the rag head is the emitter.</figcaption></figure>
+      </div>
+    </div>
+  </section>
+
+  <section id="install">
+    <div class="install">
+      <h2>Install</h2>
+      <p>Turbo Fire is free and works in Blender 4.2 and newer. Add the Turbo Extensions repository once, and Blender tells you about updates.</p>
+      <div class="url">
+        <code id="repo">https://joseconseco.github.io/turbo_extensions/index.json</code>
+        <button type="button" id="copy">Copy URL</button>
+      </div>
+      <ol>
+        <li>In Blender, open Edit &gt; Preferences &gt; Get Extensions.</li>
+        <li>In the Repositories menu (top right), click + and then Add Remote Repository.</li>
+        <li>Paste the URL and click Create.</li>
+        <li>Search for Turbo Fire and click Install.</li>
+      </ol>
+      <p class="other">Or drag the Turbo Fire link from the <a href="https://joseconseco.github.io/turbo_extensions/">Turbo Extensions page</a> into Blender, or download the zip from the <a href="https://github.com/JoseConseco/turbo_fire/releases">releases page</a>. The <a href="docs/install.html">install guide</a> has all three ways.</p>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <span>Turbo Fire by Bartosz Styperek. Free software, GPL 3.</span>
+  <a href="docs/">Documentation</a>
+  <a href="https://github.com/JoseConseco/turbo_fire">Source on GitHub</a>
+</footer>
+
+<script>
+  const btn = document.getElementById("copy");
+  btn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(document.getElementById("repo").textContent);
+      btn.textContent = "Copied";
+    } catch {
+      btn.textContent = "Select and copy";
+    }
+    setTimeout(() => (btn.textContent = "Copy URL"), 2000);
+  });
+</script>
+</body>
+</html>

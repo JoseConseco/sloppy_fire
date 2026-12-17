@@ -1,0 +1,24 @@
+site_name: Turbo Fire
+site_description: One-click fire and smoke from any mesh - a Blender extension
+site_url: https://joseconseco.github.io/turbo_fire/docs/
+repo_url: https://github.com/JoseConseco/turbo_fire
+edit_uri: ""
+docs_dir: docs
+site_dir: _site/docs
+use_directory_urls: false
+theme:
+  name: readthedocs
+  navigation_depth: 3
+extra_css:
+  - extra.css
+nav:
+  - Overview: index.md
+  - Install: install.md
+  - Getting Started: getting_started.md
+  - Panel Reference: panel.md
+  - Tips: tips.md
+markdown_extensions:
+  - tables
+  - admonition
+  - toc:
+      permalink: true
