@@ -80,6 +80,32 @@ void main(){
   imageStore(dst, c, d);
 }""",
     ),
+    # follow domain: the box moved by d voxels, so its contents move by -d (what leaves the box is gone, new space is empty)
+    "shift": dict(
+        samplers=[("src", "FLOAT_3D")],
+        images=[("dst", "RGBA32F", "WRITE")],
+        consts=[("VEC3", "N"), ("IVEC4", "d")],
+        src="""
+void main(){
+  ivec3 c = cell(); if (outside(c, N)) return;
+  ivec3 q = c + d.xyz;
+  imageStore(dst, c, outside(q, N) ? vec4(0.0) : texelFetch(src, q, 0));
+}""",
+    ),
+    "pshift": dict(
+        images=[("ppos", "RGBA32F", "READ|WRITE", "FLOAT_2D")],
+        consts=[("VEC4", "d"), ("INT", "count")],
+        group=(64, 1, 1),
+        src="""
+void main(){
+  int i = int(gl_GlobalInvocationID.x);
+  if (i >= count) return;
+  ivec2 t = ivec2(i % 128, i / 128);
+  vec4 P = imageLoad(ppos, t);
+  P.xyz -= d.xyz;
+  imageStore(ppos, t, P);
+}""",
+    ),
     # splat emitter points (pts: RGBA32F 2D, xyz in voxel coords) into the mask, 2x2x2 voxels each
     "splat": dict(
         samplers=[("pts", "FLOAT_2D")],
@@ -381,7 +407,7 @@ void main(){
     }
     P.xyz += V.xyz * dt;
     P.w -= dt;
-    if (P.z < 0.0) { P.z = 0.0; V.z = abs(V.z) * 0.35; V.xy *= 0.7; }          // bounce off the floor
+    if (P.z < 0.0 && motion.w < 0.5) { P.z = 0.0; V.z = abs(V.z) * 0.35; V.xy *= 0.7; }   // bounce off the floor (not when the box moves)
     vec3 far = N * 2.0 + 16.0;                                               // far outside the box: drop it
     if (any(lessThan(P.xyz, -far)) || any(greaterThan(P.xyz, N + far))) P.w = 0.0;
     else if (inBox && texture(solid, P.xyz / N).r > 0.5) {                           // hit a collider: bounce off its surface
@@ -755,6 +781,8 @@ class LiveSim:
         self.time = 0.0
         self.light_key = None
         self.pcursor, self.pfrac = 0, 0.0          # sparks: next index to spawn, fraction of a particle carried over
+        self.shift = [0, 0, 0]                     # follow domain: voxels the box moved since the start
+        self.follow_offset = None                  # follow domain: box position - emitters' centre, at the start
         self._alloc()
 
     def _alloc(self):
@@ -871,9 +899,51 @@ class LiveSim:
                     N=N, dt=dt, on=on), *g)
         self.tex["dye"], self.tex["dye2"] = self.tex["dye2"], self.tex["dye"]
 
+    def _emitters_center(self):
+        objs = [bpy.data.objects[n] for n in self.emitter_names if n in bpy.data.objects]
+        if not objs:
+            return None
+        return sum((o.matrix_world.translation for o in objs), Vector()) / len(objs)
+
+    def _follow(self, s):
+        """Follow Domain: move the box with its emitters, in whole voxels, and move the contents back the other way"""
+        domain = bpy.data.objects[self.domain_name]
+        c = self._emitters_center()
+        if c is None:
+            return
+        if not s.live_follow or self.follow_offset is None:
+            self.follow_offset = domain.matrix_world.translation - c
+            return
+        want = c + self.follow_offset - domain.matrix_world.translation          # world
+        q = domain.matrix_world.to_3x3().inverted() @ want                       # domain local
+        vs = self.voxel_size()
+        d = [int(round(q[i] / vs[i])) for i in range(3)]
+        if not any(d):
+            return
+        D = gpu.compute.dispatch
+        g = self._groups()
+        tmp = {}
+        for k in ("vel", "scal", "dye"):
+            if k not in self.tex:
+                continue
+            other = {"vel": "vel2", "scal": "scal2", "dye": "dye2"}[k]
+            D(self._run("shift", samplers=[("src", k)], images=[("dst", other)], N=self.Nf, d=(d[0], d[1], d[2], 0)), *g)
+            tmp[k] = other
+        for k, other in tmp.items():
+            self.tex[k], self.tex[other] = self.tex[other], self.tex[k]
+        for k in ("p", "p2"):
+            self.tex[k].clear(format="FLOAT", value=(0.0,))
+        if "ppos" in self.tex:
+            D(self._run("pshift", images=[("ppos", "ppos")], d=(float(d[0]), float(d[1]), float(d[2]), 0.0), count=PCOUNT), PCOUNT // 64, 1, 1)
+        move = domain.matrix_world.to_3x3() @ Vector(d[i] * vs[i] for i in range(3))
+        domain.matrix_world = Matrix.Translation(move) @ domain.matrix_world
+        self.shift = [self.shift[i] + d[i] for i in range(3)]
+        self.light_key = None
+
     def step(self, s, dt):
         N, g = self.Nf, self._groups()
         D = gpu.compute.dispatch
+        self._follow(s)
         # emitter mask
         D(self._run("clear", images=[("dst", "mask")], N=N), *g)
         count, width = self._upload_points()
@@ -916,7 +986,8 @@ class LiveSim:
             vmin = min(vs)
             D(self._run("particles", samplers=[("vel", "vel"), ("solid", "solid"), ("pts", "pts")], images=[("ppos", "ppos"), ("pvel", "pvel")],
                         N=N, dt=dt, time=self.time, spawn=(self.pcursor, born, PCOUNT, self.npts),
-                        motion=(s.live_particle_follow, s.live_particle_gravity / vmin, s.live_particle_flutter / vmin, 0.0),
+                        motion=(s.live_particle_follow, s.live_particle_gravity / vmin, s.live_particle_flutter / vmin,
+                                1.0 if s.live_follow else 0.0),
                         birth=(s.live_particle_speed / vmin, s.live_particle_life, float(self.wpts), 1.5)), PCOUNT // 64, 1, 1)
             self.pcursor = (self.pcursor + born) % PCOUNT
         self.frame += 1
@@ -1429,13 +1500,14 @@ def _edge_fade(n, e):
     return t * t * (3.0 - 2.0 * t)
 
 
-def _write_vdb(path, arr, voxel, fire_light=None, velocity=None, dye=None):
+def _write_vdb(path, arr, voxel, fire_light=None, velocity=None, dye=None, offset=(0, 0, 0)):
     """arr (nz, ny, nx, 4): density, temperature, fuel, flame -> one .vdb with the grids Principled Volume / the fire material read.
     fire_light (nz, ny, nx): the inner glow, written as the grid 'fire_light'.
     velocity (nz, ny, nx, 3): metres per second in the volume object's space, the grid 'velocity' (motion blur)"""
     import openvdb as vdb
 
-    m = [[voxel.x, 0, 0, 0], [0, voxel.y, 0, 0], [0, 0, voxel.z, 0], [0, 0, 0, 1]]
+    m = [[voxel.x, 0, 0, 0], [0, voxel.y, 0, 0], [0, 0, voxel.z, 0],
+         [offset[0] * voxel.x, offset[1] * voxel.y, offset[2] * voxel.z, 1]]     # follow domain: where the box is this frame
     grids = []
     chans = [("density", arr[..., 0]), ("temperature", arr[..., 1]), ("flame", arr[..., 3])]
     if fire_light is not None:
@@ -1483,7 +1555,11 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
         self.s = scene.turbo_fire
         self.domain = find_live_domain(context)
         _PLAYING.discard(self.domain.name)
-        self.sim = new_sim(self.domain, self.s)
+        self.frame_before = scene.frame_current
+        if self.s.live_follow:                     # the box moved with the emitters: put it back around them at the first frame
+            scene.frame_set(scene.frame_start)
+        self.sim = new_sim(self.domain, self.s, refit=self.s.live_follow)
+        self.dom_matrix0 = self.domain.matrix_world.copy() if self.sim else None   # follow domain: the box moves during the bake
         if self.sim is None:
             self.report({"ERROR"}, "The emitters of this fire are gone")
             return {"CANCELLED"}
@@ -1497,7 +1573,6 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
         self.dyed = False
         self.f0, self.f1 = scene.frame_start, scene.frame_end
         self.frame = self.f0
-        self.frame_before = scene.frame_current
         self.dt = self.s.live_speed / (scene.render.fps / scene.render.fps_base)
         wm = context.window_manager
         wm.progress_begin(0, self.f1 - self.f0 + 1)
@@ -1527,7 +1602,7 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
         if dye is not None:
             self.dyed = True
             dye = dye * fade[..., None] if fade is not None else dye
-        _write_vdb(os.path.join(self.folder, f"fire_{self.tag}_{self.frame:04d}.vdb"), arr, vs, glow, vel, dye)
+        _write_vdb(os.path.join(self.folder, f"fire_{self.tag}_{self.frame:04d}.vdb"), arr, vs, glow, vel, dye, self.sim.shift)
         if self.s.live_particles != "NONE":
             _write_ply(os.path.join(self.folder, f"sparks_{self.tag}_{self.frame}.ply"), *self.sim.read_particles())
         context.window_manager.progress_update(self.frame - self.f0)
@@ -1549,7 +1624,7 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
         if done <= 0:
             return {"CANCELLED"}
         vol = _baked_volume(self.domain, self.sim, os.path.join(self.folder, f"fire_{self.tag}_{self.f0:04d}.vdb"), self.f0, done, self.s,
-                            self.dyed)
+                            self.dyed, self.dom_matrix0)
         if self.s.live_particles != "NONE":
             _sparks_object(self.domain, self.folder, self.s, self.tag)
         SIMS.pop(self.domain.name, None)            # the baked volume takes over; Play shows the live preview again
@@ -1729,7 +1804,7 @@ def _glow_color(s):
     return tuple(x ** 1.6 for x in s.live_flame_color)
 
 
-def _baked_volume(domain, sim, first_file, frame_start, count, s, dyed=False):
+def _baked_volume(domain, sim, first_file, frame_start, count, s, dyed=False, dom_matrix=None):
     name = domain.name.replace("_LiveFire", "") + "_Baked"
     vol = bpy.data.objects.get(name)
     if vol is None or vol.type != "VOLUME":
@@ -1746,7 +1821,7 @@ def _baked_volume(domain, sim, first_file, frame_start, count, s, dyed=False):
     v.velocity_unit = "SECOND"                        # motion blur: Blender finds the grid 'velocity' (metres per second) itself
     v.velocity_scale = 1.0
     vs = sim.voxel_size()
-    vol.matrix_world = domain.matrix_world @ Matrix.Translation(sim.bmin + vs * 0.5)   # VDB voxel i sits at i * voxel size
+    vol.matrix_world = (dom_matrix or domain.matrix_world) @ Matrix.Translation(sim.bmin + vs * 0.5)   # VDB voxel i sits at i * voxel size
     vol[LIVE_TAG + "_baked"] = domain.name
     mat = _live_material(name, s, min(vs) * max(domain.matrix_world.to_scale()), dyed)
     old = vol.data.materials[:]
@@ -2066,7 +2141,7 @@ class _LiveSub:
 class TURBOFIRE_PT_live_sim(_LiveSub, bpy.types.Panel):
     bl_label = "Simulation"
     bl_options = set()
-    props = ("live_resolution", "live_width", "live_height", "live_emit_from", "live_fuel", "live_burn_rate", "live_buoyancy", "live_vorticity",
+    props = ("live_resolution", "live_width", "live_height", "live_follow", "live_emit_from", "live_fuel", "live_burn_rate", "live_buoyancy", "live_vorticity",
              "live_flame_vorticity", "live_cooling", "live_smoke_amount", "live_expansion", "live_emit_duration", "live_sharpness")
 
 
@@ -2214,6 +2289,10 @@ LIVE_PROPS = dict(
                                              default=6.0, min=1.0, soft_max=20.0),
     live_glow_detail=bpy.props.FloatProperty(name="Detail", description="0: a soft glow around the fire. 1: only the hot smoke itself glows",
                                              default=0.3, min=0.0, max=1.0, subtype="FACTOR"),
+    live_follow=bpy.props.BoolProperty(
+        name="Follow Emitters", default=False,
+        description=("The box moves along with its emitters (a meteor, a rocket, a running torch): the smoke stays where it was "
+                     "made and trails behind. Kept in the bake")),
     live_edge_fade=bpy.props.FloatProperty(
         name="Edge Fade", default=0.0, min=0.0, max=0.5, subtype="FACTOR",
         description="Smoke and fire fade out near the sides and the top of the domain, so they never end in a hard straight edge "
