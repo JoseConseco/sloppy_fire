@@ -346,7 +346,19 @@ void main(){
     P.w -= dt;
     if (P.z < 0.0) { P.z = 0.0; V.z = abs(V.z) * 0.35; V.xy *= 0.7; }          // bounce off the floor
     if (any(lessThan(P.xyz, vec3(-1.0))) || any(greaterThan(P.xyz, N + 1.0))) P.w = 0.0;
-    else if (texture(solid, P.xyz / N).r > 0.5) P.w = 0.0;                   // die on colliders
+    else if (texture(solid, P.xyz / N).r > 0.5) {                           // hit a collider: bounce off its surface
+      vec3 e = vec3(1.0, 0.0, 0.0);
+      vec3 g = vec3(texture(solid, (P.xyz + e.xyy) / N).r - texture(solid, (P.xyz - e.xyy) / N).r,
+                    texture(solid, (P.xyz + e.yxy) / N).r - texture(solid, (P.xyz - e.yxy) / N).r,
+                    texture(solid, (P.xyz + e.yyx) / N).r - texture(solid, (P.xyz - e.yyx) / N).r);
+      P.xyz -= V.xyz * dt;                                                     // back to where it was outside
+      if (dot(g, g) < 1e-6) { V.xyz *= -0.3; }                                 // deep inside: just turn back
+      else {
+        vec3 n = -normalize(g);                                                // out of the collider
+        float vn = dot(V.xyz, n);
+        if (vn < 0.0) V.xyz = (V.xyz - n * vn) * 0.7 - n * vn * 0.35;          // lose speed, like on the floor
+      }
+    }
   }
   imageStore(ppos, t, P);
   imageStore(pvel, t, V);
@@ -387,7 +399,7 @@ struct TFLights {
   vec4 pos[4];     // world position (w = 1) or direction towards the lamp (w = 2: Sun / key light)
   vec4 dir[4];     // Spot / Area axis (where it shines), w: cos of the cone edge, -2 = no cone
   vec4 col[4];     // colour x strength x gain (Point: / 4 pi, divided by distance^2 in the shader), w: spot blend
-  vec4 misc;       // x: number of lamps
+  vec4 misc;       // x: number of lamps, y: edge fade (part of the box)
 };
 """
 DRAW_FRAG = """
@@ -415,6 +427,12 @@ vec3 lamps(vec3 p, vec4 T) {
   }
   return sum;
 }
+// edge fade: the smoke and fire thin out towards the sides and the top of the box (not the floor)
+float edge(vec3 p) {
+  if (U.misc.y <= 0.0) return 1.0;
+  float d = min(min(min(p.x, 1.0 - p.x), min(p.y, 1.0 - p.y)), 1.0 - p.z);
+  return smoothstep(0.0, U.misc.y, d);
+}
 vec3 glowc() { return rmp.w > 0.5 ? texture(ramps, vec2(mix(rmp.x, rmp.y, 0.75), 0.25)).rgb * 1.6 : fire(0.75); }
 void main(){
   vec3 ro = cam.xyz;
@@ -437,7 +455,7 @@ void main(){
   float T = 1.0;
   float t = tn + st * fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);  // jitter: no banding
   for (int i = 0; i < 1024 && t < tf && T > 0.01; i++) {
-    vec4 s = texture(scal, ro + rd * t);
+    vec4 s = texture(scal, ro + rd * t) * edge(ro + rd * t);
     float sigma = s.x * look.y;
     float a = 1.0 - exp(-sigma * sv);
     vec3 P = ro + rd * t;
@@ -761,6 +779,11 @@ class LiveSim:
     def voxel_size(self):
         return Vector(self.bsize[i] / self.N[i] for i in range(3))
 
+    def read_velocity(self):
+        """(nz, ny, nx, 3) numpy array: velocity in voxels per second"""
+        arr = np.frombuffer(self.tex["vel"].read(), dtype=np.float32)
+        return arr.reshape(self.N[2], self.N[1], self.N[0], 4)[..., :3].copy()
+
     def read_scalars(self):
         """(nz, ny, nx, 4) numpy array of density, temperature, fuel, flame"""
         arr = np.frombuffer(self.tex["scal"].read(), dtype=np.float32)
@@ -876,7 +899,7 @@ def _lights(box, s):
 _UBOS = {}   # one uniform buffer per fire, kept alive: freeing it while the GPU still reads it crashes Blender
 
 
-def _lights_ubo(key, box, lights):
+def _lights_ubo(key, box, lights, edge=0.0):
     d = np.zeros(16 + 16 * 3 + 4, np.float32)
     d[:16] = [box[r][c] for c in range(4) for r in range(4)]                  # column-major mat4
     for i, (kind, v, col, axis, cone) in enumerate(lights):
@@ -884,6 +907,7 @@ def _lights_ubo(key, box, lights):
         d[32 + i * 4:36 + i * 4] = (*axis, cone[0])
         d[48 + i * 4:52 + i * 4] = (*col, cone[1])
     d[64] = len(lights)
+    d[65] = edge
     ubo = _UBOS.get(key)
     if ubo is None:
         ubo = _UBOS[key] = gpu.types.GPUUniformBuf(d)
@@ -968,7 +992,7 @@ def draw():
         sh.uniform_sampler("ramps", _ramp_texture())
         sh.uniform_sampler("lit", sim.tex["light"])
         sh.uniform_sampler("shad", sim.tex["shad"])
-        sh.uniform_block("U", _lights_ubo(name, box, _lights(box, s)))
+        sh.uniform_block("U", _lights_ubo(name, box, _lights(box, s), s.live_edge_fade))
         sh.uniform_sampler("scal", sim.tex["scal"])
         gpu.state.face_culling_set("FRONT")  # back faces: the ray starts at the camera even inside the box
         gpu.state.blend_set("ALPHA_PREMULT")
@@ -1215,9 +1239,21 @@ class TURBOFIRE_OT_live_remove(bpy.types.Operator):
 
 
 # ---------------------------------------------------------------- bake to OpenVDB (renders in Cycles and EEVEE)
-def _write_vdb(path, arr, voxel, fire_light=None):
+def _edge_fade(n, e):
+    """(nz, ny, nx) weights of the Edge Fade: 1 inside, 0 at the sides and the top of the box (as the viewport draws it)"""
+    if e <= 0.0:
+        return None
+    x, y, z = ((np.arange(k, dtype=np.float32) + 0.5) / k for k in n)
+    side = lambda a: np.minimum(a, 1.0 - a)  # noqa: E731
+    d = np.minimum(np.minimum(side(x)[None, None, :], side(y)[None, :, None]), (1.0 - z)[:, None, None])
+    t = np.clip(d / e, 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def _write_vdb(path, arr, voxel, fire_light=None, velocity=None):
     """arr (nz, ny, nx, 4): density, temperature, fuel, flame -> one .vdb with the grids Principled Volume / the fire material read.
-    fire_light (nz, ny, nx): the inner glow, written as the grid 'fire_light'"""
+    fire_light (nz, ny, nx): the inner glow, written as the grid 'fire_light'.
+    velocity (nz, ny, nx, 3): metres per second in the volume object's space, the grid 'velocity' (motion blur)"""
     import openvdb as vdb
 
     m = [[voxel.x, 0, 0, 0], [0, voxel.y, 0, 0], [0, 0, voxel.z, 0], [0, 0, 0, 1]]
@@ -1229,6 +1265,12 @@ def _write_vdb(path, arr, voxel, fire_light=None):
         g = vdb.FloatGrid()
         g.copyFromArray(np.ascontiguousarray(a.transpose(2, 1, 0)), (0, 0, 0), 1e-3)  # numpy is z, y, x; VDB is x, y, z
         g.name = name
+        g.transform = vdb.createLinearTransform(m)
+        grids.append(g)
+    if velocity is not None:
+        g = vdb.Vec3SGrid()
+        g.copyFromArray(np.ascontiguousarray(velocity.transpose(2, 1, 0, 3)), (0, 0, 0), (1e-4, 1e-4, 1e-4))
+        g.name = "velocity"
         g.transform = vdb.createLinearTransform(m)
         grids.append(g)
     vdb.write(path, grids=grids)
@@ -1283,7 +1325,15 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
         for _ in range(self.s.live_substeps):
             self.sim.step(self.s, self.dt / self.s.live_substeps)
         glow = read_fire_light(self.sim, _box(self.domain, self.sim), self.s) if self.s.live_glow else None
-        _write_vdb(os.path.join(self.folder, f"fire_{self.tag}_{self.frame:04d}.vdb"), self.sim.read_scalars(), self.sim.voxel_size(), glow)
+        arr = self.sim.read_scalars()
+        fade = _edge_fade(self.sim.N, self.s.live_edge_fade)
+        if fade is not None:
+            arr = arr * fade[..., None]
+            glow = glow * fade if glow is not None else None
+        vs = self.sim.voxel_size()
+        vel = self.sim.read_velocity() * np.array((vs.x, vs.y, vs.z), np.float32) * self.s.live_speed   # voxels/sim s -> m/s
+        vel[(arr[..., 0] + arr[..., 3]) < 1e-3] = 0.0                    # only where there is smoke or fire: small files
+        _write_vdb(os.path.join(self.folder, f"fire_{self.tag}_{self.frame:04d}.vdb"), arr, vs, glow, vel)
         if self.s.live_particles != "NONE":
             _write_ply(os.path.join(self.folder, f"sparks_{self.tag}_{self.frame}.ply"), *self.sim.read_particles())
         context.window_manager.progress_update(self.frame - self.f0)
@@ -1484,6 +1534,8 @@ def _baked_volume(domain, sim, first_file, frame_start, count, s):
     v.frame_duration = count
     v.sequence_mode = "CLIP"
     v.grids.load()
+    v.velocity_unit = "SECOND"                        # motion blur: Blender finds the grid 'velocity' (metres per second) itself
+    v.velocity_scale = 1.0
     vs = sim.voxel_size()
     vol.matrix_world = domain.matrix_world @ Matrix.Translation(sim.bmin + vs * 0.5)   # VDB voxel i sits at i * voxel size
     vol[LIVE_TAG + "_baked"] = domain.name
@@ -1866,7 +1918,7 @@ class TURBOFIRE_PT_live_look(_LiveSub, bpy.types.Panel):
                       icon="LIGHT")
             if dropped:
                 sub.label(text="Not used (only 4): " + ", ".join(dropped), icon="INFO")
-        for p in ("live_light_intensity", "live_shadow", "live_ambient"):
+        for p in ("live_light_intensity", "live_shadow", "live_ambient", "live_edge_fade"):
             col.prop(s, p)
         sub = col.column()
         sub.active = not used
@@ -1942,6 +1994,10 @@ LIVE_PROPS = dict(
                                              default=6.0, min=1.0, soft_max=20.0),
     live_glow_detail=bpy.props.FloatProperty(name="Detail", description="0: a soft glow around the fire. 1: only the hot smoke itself glows",
                                              default=0.3, min=0.0, max=1.0, subtype="FACTOR"),
+    live_edge_fade=bpy.props.FloatProperty(
+        name="Edge Fade", default=0.0, min=0.0, max=0.5, subtype="FACTOR",
+        description="Smoke and fire fade out near the sides and the top of the domain, so they never end in a hard straight edge "
+                    "(part of the box size). Kept in the bake"),
     live_scene_lights=bpy.props.BoolProperty(
         name="Scene Lights", default=True,
         description=("The up to 4 strongest visible lamps of the scene light the smoke in the viewport: their colour, strength, "

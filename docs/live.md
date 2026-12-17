@@ -58,7 +58,7 @@ The line under the buttons shows the grid size and the step count.
 | Turbulence | Random gusts that break up the flames and the smoke. |
 | Turbulence Size | Size of the gusts. |
 | Jet | Fuel leaves the emitter with this speed and direction: a burner, a rocket or a flamethrower. 0 means the fire rises by itself. |
-| Use Selected as Colliders | The selected meshes block the fire and the smoke. Click `X` to remove all colliders. |
+| Use Selected as Colliders | The selected meshes block the fire and the smoke. Sparks and embers bounce off them. Click `X` to remove all colliders. |
 
 ### Look
 
@@ -93,6 +93,7 @@ A look changes only the settings below. It does not change the simulation, and t
 | Ambient | How much light there is inside the shadows. |
 | Light Direction | Where the key light comes from. It is used when no lamp of the scene lights the smoke. |
 | Toon Steps | The light comes in this many flat bands. 0 is off. |
+| Edge Fade | The smoke and the fire fade out near the sides and the top of the box, so they never end in a straight edge. 0 is off. The bake keeps it. |
 
 #### Scene Lights
 
@@ -156,7 +157,7 @@ The material uses deeper colours than the viewport, because Blender's default Ag
 
 `Bake to VDB` runs the fire again from the start, for every frame of the scene's frame range. It writes:
 
-- one OpenVDB file per frame, with the grids `density`, `temperature` and `flame`, and `fire_light` when `Inner Glow` is on,
+- one OpenVDB file per frame, with the grids `density`, `temperature`, `flame` and `velocity`, and `fire_light` when `Inner Glow` is on,
 - one PLY file per frame with the sparks and embers, if `Particles` is not `None`.
 
 The files go into the folder `turbo_fire_cache/<fire name>/vdb` next to the .blend file. If the .blend file is not saved yet, they go into the system's temporary folder. Save the file before you bake if you want to keep the bake.
@@ -165,6 +166,10 @@ After the bake there are two new objects:
 
 - **…_Baked**: a volume object with the fire material. It plays the VDB files with the timeline.
 - **…_Sparks**: the particles, loaded by Geometry Nodes, with a glowing material.
+
+#### Motion blur
+
+The `velocity` grid gives the baked fire motion blur. Turn on `Motion Blur` in the render settings (Cycles or EEVEE): fast fire and smoke get smeared along the way they move. To make the blur stronger or weaker, change `Velocity Scale` in the volume's data settings.
 
 ## Good to know
 
