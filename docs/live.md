@@ -66,7 +66,13 @@ The line under the buttons shows the grid size and the step count.
 | --- | --- |
 | Flame Color | The colour of the hottest part of the flame. |
 | Brightness | How bright the flames are. |
+| Smoke Color | The colour of the smoke. The baked fire uses it too. |
 | Smoke Density | How thick the smoke looks. |
+| Shadow | The smoke shades itself from the light, so its billows look round. 0 means flat smoke with no shadows. |
+| Ambient | How much light there is inside the shadows. |
+| Light Direction | Where the light comes from. If the scene has a Sun lamp, the fire uses the Sun's direction instead. |
+
+`Shadow`, `Ambient` and `Light Direction` change only the viewport. The baked fire gets its shadows from the lights in your scene, in EEVEE and Cycles.
 
 ### Sparks & Embers
 

@@ -258,6 +258,28 @@ void main(){
   imageStore(dst, c, vec4(v, 0.0));
 }""",
     ),
+    # self-shadowing: light reaching each voxel = exp(-smoke between it and the light). ldir: direction to the light in
+    # voxel units (unit length), ldir.w: smoke density x shadow strength
+    "light": dict(
+        samplers=[("scal", "FLOAT_3D")],
+        images=[("dst", "R32F", "WRITE")],
+        consts=[("VEC3", "N"), ("VEC4", "ldir")],
+        src="""
+void main(){
+  ivec3 c = cell();                                   // the light grid has half the resolution: soft shadows, 8x cheaper
+  if (outside(c, ceil(N * 0.5))) return;
+  vec3 d = ldir.xyz * 2.0;
+  vec3 p = vec3(c) * 2.0 + 1.0 + d * 0.5;
+  float tau = 0.0;
+  for (int i = 0; i < 128; i++) {
+    if (any(lessThan(p, vec3(0.0))) || any(greaterThan(p, N))) break;
+    tau += texture(scal, p / N).x;
+    p += d;
+  }
+  tau *= 2.0 * ldir.w;
+  imageStore(dst, c, vec4(0.6 * exp(-tau) + 0.4 * exp(-tau * 0.15)));   // + a soft term: light scattered deeper into the smoke
+}""",
+    ),
     # sparks and embers: one invocation per particle; ppos = (position in voxels, life left), pvel = (velocity, full life)
     "particles": dict(
         samplers=[("vel", "FLOAT_3D"), ("solid", "FLOAT_3D"), ("pts", "FLOAT_2D")],
@@ -360,7 +382,9 @@ void main(){
     vec4 s = texture(scal, ro + rd * t);
     float sigma = s.x * look.y;
     float a = 1.0 - exp(-sigma * sv);
-    vec3 smoke = mix(vec3(0.05, 0.05, 0.055), vec3(0.16), smoothstep(0.0, 1.0, p_up(t, ro, rd))) * a;
+    float lit = lgt.x > 0.5 ? mix(smk.a, 1.0, texture(lit, ro + rd * t).r)          // shadowed by the smoke towards the light
+                            : mix(0.3, 1.0, smoothstep(0.0, 1.0, p_up(t, ro, rd)));  // no shadows: a little lighter at the top
+    vec3 smoke = smk.rgb * lit * a;
     vec3 emit = fire(min(s.w * 0.8 + s.y * 0.3, 1.0)) * (s.w * s.w + 0.15 * s.y * s.y) * look.x * sv;
     col += T * smoke;
     glow += T * emit;
@@ -404,8 +428,11 @@ def shaders():
         info.fragment_out(0, "VEC4", "FragColor")
         info.sampler(0, "FLOAT_3D", "scal")
         info.sampler(1, "FLOAT_2D", "depth")
+        info.sampler(2, "FLOAT_3D", "lit")
         info.push_constant("MAT4", "mvp")
         info.push_constant("MAT4", "imvp")
+        info.push_constant("VEC4", "smk")   # smoke colour, ambient
+        info.push_constant("VEC4", "lgt")   # x: 1 = use the light texture
         info.push_constant("VEC4", "vp")
         info.push_constant("VEC4", "cam")
         info.push_constant("VEC4", "N")
@@ -518,14 +545,16 @@ class LiveSim:
         self.tex = {}
         self.frame = 0
         self.time = 0.0
+        self.light_key = None
         self.pcursor, self.pfrac = 0, 0.0          # sparks: next index to spawn, fraction of a particle carried over
         self._alloc()
 
     def _alloc(self):
         n = self.N
         for k, fmt in (("vel", "RGBA32F"), ("vel2", "RGBA32F"), ("scal", "RGBA32F"), ("scal2", "RGBA32F"), ("hat", "RGBA32F"),
-                       ("crl", "RGBA32F"), ("mask", "R32F"), ("solid", "R32F"), ("div", "R32F"), ("p", "R32F"), ("p2", "R32F")):
-            t = gpu.types.GPUTexture(n, format=fmt)
+                       ("crl", "RGBA32F"), ("mask", "R32F"), ("solid", "R32F"), ("div", "R32F"), ("p", "R32F"), ("p2", "R32F"),
+                       ("light", "R32F")):
+            t = gpu.types.GPUTexture(tuple((v + 1) // 2 for v in n) if k == "light" else n, format=fmt)
             t.clear(format="FLOAT", value=(0.0, 0.0, 0.0, 0.0) if fmt.startswith("RGBA") else (0.0,))
             t.filter_mode(True)
             self.tex[k] = t
@@ -542,6 +571,7 @@ class LiveSim:
             t.clear(format="FLOAT", value=(0.0, 0.0, 0.0, 0.0) if t.format.startswith("RGBA") else (0.0,))
         self.frame = 0
         self.time = 0.0
+        self.light_key = None
 
     def free(self):
         self.tex.clear()
@@ -672,6 +702,30 @@ def _box_batch(sh):
     return _BOX
 
 
+def _light_dir(s):
+    """World direction towards the light: the scene's first visible Sun lamp, else the Light Direction setting"""
+    for o in bpy.context.scene.objects:
+        if o.type == "LIGHT" and o.data.type == "SUN" and o.visible_get():
+            return (o.matrix_world.to_3x3() @ Vector((0.0, 0.0, 1.0))).normalized()
+    return Vector(s.live_light_dir).normalized()
+
+
+def _update_light(sim, box, s):
+    """Recompute the light texture when the smoke, the light or the look changed"""
+    d = box.to_3x3().inverted() @ _light_dir(s)                      # world -> box [0,1] space
+    d = Vector((d.x * sim.Nf[0], d.y * sim.Nf[1], d.z * sim.Nf[2]))  # -> voxels
+    if d.length < 1e-9:
+        return
+    d.normalize()
+    k = s.live_smoke_density * s.live_shadow
+    key = (sim.frame, round(d.x, 3), round(d.y, 3), round(d.z, 3), round(k, 4))
+    if key == getattr(sim, "light_key", None):
+        return
+    sim.light_key = key
+    g = [((n + 1) // 2 + GROUP - 1) // GROUP for n in sim.N]
+    gpu.compute.dispatch(sim._run("light", samplers=[("scal", "scal")], images=[("dst", "light")], N=sim.Nf, ldir=(*d, k)), *g)
+
+
 def draw():
     if not SIMS:
         return
@@ -701,6 +755,12 @@ def draw():
         sh.uniform_float("N", (*sim.Nf, max(sim.Nf)))
         sh.uniform_float("look", (s.live_brightness, s.live_smoke_density, DEPTH_ZERO_TO_ONE, 0.0))
         sh.uniform_float("tint", (*s.live_flame_color, 1.0))
+        shadow = s.live_shadow > 0.0
+        if shadow:
+            _update_light(sim, box, s)
+        sh.uniform_float("smk", (*s.live_smoke_color, s.live_ambient))
+        sh.uniform_float("lgt", (1.0 if shadow else 0.0, 0.0, 0.0, 0.0))
+        sh.uniform_sampler("lit", sim.tex["light"])
         sh.uniform_sampler("scal", sim.tex["scal"])
         gpu.state.face_culling_set("FRONT")  # back faces: the ray starts at the camera even inside the box
         gpu.state.blend_set("ALPHA_PREMULT")
@@ -1127,7 +1187,7 @@ def _live_material(name, s, voxel):
     vol = N("ShaderNodeVolumePrincipled"); vol.location = (400, 0)
     vol.name = vol.label = "TF Smoke Density"
     vol.inputs["Density"].default_value = s.live_smoke_density / max(voxel, 1e-6) * 0.6
-    vol.inputs["Color"].default_value = (0.12, 0.12, 0.13, 1.0)
+    vol.inputs["Color"].default_value = (*s.live_smoke_color, 1.0)
 
     def attr(nm, y):
         a = N("ShaderNodeAttribute"); a.attribute_type = "GEOMETRY"; a.attribute_name = nm; a.location = (-700, y)
@@ -1217,7 +1277,8 @@ QUALITY = {"DRAFT": 64, "MID": 128, "HIGH": 192, "ULTRA": 256}
 BASE = dict(live_fuel=1.0, live_burn_rate=1.6, live_buoyancy=12.0, live_vorticity=2.0, live_flame_vorticity=8.0, live_cooling=1.2,
             live_smoke_amount=1.0, live_brightness=0.6, live_smoke_density=0.5, live_expansion=0.0, live_emit_duration=0.0,
             live_flame_color=(1.0, 0.38, 0.05), live_width=1.5, live_height=4.0, live_wind=(0.0, 0.0, 0.0), live_turbulence=0.0,
-            live_turbulence_size=8.0, live_jet=(0.0, 0.0, 0.0), live_emit_from="SURFACE", live_particles="NONE")
+            live_turbulence_size=8.0, live_jet=(0.0, 0.0, 0.0), live_emit_from="SURFACE", live_particles="NONE",
+            live_smoke_color=(0.42, 0.41, 0.4))
 ORANGE, DEEP, YELLOW = (1.0, 0.38, 0.05), (1.0, 0.28, 0.03), (1.0, 0.55, 0.15)
 BLUE, GREEN, PURPLE, CYAN = (0.15, 0.45, 1.0), (0.3, 1.0, 0.15), (0.7, 0.2, 1.0), (0.2, 0.9, 1.0)
 EXPLODE = dict(live_fuel=2.5, live_burn_rate=0.7, live_buoyancy=10.0, live_vorticity=4.0, live_flame_vorticity=8.0, live_cooling=0.6,
@@ -1259,7 +1320,7 @@ PRESETS = {  # id: (category, name, description, overrides)
     "GAS_BLAST": ("EXPLOSION", "Gas Explosion", "Bright flash, little smoke", dict(EXPLODE, live_burn_rate=2.0, live_smoke_amount=0.3, live_brightness=1.5, live_flame_color=YELLOW)),
     "GRENADE": ("EXPLOSION", "Grenade", "Short, smoky pop", dict(EXPLODE, live_fuel=1.5, live_emit_duration=0.15, live_expansion=2.0, live_cooling=2.0, live_smoke_amount=2.5, live_particles="SPARKS", live_particle_rate=6000.0, live_particle_speed=10.0, live_particle_life=1.6)),
     "FUEL_TANK": ("EXPLOSION", "Fuel Tank", "Long burn, black smoke", dict(EXPLODE, live_emit_duration=1.2, live_smoke_amount=3.0, live_smoke_density=0.7, live_flame_color=DEEP, live_particles="EMBERS", live_particle_rate=400.0, live_particle_speed=3.0)),
-    "DUST_BLAST": ("EXPLOSION", "Dust Explosion", "A cloud of dust", dict(EXPLODE, live_brightness=0.0, live_smoke_amount=3.5, live_cooling=3.0, live_buoyancy=4.0)),
+    "DUST_BLAST": ("EXPLOSION", "Dust Explosion", "A cloud of dust", dict(EXPLODE, live_smoke_color=(0.5, 0.42, 0.32), live_brightness=0.0, live_smoke_amount=3.5, live_cooling=3.0, live_buoyancy=4.0)),
     "NAPALM": ("EXPLOSION", "Napalm", "Wide, low burst of fire", dict(EXPLODE, live_buoyancy=6.0, live_emit_duration=1.0, live_flame_vorticity=12.0, live_width=6.0, live_height=4.0, live_particles="EMBERS", live_particle_rate=600.0, live_particle_speed=2.0)),
     "SPARK_BURST": ("EXPLOSION", "Flash Burst", "A brief flash of fire", dict(EXPLODE, live_emit_duration=0.08, live_expansion=2.5, live_smoke_amount=0.2, live_cooling=2.5, live_particles="SPARKS", live_particle_rate=8000.0, live_particle_speed=9.0, live_particle_life=1.8)),
     # ---- smoke and steam
@@ -1269,18 +1330,18 @@ PRESETS = {  # id: (category, name, description, overrides)
     "CHIMNEY": ("SMOKE", "Chimney", "Thin smoke drifting in the wind", dict(live_fuel=0.5, live_burn_rate=0.4, live_buoyancy=6.0, live_cooling=4.0, live_smoke_amount=2.5,
                                                                          live_brightness=0.0, live_smoke_density=0.5, live_wind=(0.8, 0.0, 0.0), live_turbulence=1.0,
                                                                          live_width=3.0, live_height=5.0)),
-    "STEAM": ("SMOKE", "Steam Vent", "White steam jet", dict(live_fuel=0.8, live_burn_rate=0.4, live_cooling=5.0, live_smoke_amount=3.0, live_brightness=0.0,
+    "STEAM": ("SMOKE", "Steam Vent", "White steam jet", dict(live_smoke_color=(0.85, 0.86, 0.88), live_fuel=0.8, live_burn_rate=0.4, live_cooling=5.0, live_smoke_amount=3.0, live_brightness=0.0,
                                                            live_smoke_density=0.4, live_jet=(0.0, 0.0, 4.0), live_turbulence=2.0, live_height=5.0)),
     "SMOKE_BOMB": ("SMOKE", "Smoke Bomb", "Thick smoke spreading out", dict(live_fuel=1.0, live_burn_rate=0.6, live_buoyancy=3.0, live_cooling=3.0, live_smoke_amount=5.0,
                                                                           live_brightness=0.0, live_smoke_density=0.8, live_expansion=0.4, live_width=4.0, live_height=3.0)),
-    "BLACK_SMOKE": ("SMOKE", "Black Smoke", "Heavy, dark smoke column", dict(live_fuel=1.2, live_burn_rate=0.8, live_buoyancy=14.0, live_smoke_amount=4.0,
+    "BLACK_SMOKE": ("SMOKE", "Black Smoke", "Heavy, dark smoke column", dict(live_smoke_color=(0.06, 0.06, 0.06), live_fuel=1.2, live_burn_rate=0.8, live_buoyancy=14.0, live_smoke_amount=4.0,
                                                                            live_smoke_density=1.2, live_brightness=0.2, live_width=2.0, live_height=6.0)),
-    "SIGNAL": ("SMOKE", "Signal Smoke", "Tall, thin column", dict(live_fuel=0.6, live_burn_rate=0.4, live_buoyancy=10.0, live_vorticity=1.0, live_cooling=4.0,
+    "SIGNAL": ("SMOKE", "Signal Smoke", "Tall, thin column", dict(live_smoke_color=(0.55, 0.55, 0.56), live_fuel=0.6, live_burn_rate=0.4, live_buoyancy=10.0, live_vorticity=1.0, live_cooling=4.0,
                                                                live_smoke_amount=3.0, live_brightness=0.0, live_width=1.2, live_height=8.0)),
-    "DUST": ("SMOKE", "Dust Cloud", "Dust kicked up, settles slowly", dict(live_fuel=1.2, live_burn_rate=0.6, live_buoyancy=2.0, live_cooling=5.0, live_smoke_amount=5.0,
+    "DUST": ("SMOKE", "Dust Cloud", "Dust kicked up, settles slowly", dict(live_smoke_color=(0.5, 0.42, 0.32), live_fuel=1.2, live_burn_rate=0.6, live_buoyancy=2.0, live_cooling=5.0, live_smoke_amount=5.0,
                                                                         live_brightness=0.0, live_smoke_density=0.9, live_expansion=0.6, live_emit_duration=0.6,
                                                                         live_width=4.0, live_height=2.5)),
-    "FOG": ("SMOKE", "Low Fog", "Fog creeping along the ground", dict(live_fuel=0.6, live_burn_rate=0.2, live_buoyancy=0.5, live_vorticity=1.0, live_cooling=8.0,
+    "FOG": ("SMOKE", "Low Fog", "Fog creeping along the ground", dict(live_smoke_color=(0.75, 0.77, 0.8), live_fuel=0.6, live_burn_rate=0.2, live_buoyancy=0.5, live_vorticity=1.0, live_cooling=8.0,
                                                                    live_smoke_amount=5.0, live_brightness=0.0, live_smoke_density=0.7, live_wind=(0.4, 0.0, 0.0),
                                                                    live_width=5.0, live_height=1.5)),
     "INCENSE": ("SMOKE", "Incense", "A thin, curling thread of smoke", dict(live_fuel=0.3, live_burn_rate=0.3, live_buoyancy=5.0, live_vorticity=0.5, live_cooling=5.0,
@@ -1450,7 +1511,7 @@ class TURBOFIRE_PT_live_forces(_LiveSub, bpy.types.Panel):
 class TURBOFIRE_PT_live_look(_LiveSub, bpy.types.Panel):
     bl_label = "Look"
     bl_options = set()
-    props = ("live_flame_color", "live_brightness", "live_smoke_density")
+    props = ("live_flame_color", "live_brightness", "live_smoke_color", "live_smoke_density", "live_shadow", "live_ambient", "live_light_dir")
 
 
 class TURBOFIRE_PT_live_particles(_LiveSub, bpy.types.Panel):
@@ -1480,6 +1541,13 @@ LIVE_PROPS = dict(
     live_smoke_amount=bpy.props.FloatProperty(name="Smoke Amount", description="How much smoke the fire makes", default=1.0, min=0.0, soft_max=4.0),
     live_brightness=bpy.props.FloatProperty(name="Brightness", default=0.6, min=0.0, soft_max=10.0),
     live_smoke_density=bpy.props.FloatProperty(name="Smoke Density", default=0.5, min=0.0, soft_max=5.0),
+    live_smoke_color=bpy.props.FloatVectorProperty(name="Smoke Color", subtype="COLOR", size=3, min=0.0, max=1.0, default=(0.42, 0.41, 0.4)),
+    live_shadow=bpy.props.FloatProperty(name="Shadow", description="Smoke shades itself from the light (viewport). 0 = flat, no shadows",
+                                        default=1.5, min=0.0, soft_max=8.0),
+    live_ambient=bpy.props.FloatProperty(name="Ambient", description="Light inside the shadows (viewport)", default=0.12, min=0.0, max=1.0,
+                                         subtype="FACTOR"),
+    live_light_dir=bpy.props.FloatVectorProperty(name="Light Direction", subtype="DIRECTION", size=3, default=(0.45, -0.55, 0.7),
+                                                 description="Where the light comes from (viewport). A Sun lamp in the scene is used instead, if there is one"),
     live_expansion=bpy.props.FloatProperty(name="Expansion", description="Burning gas pushes outwards: a fireball. 0 for normal fire", default=0.0, min=0.0, soft_max=12.0),
     live_emit_duration=bpy.props.FloatProperty(name="Emit For", description="Seconds the emitter gives off fuel. 0 = all the time; short for an explosion", default=0.0, min=0.0, soft_max=5.0, subtype="TIME_ABSOLUTE", unit="TIME_ABSOLUTE"),
     live_flame_color=bpy.props.FloatVectorProperty(name="Flame Color", subtype="COLOR", size=3, default=(1.0, 0.38, 0.05), min=0.0, max=1.0),
