@@ -196,8 +196,8 @@ void main(){
     # particle trails: every live particle marks its voxel with its heat (1 new .. 0 burnt out)
     "ptrail": dict(
         samplers=[("ppos", "FLOAT_2D"), ("pvel", "FLOAT_2D")],
-        images=[("dst", "R32F", "WRITE")],
-        consts=[("VEC3", "N"), ("INT", "count"), ("FLOAT", "dt")],
+        images=[("dst", "RGBA32F", "WRITE")],
+        consts=[("VEC3", "N"), ("INT", "count"), ("FLOAT", "dt"), ("VEC4", "amt")],
         group=(64, 1, 1),
         src="""
 void main(){
@@ -211,7 +211,7 @@ void main(){
   int n = clamp(int(ceil(length(back))), 1, 24);
   for (int k = 0; k < n; k++) {
     ivec3 c = ivec3(floor(P.xyz - back * (float(k) / float(n))));
-    if (!outside(c, N)) imageStore(dst, c, vec4(h));
+    if (!outside(c, N)) imageStore(dst, c, amt * h);
   }
 }""",
     ),
@@ -325,11 +325,11 @@ void main(){
   s.z = max(s.z, e * emit.x);                       // fuel
   s.y = max(s.y, e * emit.y);                       // hot: ignites
   s.x = max(s.x, e * emit.z);
-  float tr = texelFetch(trail, c, 0).r;               // particle trails: smoke (trl.x), fire (trl.y: fuel + heat), heat (trl.z)
-  if (tr > 0.0) {
-    s.x += tr * trl.x * dt;
-    s.z = max(s.z, tr * trl.y);
-    s.y = max(s.y, tr * max(trl.y, trl.z));
+  if (trl.x > 0.5) {                                  // particle trails: smoke (r, per second), fire (g: fuel + heat), heat (b)
+    vec4 tr = texelFetch(trail, c, 0);
+    s.x += tr.r * dt;
+    s.z = max(s.z, tr.g);
+    s.y = max(s.y, max(tr.g, tr.b));
   }
   float b = min(s.z, burn.x * dt * s.z * 3.0 + 0.02 * dt) * step(0.25, s.y);
   s.z -= b;
@@ -937,7 +937,7 @@ class LiveSim:
         self.frame = 0
         self.time = 0.0
         self.light_key = None
-        self.pcursor, self.pfrac = 0, 0.0          # sparks: next index to spawn, fraction of a particle carried over
+        self.pcursor, self.pfrac = {}, {}          # per particle system: next index to spawn, fraction of a particle carried over
         self.shift = [0, 0, 0]                     # follow domain: voxels the box moved since the start
         self.follow_offset = None                  # follow domain: box position - emitters' centre, at the start
         self._alloc()
@@ -952,12 +952,15 @@ class LiveSim:
             t.filter_mode(True)
             self.tex[k] = t
 
-    def _ensure_particles(self):
-        if "ppos" not in self.tex:
-            for k in ("ppos", "pvel"):
+    def _ensure_particles(self, slot=0):
+        """-> texture names (positions, velocities) of particle system slot (0: the main one, 1-3: the extra ones)"""
+        pp, pv = _pkeys(slot)
+        if pp not in self.tex:
+            for k in (pp, pv):
                 t = gpu.types.GPUTexture((128, PCOUNT // 128), format="RGBA32F")
                 t.clear(format="FLOAT", value=(0.0, 0.0, 0.0, 0.0))
                 self.tex[k] = t
+        return pp, pv
 
     def reset(self):
         for k, t in self.tex.items():
@@ -1192,8 +1195,10 @@ class LiveSim:
             self.tex[k], self.tex[other] = self.tex[other], self.tex[k]
         for k in ("p", "p2"):
             self.tex[k].clear(format="FLOAT", value=(0.0,))
-        if "ppos" in self.tex:
-            D(self._run("pshift", images=[("ppos", "ppos")], d=(float(d[0]), float(d[1]), float(d[2]), 0.0), count=PCOUNT), PCOUNT // 64, 1, 1)
+        for slot in range(4):
+            pp = _pkeys(slot)[0]
+            if pp in self.tex:
+                D(self._run("pshift", images=[("ppos", pp)], d=(float(d[0]), float(d[1]), float(d[2]), 0.0), count=PCOUNT), PCOUNT // 64, 1, 1)
         move = domain.matrix_world.to_3x3() @ Vector(d[i] * vs[i] for i in range(3))
         domain.matrix_world = Matrix.Translation(move) @ domain.matrix_world
         self.shift = [self.shift[i] + d[i] for i in range(3)]
@@ -1221,10 +1226,8 @@ class LiveSim:
         D(self._run("advect_vel", samplers=[("vel", "vel")], images=[("dst", "vel2")], N=N, dt=dt, damp=0.998, amb=amb), *g)
         on = 1.0 if s.live_emit_duration <= 0.0 or self.time < s.live_emit_duration else 0.0   # burst: emit only at the start
         D(self._run("advect_sl", samplers=[("vel", "vel2"), ("scal", "scal")], images=[("dst", "hat")], N=N, dt=dt), *g)
-        trail = s.live_particles != "NONE" and s.live_particle_trail != "NONE" and "trail" in self.tex
-        amt = s.live_particle_trail_amount
-        trl = {"SMOKE": (amt * 4.0, 0.0, 0.0, 0.0), "FIRE": (amt, min(1.0, amt), 0.0, 0.0), "HEAT": (0.0, 0.0, min(1.0, amt), 0.0)}.get(
-            s.live_particle_trail, (0.0, 0.0, 0.0, 0.0)) if trail else (0.0, 0.0, 0.0, 0.0)
+        trail = "trail" in self.tex and any(ps.live_particle_trail != "NONE" for _k, ps in particle_systems(s))
+        trl = (1.0 if trail else 0.0, 0.0, 0.0, 0.0)
         D(self._run("advect_scal", samplers=[("vel", "vel2"), ("scal", "scal"), ("mask", "mask"), ("hat", "hat"), ("solid", "solid"),
                                               ("trail", "trail" if trail else "mask")],
                     images=[("dst", "scal2")], N=N, dt=dt, sharp=s.live_sharpness, trl=trl, emit=(s.live_fuel * on, on, 0.08 * s.live_smoke_amount * on, self.time), burn=(s.live_burn_rate, 0.6, 0.25 * s.live_smoke_amount, s.live_cooling)), *g)
@@ -1245,36 +1248,45 @@ class LiveSim:
         self.tex["scal"], self.tex["scal2"] = self.tex["scal2"], self.tex["scal"]
         self._dye_step(dt, on)
         self._filters(s)
-        if s.live_particles != "NONE":
-            self._ensure_particles()
-            self.pfrac += s.live_particle_rate * dt * on
-            born = min(int(self.pfrac), PCOUNT)
-            self.pfrac -= born
-            vmin = min(vs)
-            D(self._run("particles", samplers=[("vel", "vel"), ("solid", "solid"), ("pts", "pts")], images=[("ppos", "ppos"), ("pvel", "pvel")],
-                        N=N, dt=dt, time=self.time, spawn=(self.pcursor, born, PCOUNT, self.npts),
-                        motion=(s.live_particle_follow, s.live_particle_gravity / vmin, s.live_particle_flutter / vmin,
+        systems = particle_systems(s)
+        trails = [x for x in systems if x[1].live_particle_trail != "NONE"]
+        if trails:
+            if "trail" not in self.tex:
+                t = gpu.types.GPUTexture(self.N, format="RGBA32F")
+                t.filter_mode(False)
+                self.tex["trail"] = t
+            self.tex["trail"].clear(format="FLOAT", value=(0.0, 0.0, 0.0, 0.0))
+        else:
+            self.tex.pop("trail", None)
+        vmin = min(vs)
+        for k, ps in systems:
+            pp, pv = self._ensure_particles(k)
+            self.pfrac[k] = self.pfrac.get(k, 0.0) + ps.live_particle_rate * dt * on
+            born = min(int(self.pfrac[k]), PCOUNT)
+            self.pfrac[k] -= born
+            cur = self.pcursor.get(k, 0)
+            D(self._run("particles", samplers=[("vel", "vel"), ("solid", "solid"), ("pts", "pts")], images=[("ppos", pp), ("pvel", pv)],
+                        N=N, dt=dt, time=self.time + k * 17.3, spawn=(cur, born, PCOUNT, self.npts),
+                        motion=(ps.live_particle_follow, ps.live_particle_gravity / vmin, ps.live_particle_flutter / vmin,
                                 1.0 if s.live_follow else 0.0),
-                        birth=(s.live_particle_speed / vmin, s.live_particle_life, float(self.wpts), 1.5),
-                        hit=(s.live_particle_bounce, s.live_particle_friction, 0.0, 0.0)), PCOUNT // 64, 1, 1)
-            self.pcursor = (self.pcursor + born) % PCOUNT
-            if s.live_particle_trail != "NONE":              # mark the voxels the particles are in, for the next step
-                if "trail" not in self.tex:
-                    t = gpu.types.GPUTexture(self.N, format="R32F")
-                    t.filter_mode(False)
-                    self.tex["trail"] = t
-                self.tex["trail"].clear(format="FLOAT", value=(0.0,))
-                D(self._run("ptrail", samplers=[("ppos", "ppos"), ("pvel", "pvel")], images=[("dst", "trail")], N=N, count=PCOUNT, dt=dt),
+                        birth=(ps.live_particle_speed / vmin, ps.live_particle_life, float(self.wpts), 1.5),
+                        hit=(ps.live_particle_bounce, ps.live_particle_friction, 0.0, 0.0)), PCOUNT // 64, 1, 1)
+            self.pcursor[k] = (cur + born) % PCOUNT
+            if ps.live_particle_trail != "NONE":              # mark the voxels the particles passed, for the next step
+                a = ps.live_particle_trail_amount
+                amt = {"SMOKE": (a * 4.0, 0.0, 0.0, 0.0), "FIRE": (a, min(1.0, a), 0.0, 0.0), "HEAT": (0.0, 0.0, min(1.0, a), 0.0)}[ps.live_particle_trail]
+                D(self._run("ptrail", samplers=[("ppos", pp), ("pvel", pv)], images=[("dst", "trail")], N=N, count=PCOUNT, dt=dt, amt=amt),
                   PCOUNT // 64, 1, 1)
         self.frame += 1
         self.time += dt
 
-    def read_particles(self):
-        """(alive positions in world space, heat 0..1) of the sparks"""
-        if "ppos" not in self.tex:
+    def read_particles(self, slot=0):
+        """(alive positions in world space, heat 0..1) of particle system slot"""
+        pp, pv = _pkeys(slot)
+        if pp not in self.tex:
             return np.zeros((0, 3), np.float32), np.zeros(0, np.float32)
-        P = np.frombuffer(self.tex["ppos"].read(), np.float32).reshape(-1, 4)
-        V = np.frombuffer(self.tex["pvel"].read(), np.float32).reshape(-1, 4)
+        P = np.frombuffer(self.tex[pp].read(), np.float32).reshape(-1, 4)
+        V = np.frombuffer(self.tex[pv].read(), np.float32).reshape(-1, 4)
         alive = P[:, 3] > 0.0
         P, V = P[alive], V[alive]
         dom = bpy.data.objects[self.domain_name]
@@ -1580,15 +1592,18 @@ def _draw_sim(name, sim, dom, s, persp, cam_world, vp, dtex, mode=0.0, fdt=0.0, 
         gpu.state.depth_mask_set(False)
         _box_batch(sh).draw(sh)
         gpu.state.face_culling_set("NONE")
-        if particles and s.live_particles != "NONE" and "ppos" in sim.tex:
+        for slot, pset in particle_systems(s) if particles else ():
+            pp, pv = _pkeys(slot)
+            if pp not in sim.tex:
+                continue
             ps = shaders()["part"]
             ps.uniform_float("mvp", mvp)
             ps.uniform_float("N", (*sim.Nf, 1.0))
             ps.uniform_float("vp", vp)
-            kind = {"ASH": 1.0, "DEBRIS": 2.0}.get(s.live_particles, 0.0)
-            ps.uniform_float("look", (s.live_particle_brightness, s.live_particle_streak, kind, s.live_light_intensity * 0.8 + 0.2))
-            ps.uniform_sampler("ppos", sim.tex["ppos"])
-            ps.uniform_sampler("pvel", sim.tex["pvel"])
+            kind = {"ASH": 1.0, "DEBRIS": 2.0}.get(pset.live_particles, 0.0)
+            ps.uniform_float("look", (pset.live_particle_brightness, pset.live_particle_streak, kind, s.live_light_intensity * 0.8 + 0.2))
+            ps.uniform_sampler("ppos", sim.tex[pp])
+            ps.uniform_sampler("pvel", sim.tex[pv])
             ps.uniform_sampler("depth", dtex)
             gpu.state.blend_set("ADDITIVE" if kind == 0.0 else "ALPHA")
             gpu.state.line_width_set(2.0 if kind < 1.5 else 3.0)
@@ -2042,7 +2057,7 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
         self.folder = os.path.join(_cache_dir(self.domain.name), "vdb")
         os.makedirs(self.folder, exist_ok=True)
         for f in os.listdir(self.folder):          # only our own frames
-            if (f.startswith("fire_") and f.endswith(".vdb")) or (f.startswith("sparks_") and f.endswith(".ply")):
+            if (f.startswith("fire_") and f.endswith(".vdb")) or (f.startswith("sparks") and f.endswith(".ply")):
                 os.remove(os.path.join(self.folder, f))
         # new file names for every bake: Blender caches volume / PLY files by path and would keep showing an older bake
         self.tag = f"{int(time.time() * 10) % 10 ** 8:08d}"
@@ -2091,8 +2106,8 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
         return self._next(context)
 
     def _next(self, context):
-        if self.s.live_particles != "NONE":
-            _write_ply(os.path.join(self.folder, f"sparks_{self.tag}_{self.frame}.ply"), *self.sim.read_particles())
+        for slot, _ps in particle_systems(self.s):
+            _write_ply(os.path.join(self.folder, f"sparks{slot or ''}_{self.tag}_{self.frame}.ply"), *self.sim.read_particles(slot))
         context.window_manager.progress_update(self.frame - self.f0)
         context.area.header_text_set(f"Turbo Fire: baking frame {self.frame} / {self.f1}   (Esc cancels)") if context.area else None
         _redraw()
@@ -2113,8 +2128,8 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
             return {"CANCELLED"}
         vol = _baked_volume(self.domain, self.sim, os.path.join(self.folder, f"fire_{self.tag}_{self.f0:04d}.vdb"), self.f0, done, self.s,
                             self.dyed, self.dom_matrix0)
-        if self.s.live_particles != "NONE":
-            _sparks_object(self.domain, self.folder, self.s, self.tag)
+        for slot, ps in particle_systems(self.s):
+            _sparks_object(self.domain, self.folder, ps, self.tag, slot)
         SIMS.pop(self.domain.name, None)            # the baked volume takes over; Play shows the live preview again
         self.domain.hide_set(True)
         _redraw()
@@ -2133,9 +2148,11 @@ def _write_ply(path, pos, heat):
         f.write(data.tobytes())
 
 
-def _sparks_object(domain, folder, s, tag):
-    """An object whose Geometry Nodes load sparks_<tag>_<frame>.ply of the current frame: renders in Cycles and EEVEE"""
-    name = domain.name.replace("_LiveFire", "") + "_Sparks"
+def _sparks_object(domain, folder, s, tag, slot=0):
+    """An object whose Geometry Nodes load sparks<slot>_<tag>_<frame>.ply of the current frame: renders in Cycles and EEVEE.
+    s: the particle system's settings (the scene settings for the main one)"""
+    kind = {"SPARKS": "Sparks", "EMBERS": "Embers", "ASH": "Ash", "DEBRIS": "Debris"}.get(s.live_particles, "Sparks")
+    name = domain.name.replace("_LiveFire", "") + "_" + kind + (f" {slot + 1}" if slot else "")
     ob = bpy.data.objects.get(name)
     if ob is None:
         ob = bpy.data.objects.new(name, bpy.data.meshes.new(name))
@@ -2149,7 +2166,7 @@ def _sparks_object(domain, folder, s, tag):
     num = N("FunctionNodeFloatToInt")
     L(t.outputs["Frame"], num.inputs[0])
     fmt = N("FunctionNodeFormatString")          # (String Join drops parts of the path here; Format String works)
-    fmt.inputs["Format"].default_value = os.path.join(bpy.path.abspath(folder), f"sparks_{tag}_" + "{frame}.ply")
+    fmt.inputs["Format"].default_value = os.path.join(bpy.path.abspath(folder), f"sparks{slot or ''}_{tag}_" + "{frame}.ply")
     fmt.format_items.new("INT", "frame")
     L(num.outputs[0], fmt.inputs["frame"])
     imp = N("GeometryNodeImportPLY")
@@ -2566,6 +2583,20 @@ for _k in ("SPARKS", "EMBERS"):
 PARTICLE_GLOWS = ("SPARKS", "EMBERS")      # these glow; ash and debris are dark, lit bits
 
 
+def _pkeys(slot):
+    return ("ppos", "pvel") if slot == 0 else (f"ppos{slot}", f"pvel{slot}")
+
+
+def particle_systems(s):
+    """[(slot, settings)] of the particle systems in use: slot 0 = the main settings, 1-3 = the extra systems of the scene"""
+    out = [(0, s)] if s.live_particles != "NONE" else []
+    extra = getattr(bpy.context.scene, "turbo_fire_psystems", ())
+    for i, ps in enumerate(extra[:3]):
+        if ps.live_particles != "NONE":
+            out.append((i + 1, ps))
+    return out
+
+
 def _set_particle_kind(self, context):
     for k, v in PARTICLE_KINDS.get(self.live_particles, {}).items():
         setattr(self, k, v)
@@ -2801,16 +2832,43 @@ class TURBOFIRE_PT_live_filters(_LiveSub, bpy.types.Panel):
         self.layout.label(text="Filters change what you see and bake, not the simulation", icon="INFO")
 
 
+class TURBOFIRE_OT_live_psystem(bpy.types.Operator):
+    bl_idname = "turbo_fire.live_psystem"
+    bl_label = "Particle System"
+    bl_description = "Add another particle system (up to 4 in all), or remove one"
+    bl_options = {"REGISTER", "UNDO"}
+    remove: bpy.props.IntProperty(default=-1, options={"SKIP_SAVE"})
+
+    def execute(self, context):
+        coll = context.scene.turbo_fire_psystems
+        if self.remove >= 0:
+            coll.remove(self.remove)
+        elif len(coll) < 3:
+            ps = coll.add()
+            ps.live_particles = "ASH" if context.scene.turbo_fire.live_particles != "ASH" else "DEBRIS"
+        _redraw()
+        return {"FINISHED"}
+
+
 class TURBOFIRE_PT_live_particles(_LiveSub, bpy.types.Panel):
-    bl_label = "Sparks & Embers"
+    bl_label = "Particles"
 
     def draw(self, context):
         s = context.scene.turbo_fire
-        self.props = ("live_particles",) + (() if s.live_particles == "NONE" else (
-            "live_particle_rate", "live_particle_speed", "live_particle_life", "live_particle_follow", "live_particle_gravity",
-            "live_particle_flutter", "live_particle_bounce", "live_particle_friction", "live_particle_trail", "live_particle_trail_amount",
-            "live_particle_brightness", "live_particle_streak", "live_particle_size"))
+        self.props = ("live_particles",) + (() if s.live_particles == "NONE" else PARTICLE_PROPS[1:])
         super().draw(context)
+        for i, ps in enumerate(context.scene.turbo_fire_psystems):
+            box = self.layout.box()
+            row = box.row()
+            row.label(text=f"Particle System {i + 2}", icon="PARTICLES")
+            row.operator(TURBOFIRE_OT_live_psystem.bl_idname, text="", icon="X", emboss=False).remove = i
+            col = box.column()
+            col.use_property_split = True
+            col.use_property_decorate = False
+            for p in PARTICLE_PROPS if ps.live_particles != "NONE" else PARTICLE_PROPS[:1]:
+                col.prop(ps, p)
+        if len(context.scene.turbo_fire_psystems) < 3:
+            self.layout.operator(TURBOFIRE_OT_live_psystem.bl_idname, text="Add Particle System", icon="ADD")
 
 
 class TURBOFIRE_PT_live_advanced(_LiveSub, bpy.types.Panel):
@@ -2965,15 +3023,23 @@ LIVE_PROPS = dict(
     live_pressure_iterations=bpy.props.IntProperty(name="Pressure Iterations", description="More keeps the flow tighter, costs speed", default=30, min=4, max=200),
 )
 
+PARTICLE_PROPS = ("live_particles", "live_particle_rate", "live_particle_speed", "live_particle_life", "live_particle_follow",
+                  "live_particle_gravity", "live_particle_flutter", "live_particle_bounce", "live_particle_friction", "live_particle_trail",
+                  "live_particle_trail_amount", "live_particle_brightness", "live_particle_streak", "live_particle_size")
+# an extra particle system: the same settings (and names) as the main one, so one code path serves both
+TurboFireParticles = type("TurboFireParticles", (bpy.types.PropertyGroup,), {"__annotations__": {k: LIVE_PROPS[k] for k in PARTICLE_PROPS}})
+
 classes = (TurboFireForce, TURBOFIRE_OT_live_add_force, TURBOFIRE_PT_force, TURBOFIRE_OT_live_start, TURBOFIRE_OT_live_play, TURBOFIRE_OT_live_step, TURBOFIRE_OT_live_render_sun, TURBOFIRE_OT_live_reset, TURBOFIRE_OT_live_remove, TURBOFIRE_OT_live_bake,
            TURBOFIRE_OT_live_colliders, TURBOFIRE_PT_live, TURBOFIRE_PT_live_sim, TURBOFIRE_PT_live_forces, TURBOFIRE_PT_live_look, TURBOFIRE_PT_live_glow,
-           TURBOFIRE_PT_live_filters, TURBOFIRE_PT_live_particles, TURBOFIRE_PT_live_advanced)
+           TURBOFIRE_PT_live_filters, TURBOFIRE_OT_live_psystem, TURBOFIRE_PT_live_particles, TURBOFIRE_PT_live_advanced)
 
 
 def register():
     for c in classes:
         bpy.utils.register_class(c)
     bpy.types.Object.turbo_fire_force = bpy.props.PointerProperty(type=TurboFireForce)
+    bpy.utils.register_class(TurboFireParticles)
+    bpy.types.Scene.turbo_fire_psystems = bpy.props.CollectionProperty(type=TurboFireParticles)
     bpy.types.Object.turbo_fire_dye = bpy.props.BoolProperty(
         name="Own Smoke Colour", description="This emitter gives its smoke its own colour (Turbo Fire live). Colours mix where the smoke meets")
     bpy.types.Object.turbo_fire_dye_color = bpy.props.FloatVectorProperty(
@@ -2988,6 +3054,8 @@ def unregister():
     if _geom_update in bpy.app.handlers.depsgraph_update_post:
         bpy.app.handlers.depsgraph_update_post.remove(_geom_update)
     del bpy.types.Object.turbo_fire_dye, bpy.types.Object.turbo_fire_dye_color, bpy.types.Object.turbo_fire_force
+    del bpy.types.Scene.turbo_fire_psystems
+    bpy.utils.unregister_class(TurboFireParticles)
     _FIELDS.clear()
     _DUMMY.clear()
     _PLAYING.clear()
