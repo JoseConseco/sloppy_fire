@@ -560,38 +560,105 @@ def shaders():
 
 
 # ---------------------------------------------------------------- simulation
-def _surface_points(objs, voxel, seed=1):
-    """Area-weighted random points on the evaluated surface of the objects, in each object's local space.
-    About 6 points per voxel-sized patch of surface, so the shell has no holes at any resolution"""
-    rng = np.random.default_rng(seed)
-    deps = bpy.context.evaluated_depsgraph_get()
-    tris, owners, areas = [], [], []
-    for o in objs:
-        me = o.evaluated_get(deps).to_mesh()
+def _eval_tris(o, deps):
+    """(ntri, 3, 3) triangles of the evaluated mesh (modifiers, shape keys, armature), in the object's local space"""
+    ev = o.evaluated_get(deps)
+    me = ev.to_mesh()
+    try:
         me.calc_loop_triangles()
         co = np.empty(len(me.vertices) * 3, np.float32)
         me.vertices.foreach_get("co", co)
         idx = np.empty(len(me.loop_triangles) * 3, np.int32)
         me.loop_triangles.foreach_get("vertices", idx)
-        tl = co.reshape(-1, 3)[idx.reshape(-1, 3)]
-        tw = tl @ np.array(o.matrix_world.to_3x3(), np.float32).T          # world size counts, not local
-        tris.append(tl)
-        areas.append(0.5 * np.linalg.norm(np.cross(tw[:, 1] - tw[:, 0], tw[:, 2] - tw[:, 0]), axis=1))
-        owners.append(np.full(len(idx) // 3, len(owners)))
-        o.evaluated_get(deps).to_mesh_clear()
-    t = np.concatenate(tris)
-    own = np.concatenate(owners)
-    area = np.concatenate(areas)
-    if len(t) == 0 or area.sum() <= 0:
-        return np.zeros((0, 3), np.float32), np.zeros(0, int)
-    count = int(np.clip(area.sum() / (voxel * voxel) * 6, 4000, 600000))
-    pick = rng.choice(len(t), size=count, p=area / area.sum())
-    u, v = rng.random((2, count))
+        return co.reshape(-1, 3)[idx.reshape(-1, 3)]
+    finally:
+        ev.to_mesh_clear()
+
+
+def _tri_area(tl, o):
+    tw = tl @ np.array(o.matrix_world.to_3x3(), np.float32).T          # world size counts, not local
+    return 0.5 * np.linalg.norm(np.cross(tw[:, 1] - tw[:, 0], tw[:, 2] - tw[:, 0]), axis=1)
+
+
+def _sample_tris(area, count, rng):
+    """count area-weighted random (triangle, u, v)"""
+    tri = rng.choice(len(area), size=count, p=area / area.sum())
+    u, v = rng.random((2, count)).astype(np.float32)
     flip = u + v > 1
     u[flip], v[flip] = 1 - u[flip], 1 - v[flip]
-    tt = t[pick]
-    pts = tt[:, 0] + (tt[:, 1] - tt[:, 0]) * u[:, None] + (tt[:, 2] - tt[:, 0]) * v[:, None]
-    return pts, own[pick]
+    return tri, u, v
+
+
+def _bary(tl, tri, u, v):
+    t = tl[tri]
+    return t[:, 0] + (t[:, 1] - t[:, 0]) * u[:, None] + (t[:, 2] - t[:, 0]) * v[:, None]
+
+
+def _deforms(o):
+    """Can the object's shape change over time (modifiers: armature, geometry nodes..., or shape keys)?"""
+    return bool(o.modifiers) or getattr(getattr(o, "data", None), "shape_keys", None) is not None
+
+
+class _Surface:
+    """Random points on the surfaces of some objects, kept as (triangle, u, v), so a deforming mesh can move them along"""
+
+    def __init__(self, objs, voxel, seed=1):
+        self.rng = np.random.default_rng(seed)
+        deps = bpy.context.evaluated_depsgraph_get()
+        per = []
+        for o in objs:
+            tl = _eval_tris(o, deps)
+            per.append((tl, _tri_area(tl, o)))
+        total = sum(float(a.sum()) for _tl, a in per)
+        count = int(np.clip(total / (voxel * voxel) * 6, 4000, 600000)) if total > 0 else 0   # ~6 points per voxel patch
+        pts, own, self.tri, self.u, self.v, self.ntri = [], [], [], [], [], []
+        for k, (tl, a) in enumerate(per):
+            n = int(round(count * float(a.sum()) / total)) if total > 0 else 0
+            if n == 0 or len(tl) == 0:
+                tri = np.zeros(0, int)
+                u = v = np.zeros(0, np.float32)
+            else:
+                tri, u, v = _sample_tris(a, n, self.rng)
+            pts.append(_bary(tl, tri, u, v) if len(tri) else np.zeros((0, 3), np.float32))
+            own.append(np.full(len(tri), k))
+            self.tri.append(tri)
+            self.u.append(u)
+            self.v.append(v)
+            self.ntri.append(len(tl))
+        self.points = np.concatenate(pts).astype(np.float32) if pts else np.zeros((0, 3), np.float32)
+        self.owner = np.concatenate(own) if own else np.zeros(0, int)
+        self.stamps = {}
+
+    def refresh(self, names, points):
+        """Move the points of deforming objects to their current shape. points: the array the surface points start
+        (the first len(self.owner) rows), changed in place"""
+        deps = None
+        for k, name in enumerate(names):
+            o = bpy.data.objects.get(name)
+            if o is None or not _deforms(o) or len(self.tri[k]) == 0:
+                continue
+            stamp = (bpy.context.scene.frame_current, _GEOM_STAMP.get(name, 0))
+            if self.stamps.get(name) == stamp:
+                continue
+            self.stamps[name] = stamp
+            deps = deps or bpy.context.evaluated_depsgraph_get()
+            tl = _eval_tris(o, deps)
+            if len(tl) == 0:
+                continue
+            if len(tl) != self.ntri[k]:                       # the topology changed: sample again
+                self.tri[k], self.u[k], self.v[k] = _sample_tris(_tri_area(tl, o), len(self.tri[k]), self.rng)
+                self.ntri[k] = len(tl)
+            points[np.flatnonzero(self.owner == k)] = _bary(tl, self.tri[k], self.u[k], self.v[k])
+
+
+_GEOM_STAMP = {}   # object name -> count of geometry updates seen (edits, posing an armature)
+
+
+@bpy.app.handlers.persistent
+def _geom_update(scene, depsgraph):
+    for u in depsgraph.updates:
+        if u.is_updated_geometry and isinstance(u.id, bpy.types.Object):
+            _GEOM_STAMP[u.id.name] = _GEOM_STAMP.get(u.id.name, 0) + 1
 
 
 def _volume_points(objs, voxel, seed=3):
@@ -634,12 +701,14 @@ class LiveSim:
         self.N = tuple(max(8, int(round(s.live_resolution * d / longest / GROUP)) * GROUP) for d in self.bsize)
         self.Nf = tuple(float(n) for n in self.N)
         vox = min(self.bsize[i] / self.N[i] for i in range(3)) * max(domain.matrix_world.to_scale())
-        self.points_local, self.points_owner = _surface_points(emitters, vox)
+        self.surf = _Surface(emitters, vox)
+        self.points_local, self.points_owner = self.surf.points.copy(), self.surf.owner.copy()
         if s.live_emit_from == "VOLUME":                 # inside the mesh too
             vp, vo = _volume_points(emitters, vox)
             self.points_local = np.concatenate([self.points_local, vp])
             self.points_owner = np.concatenate([self.points_owner, vo])
-        self.cpoints_local, self.cpoints_owner = _surface_points(colliders, vox, seed=2) if colliders else (None, None)
+        self.csurf = _Surface(colliders, vox, seed=2) if colliders else None
+        self.cpoints_local, self.cpoints_owner = (self.csurf.points, self.csurf.owner) if colliders else (None, None)
         self.tex = {}
         self.frame = 0
         self.time = 0.0
@@ -695,6 +764,9 @@ class LiveSim:
         Re-done every step, so moving objects are followed"""
         if names is None:
             names, local, owner = self.emitter_names, self.points_local, self.points_owner
+            self.surf.refresh(names, local)                  # deforming emitters: follow their shape
+        elif key == "cpts" and self.csurf is not None:
+            self.csurf.refresh(names, local)
         domain = bpy.data.objects[self.domain_name]
         to_dom = domain.matrix_world.inverted()
         out = []
@@ -2063,10 +2135,14 @@ classes = (TURBOFIRE_OT_live_start, TURBOFIRE_OT_live_play, TURBOFIRE_OT_live_re
 def register():
     for c in classes:
         bpy.utils.register_class(c)
+    if _geom_update not in bpy.app.handlers.depsgraph_update_post:
+        bpy.app.handlers.depsgraph_update_post.append(_geom_update)
 
 
 def unregister():
     global _DRAW_HANDLE
+    if _geom_update in bpy.app.handlers.depsgraph_update_post:
+        bpy.app.handlers.depsgraph_update_post.remove(_geom_update)
     _PLAYING.clear()
     if bpy.app.timers.is_registered(_tick):
         bpy.app.timers.unregister(_tick)
