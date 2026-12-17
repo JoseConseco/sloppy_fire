@@ -155,7 +155,7 @@ void main(){
     "vfilter": dict(
         samplers=[("src", "FLOAT_3D")],
         images=[("dst", "RGBA32F", "WRITE")],
-        consts=[("VEC3", "N"), ("VEC4", "fp"), ("VEC4", "sl")],
+        consts=[("VEC3", "N"), ("VEC4", "fp"), ("VEC4", "sl"), ("VEC4", "shm")],
         src="""
 void main(){
   ivec3 c = cell(); if (outside(c, N)) return;
@@ -165,7 +165,7 @@ void main(){
     vec4 avg = (texelFetch(src, clamp(c + ivec3(1, 0, 0), ivec3(0), hi), 0) + texelFetch(src, clamp(c - ivec3(1, 0, 0), ivec3(0), hi), 0)
               + texelFetch(src, clamp(c + ivec3(0, 1, 0), ivec3(0), hi), 0) + texelFetch(src, clamp(c - ivec3(0, 1, 0), ivec3(0), hi), 0)
               + texelFetch(src, clamp(c + ivec3(0, 0, 1), ivec3(0), hi), 0) + texelFetch(src, clamp(c - ivec3(0, 0, 1), ivec3(0), hi), 0)) / 6.0;
-    s = max(s + (s - avg) * fp.x * 2.0, vec4(0.0));
+    s = mix(s, max(s + (s - avg) * fp.x * 2.0, vec4(0.0)), shm);    // shm: which fields (density / heat, fuel, flame)
   }
   if (fp.y > 0.0) s.x *= 1.0 - fp.y * clamp(s.y, 0.0, 1.0);   // post modulation: hot smoke thins out
   if (fp.z > 0.5) {                                   // slice: keep a band of the box
@@ -180,18 +180,34 @@ void main(){
     "vdilate": dict(
         samplers=[("src", "FLOAT_3D")],
         images=[("dst", "RGBA32F", "WRITE")],
-        consts=[("VEC3", "N"), ("FLOAT", "grow")],
+        consts=[("VEC3", "N"), ("FLOAT", "grow"), ("VEC4", "dm")],
         src="""
 void main(){
   ivec3 c = cell(); if (outside(c, N)) return;
   ivec3 hi = ivec3(N) - 1;
-  vec4 s = texelFetch(src, c, 0);
+  vec4 s0 = texelFetch(src, c, 0), s = s0;
   for (int k = 0; k < 6; k++) {
     ivec3 o = ivec3(0); o[k / 2] = (k % 2 == 0) ? 1 : -1;
     vec4 t = texelFetch(src, clamp(c + o, ivec3(0), hi), 0);
     s = grow > 0.0 ? max(s, t * 0.85) : min(s, t);
   }
-  imageStore(dst, c, s);
+  imageStore(dst, c, mix(s0, s, dm));
+}""",
+    ),
+    # motion blur: average along the velocity over the shutter time (mb.x: seconds, mb.y: samples each way)
+    "vblur": dict(
+        samplers=[("src", "FLOAT_3D"), ("vel", "FLOAT_3D")],
+        images=[("dst", "RGBA32F", "WRITE")],
+        consts=[("VEC3", "N"), ("VEC4", "mb")],
+        src="""
+void main(){
+  ivec3 c = cell(); if (outside(c, N)) return;
+  vec3 p = vec3(c) + 0.5;
+  vec3 d = texture(vel, p / N).xyz * mb.x * 0.5;
+  int n = int(mb.y);
+  vec4 acc = vec4(0.0);
+  for (int k = -n; k <= n; k++) acc += texture(src, (p + d * float(k) / float(max(n, 1))) / N);
+  imageStore(dst, c, acc / float(2 * n + 1));
 }""",
     ),
     # particle trails: every live particle marks its voxel with its heat (1 new .. 0 burnt out)
@@ -1124,7 +1140,8 @@ class LiveSim:
 
     def _filters(self, s):
         """Volume filters -> the texture the viewport and the bake show (self.view): 'scal' when none is on"""
-        on = s.live_filter_sharpen != 0.0 or s.live_filter_dilate != 0 or s.live_filter_modulation > 0.0 or s.live_slice != "NONE"
+        on = (s.live_filter_sharpen != 0.0 or s.live_filter_dilate != 0 or s.live_filter_modulation > 0.0 or s.live_slice != "NONE"
+              or s.live_filter_motion_blur > 0.0)
         if not on:
             self.view = "scal"
             for k in ("fscal", "fscal2"):
@@ -1139,10 +1156,15 @@ class LiveSim:
         axis = {"NONE": 0.0, "X": 1.0, "Y": 2.0, "Z": 3.0}[s.live_slice]
         D(self._run("vfilter", samplers=[("src", "scal")], images=[("dst", "fscal")], N=self.Nf,
                     fp=(s.live_filter_sharpen, s.live_filter_modulation, axis, s.live_slice_soft),
-                    sl=(s.live_slice_from, s.live_slice_to, 0.0, 0.0)), *g)
+                    sl=(s.live_slice_from, s.live_slice_to, 0.0, 0.0), shm=FILTER_FIELDS[s.live_filter_sharpen_what]), *g)
         a, b = "fscal", "fscal2"
         for _ in range(abs(s.live_filter_dilate)):
-            D(self._run("vdilate", samplers=[("src", a)], images=[("dst", b)], N=self.Nf, grow=float(s.live_filter_dilate)), *g)
+            D(self._run("vdilate", samplers=[("src", a)], images=[("dst", b)], N=self.Nf, grow=float(s.live_filter_dilate),
+                        dm=FILTER_FIELDS[s.live_filter_dilate_what]), *g)
+            a, b = b, a
+        if s.live_filter_motion_blur > 0.0:                # shutter: the part of a frame (1/24 s of simulated time) the blur spans
+            D(self._run("vblur", samplers=[("src", a), ("vel", "vel")], images=[("dst", b)], N=self.Nf,
+                        mb=(s.live_filter_motion_blur / 24.0 * s.live_speed, 4.0, 0.0, 0.0)), *g)
             a, b = b, a
         self.view = a
 
@@ -2759,6 +2781,11 @@ for _k in ("SPARKS", "EMBERS"):
 PARTICLE_GLOWS = ("SPARKS", "EMBERS")      # these glow; ash and debris are dark, lit bits
 
 
+FILTER_FIELDS = {"ALL": (1.0, 1.0, 1.0, 1.0), "SMOKE": (1.0, 0.0, 0.0, 0.0), "FIRE": (0.0, 1.0, 1.0, 1.0)}
+FILTER_WHAT = [("ALL", "Smoke and Fire", "Both"), ("SMOKE", "Smoke", "Only the smoke density"),
+               ("FIRE", "Fire", "Only the flames and the heat")]
+
+
 def _pkeys(slot):
     return ("ppos", "pvel") if slot == 0 else (f"ppos{slot}", f"pvel{slot}")
 
@@ -3032,7 +3059,8 @@ class TURBOFIRE_PT_live_filters(_LiveSub, bpy.types.Panel):
 
     def draw(self, context):
         s = context.scene.turbo_fire
-        self.props = ("live_filter_sharpen", "live_filter_dilate", "live_filter_modulation", "live_slice") + (
+        self.props = ("live_filter_sharpen", "live_filter_sharpen_what", "live_filter_dilate", "live_filter_dilate_what",
+                      "live_filter_motion_blur", "live_filter_modulation", "live_slice") + (
             ("live_slice_from", "live_slice_to", "live_slice_soft") if s.live_slice != "NONE" else ())
         super().draw(context)
         self.layout.label(text="Filters change what you see and bake, not the simulation", icon="INFO")
@@ -3155,6 +3183,13 @@ LIVE_PROPS = dict(
                                                 description="Crisper detail. Negative values blur. A filter: the simulation itself doesn't change"),
     live_filter_dilate=bpy.props.IntProperty(name="Dilate", default=0, min=-4, max=4,
                                              description="Grow the smoke and fire by this many voxels. Negative values erode (thin) them"),
+    live_filter_sharpen_what=bpy.props.EnumProperty(name="Sharpen What", items=FILTER_WHAT, default="ALL",
+                                                    description="The fields Sharpen acts on"),
+    live_filter_dilate_what=bpy.props.EnumProperty(name="Dilate What", items=FILTER_WHAT, default="ALL",
+                                                   description="The fields Dilate acts on"),
+    live_filter_motion_blur=bpy.props.FloatProperty(name="Motion Blur", default=0.0, min=0.0, max=4.0,
+                                                    description="Smear smoke and fire along their motion over this many frames of shutter "
+                                                                "(shown live and baked; for renders the velocity grid gives real motion blur too)"),
     live_filter_modulation=bpy.props.FloatProperty(name="Hot Smoke Thins", default=0.0, min=0.0, max=1.0, subtype="FACTOR",
                                                    description="Post modulation: smoke thins out where it is hot, so flames show through"),
     live_slice=bpy.props.EnumProperty(name="Slice", default="NONE",
