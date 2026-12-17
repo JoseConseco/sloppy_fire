@@ -7,15 +7,23 @@ The live mode simulates fire, smoke and sparks on your graphics card, right in t
 </video>
 *Pick a preset, start it, try other presets, bake it, render it. Turn on captions with the `CC` button.*
 
+<video style="width:100%;max-width:1046px" controls preload="metadata" src="video/whatsnew.mp4">
+  <track kind="captions" src="video/whatsnew.vtt" srclang="en" label="English" default>
+</video>
+*New in 0.3: preset pictures, smoke colour per emitter, Follow Emitters, more particle systems, force objects and new looks.*
+
 ## Steps
 
-1. Select the mesh that should burn.
+1. Select the mesh that should burn. You can also select nothing: Turbo Fire then makes a new emitter at the 3D cursor that suits the preset.
 2. Open the sidebar with `N` and click the `Turbo Fire` tab. The `Live GPU Fire` panel is at the top.
-3. Pick a `Category` and a `Preset`. There are 50 presets in five categories: Fire, Explosions, Smoke & Steam, Jets and Magic.
+3. Pick a `Category` and a `Preset`. Click the picture under them to see all the presets of the category as pictures. There are 50 presets in five categories: Fire, Explosions, Smoke & Steam, Jets and Magic.
 4. Pick the `Quality`. `Mid` is a good start. `High` and `Ultra` need a strong graphics card.
 5. Click `Live GPU Fire`. The fire starts burning at once.
 6. Change the settings in the panels below. Most settings act while the fire burns. Settings that say "Restart to apply" start the fire again.
 7. When you like the fire, click `Bake to VDB`.
+
+![The preset gallery of the Fire category](img/tf_preset_gallery.jpg)
+*Click the picture under `Preset` to pick a preset from its picture.*
 
 !!! note
     The live fire is drawn only in the viewport. To render it, bake it first. The baked fire renders in EEVEE and Cycles.
@@ -24,9 +32,13 @@ The live mode simulates fire, smoke and sparks on your graphics card, right in t
 
 | Button | What it does |
 | --- | --- |
+| Restore Preset (the arrow next to `Preset`) | Sets every setting back to the values of the preset. |
 | `Pause` / `Play` | Stops or continues the simulation. |
+| Step (the arrow next to `Play`) | Runs one frame of the simulation, so you can look at it frame by frame. |
 | `Restart` | Starts the fire again from the first step. It also fits the box around the emitters again. |
+| Frame Fire (the magnifier) | Brings the whole fire box into view. |
 | `Bake to VDB` | Saves every frame of the scene's frame range. See [Baking](#baking). Press `Esc` to stop it. |
+| `Baked Playback` | Shown after a bake. See [Baked playback](#baked-playback). |
 | `Remove Live Fire` | Deletes the fire box. Your mesh is not changed. |
 
 The line under the buttons shows the grid size and the step count.
@@ -38,6 +50,9 @@ The line under the buttons shows the grid size and the step count.
 | Resolution | Voxels along the longest side of the box. More is sharper and slower. `Quality` sets it for you. |
 | Domain Width | Room beside the emitters, in emitter sizes. |
 | Domain Height | Room above the emitters, in emitter sizes. |
+| Follow Emitters | The box moves with its emitters: a meteor, a rocket, a running torch. The smoke stays where it was made and trails behind. The bake keeps it. |
+| Follow Object | With `Follow Emitters`: the box follows this object instead of the emitters. It can be animated, parented or constrained. Leave it empty to follow the emitters. |
+| Fit Domain To Path | `Restart` makes the box big enough for the emitters' whole animation, instead of moving the box with them. |
 | Emit From | `Surface`: fuel comes from the skin of the mesh. `Volume`: from the whole inside of a closed mesh. |
 | Fuel | How much fuel the emitter gives off. |
 | Burn Rate | How fast the fuel burns. |
@@ -49,8 +64,18 @@ The line under the buttons shows the grid size and the step count.
 | Expansion | Burning gas pushes outwards, like a fireball. Use 0 for a normal fire. |
 | Emit For | Seconds the emitter gives off fuel. 0 means all the time. A short time makes an explosion. |
 | Sharpness | Keeps small details in flames and smoke. 0 is softer and a little faster. |
+| Limiter | How `Sharpness` is kept in bounds. `Clamp` gives crisp detail. `Revert` is smoother, with fewer specks. |
 
-### Forces & Colliders
+The emitters can move and change shape. Turbo Fire follows armatures, shape keys and modifiers, and also edits you make while the fire burns.
+
+!!! tip
+    With `Follow Emitters`, a fast emitter can leave its smoke behind the box. Give the box more `Domain Width`, or use `Fit Domain To Path` if the path is short.
+
+### Emitters, Forces & Colliders
+
+**Emitters.** The box lists the meshes that burn. To add more, select them, then select the fire box last, and click `Add Selected as Emitters`. The `X` next to a name stops that mesh from burning.
+
+**Wind and jets.**
 
 | Setting | What it does |
 | --- | --- |
@@ -58,7 +83,16 @@ The line under the buttons shows the grid size and the step count.
 | Turbulence | Random gusts that break up the flames and the smoke. |
 | Turbulence Size | Size of the gusts. |
 | Jet | Fuel leaves the emitter with this speed and direction: a burner, a rocket or a flamethrower. 0 means the fire rises by itself. |
-| Use Selected as Colliders | The selected meshes block the fire and the smoke. Sparks and embers bounce off them. Click `X` to remove all colliders. |
+
+**Force objects.** Click `Line`, `Eddies` or `Field` under `Add Force`. Turbo Fire adds an empty at the 3D cursor. Move, turn and scale it like any object. The panel shows the settings of the forces, and so does the `Turbo Fire Force` panel in the `Object` properties.
+
+| Force | What it does |
+| --- | --- |
+| Line Force | Pushes the flow away from a line. A negative `Strength` pulls it in. `Flow` carries the flow along the line, in the direction of the arrow. `Radius` is how far from the line it reaches. |
+| Eddies | Short swirls that appear, drift and fade inside the empty's box. `Most At Once` is how many there are at the same time, and `Life` is how long one lasts. |
+| Vector Field | Moves the flow with the velocities of an `.fga` file, inside the empty's box. `Steer` turns the flow towards the field and never makes it faster than the field. `Push` keeps speeding the flow up along the field. If the field looks scrambled, try `Z Fastest`. |
+
+**Colliders.** Select the meshes that should block the fire, then select the fire box last, and click `Use Selected as Colliders`. Fire and smoke flow around them. Particles bounce off them. Click `X` to remove all colliders.
 
 ### Look
 
@@ -71,8 +105,8 @@ At the top are eight **look presets**. A look sets the lighting, the inner glow 
 | Inferno | Deep red flames from a colour ramp. The smoke is coloured by its heat. |
 | Soft | Light shadows and a wide, gentle glow. |
 | Daylight | Bright, open shadows and no glow. Good for smoke and dust. |
-| Cinematic | Film-like orange flames from a colour ramp and a strong glow. |
-| Toon | The light comes in a few flat bands, like a cartoon. |
+| Cinematic | Film-like orange flames from a colour ramp, a strong glow, and warm light through the smoke. |
+| Toon | The light comes in a few flat bands, like a cartoon, and the smoke has crisp edges. |
 | Blast | Hot smoke glows. Good for explosions. |
 
 A look changes only the settings below. It does not change the simulation, and the fire does not restart.
@@ -86,14 +120,25 @@ A look changes only the settings below. It does not change the simulation, and t
 | Smoke Coloring | `Flat`: one smoke colour. `Temperature` or `Density`: the smoke is coloured by its heat or its thickness with a colour ramp. |
 | Smoke Color | The colour of the smoke (with `Flat`). |
 | Smoke Density | How thick the smoke looks. |
+| Density Contrast | Thin smoke fades away and dense smoke stays: crisper smoke surfaces. Raise `Smoke Density` with it. |
+| Transmitted Light | Light that goes through thick smoke takes on the `Transmitted Colour`, like a sunset seen through smoke. |
+| Emission Mask | Lets the fire glow only where the gas is dense (`Density`), hot (`Temperature`) or burning (`Flame`). `Mask Amount` sets how strongly. |
 | Scene Lights | The lamps of your scene light the smoke. See [Scene Lights](#scene-lights). |
 | Scene Light Gain | How strongly the scene's lamps light the smoke. |
 | Light Intensity | How bright all the light on the smoke is. |
 | Shadow | The smoke shades itself from the light, so its billows look round. 0 means flat smoke with no shadows. |
 | Ambient | How much light there is inside the shadows. |
+| Edge Fade | The smoke and the fire fade out near the sides and the top of the box, so they never end in a straight edge. 0 is off. The bake keeps it. |
+| Ray Quality | How many samples each ray through the fire takes. Higher is smoother and slower. Lower it if the viewport is slow. |
+| Pixelate | Draws the fire in blocks of this many pixels, for a retro, pixel-art look. 0 is off. |
 | Light Direction | Where the key light comes from. It is used when no lamp of the scene lights the smoke. |
 | Toon Steps | The light comes in this many flat bands. 0 is off. |
-| Edge Fade | The smoke and the fire fade out near the sides and the top of the box, so they never end in a straight edge. 0 is off. The bake keeps it. |
+
+#### Smoke colour per emitter
+
+The Look panel lists the emitters under `Smoke Colour per Emitter`. Tick an emitter and pick a colour: its smoke takes on that colour. Where two coloured plumes meet, the colours mix. Smoke from emitters you don't tick has the normal `Smoke Color`.
+
+The bake keeps the colours, in the grids `dye` and `dye_weight`. In Cycles, more `Volume Bounces` (Render > Light Paths) make coloured smoke brighter.
 
 #### Scene Lights
 
@@ -105,7 +150,7 @@ With `Scene Lights` on (the default), the lamps of your scene light the smoke in
 - **Sun** lamps light the smoke from their direction, with no falloff.
 - Every lamp has its own colour, strength and shadows in the smoke. Move a lamp or change its colour, and the smoke changes at once.
 
-When the scene has no visible lamp, or `Scene Lights` is off, a white key light from `Light Direction` lights the smoke.
+When the scene has no visible lamp, or `Scene Lights` is off, a white key light from `Light Direction` lights the smoke. Then the panel shows `Add Render Sun`: it adds a sun lamp that shines from `Light Direction`, so the render is lit like the viewport.
 
 The direction, the falloff and the colours match a render. The brightness is close, but not the same: use `Scene Light Gain` to match it by eye. This works in every shading mode, at the full speed of the simulation.
 
@@ -119,31 +164,54 @@ The fire lights its own smoke from inside: the smoke near the flames turns warm 
 | Radius | How far the fire's light reaches, in voxels at `Mid` quality. |
 | Detail | 0 gives a soft glow around the fire. 1 makes only the hot smoke itself glow. |
 
-#### What the bake keeps
+#### Volume Filters
 
-`Scene Light Gain`, `Light Intensity`, `Shadow`, `Ambient`, `Light Direction` and `Toon Steps` change only the viewport. In a render, the lights of your scene light the smoke.
-
-The colours and the inner glow go into the baked fire:
-
-- the flame ramp, the smoke ramp and the smoke colour are copied into the material of the baked volume,
-- the inner glow is saved as an extra grid, `fire_light`, and the material makes the smoke glow with it.
-
-The material uses deeper colours than the viewport, because Blender's default AgX view makes bright, saturated colours look pale. Bake again after you change the look.
-
-### Sparks & Embers
+Filters change what you see and what you bake. They don't change the simulation, so you can turn them off again at any time.
 
 | Setting | What it does |
 | --- | --- |
-| Particles | `None`, `Sparks` (fast, they fall down) or `Embers` (slow, they float up with the hot air). Picking one sets the values below. |
+| Sharpen | Crisper detail. Negative values blur. |
+| Sharpen What | Sharpen the smoke and the fire, only the smoke, or only the fire. |
+| Dilate | Grows the smoke and the fire by this many voxels. Negative values make them thinner. |
+| Dilate What | Grow the smoke and the fire, only the smoke, or only the fire. |
+| Motion Blur | Smears the smoke and the fire along their motion, over this many frames of shutter. |
+| Hot Smoke Thins | The smoke thins out where it is hot, so the flames show through. |
+| Slice | Keeps only a band of the volume along the box's X, Y or Z axis: a cut-away look. `From` and `To` set the band, and `Softness` fades its edges. |
+
+#### What the bake keeps
+
+`Scene Light Gain`, `Light Intensity`, `Shadow`, `Ambient`, `Light Direction`, `Toon Steps`, `Ray Quality` and `Pixelate` change only the viewport. In a render, the lights of your scene light the smoke.
+
+These go into the baked fire:
+
+- the flame ramp, the smoke ramp, the smoke colour, `Density Contrast`, `Emission Mask` and `Transmitted Light` are copied into the material of the baked volume,
+- the inner glow is saved as an extra grid, `fire_light`, and the material makes the smoke glow with it,
+- the volume filters, the edge fade and the smoke colours per emitter are saved in the grids.
+
+The material uses deeper colours than the viewport, because Blender's default AgX view makes bright, saturated colours look pale. Bake again after you change the look.
+
+### Particles
+
+| Setting | What it does |
+| --- | --- |
+| Particles | `None`, `Sparks` (fast, they fall down), `Embers` (slow, they float up with the hot air), `Ash` (grey flakes that drift and settle) or `Debris` (heavy dark bits thrown out by a blast). Picking one sets the values below. |
 | Rate | New particles per second. |
 | Speed | Launch speed, in metres per second. |
-| Life | Seconds a particle glows. |
+| Life | Seconds a particle lives. |
 | Follow Flow | How strongly the hot air carries the particles. |
 | Gravity | Pull down, in metres per second squared. |
-| Flutter | Random wobble. Embers use it. |
+| Flutter | Random wobble. Embers and ash use it. |
+| Bounce | How much speed a particle keeps when it bounces off the ground or a collider. |
+| Friction | How much sliding speed a particle loses on the ground or a collider. |
+| Trail | What the particles leave behind in the simulation: `Smoke`, `Fire` or `Heat`. It costs a little speed. |
+| Trail Amount | How much smoke, fire or heat a particle leaves. |
 | Glow | How bright the particles are. |
 | Streak | The length of the trail in the viewport. |
 | Render Size | The radius of a baked particle, in metres. |
+
+Particles keep flying after they leave the box, until their life ends.
+
+**More particle systems.** Click `Add Particle System` for a second, third or fourth kind of particle in the same fire, for example sparks and ash and debris from one explosion. Each system has all the settings above. The `X` removes it.
 
 ### Advanced
 
@@ -152,28 +220,73 @@ The material uses deeper colours than the viewport, because Blender's default Ag
 | Speed | Simulation time per step. 1 is real time at 24 frames per second. |
 | Substeps | Steps per update. More is more stable and slower. |
 | Pressure Iterations | More keeps the flow tighter. It costs speed. |
+| Frame Step | The bake writes a VDB file only every this many frames. The frames between show the last written frame, and use no extra disk space. The simulation still runs every frame. |
 
 ## Baking
 
 `Bake to VDB` runs the fire again from the start, for every frame of the scene's frame range. It writes:
 
 - one OpenVDB file per frame, with the grids `density`, `temperature`, `flame` and `velocity`, and `fire_light` when `Inner Glow` is on,
-- one PLY file per frame with the sparks and embers, if `Particles` is not `None`.
+- one PLY file per frame for each particle system.
 
 The files go into the folder `turbo_fire_cache/<fire name>/vdb` next to the .blend file. If the .blend file is not saved yet, they go into the system's temporary folder. Save the file before you bake if you want to keep the bake.
 
-After the bake there are two new objects:
+After the bake there are new objects:
 
 - **…_Baked**: a volume object with the fire material. It plays the VDB files with the timeline.
-- **…_Sparks**: the particles, loaded by Geometry Nodes, with a glowing material.
+- one object per particle system (**…_Sparks**, **…_Embers**, **…_Ash**, **…_Debris**): the particles, loaded by Geometry Nodes, with a matching material.
+
+If you change a simulation setting after the bake, the panel shows *Settings changed since the bake: bake again*. Look settings don't need a new bake in the viewport.
+
+#### Baked playback
+
+With `Baked Playback` on (the default), the viewport plays the bake with the same renderer as the live fire. Scrub the timeline in both directions. Look settings, lights, the inner glow and the filters act on the baked frames at once. Turn it off to see Blender's own display of the volume object.
 
 #### Motion blur
 
 The `velocity` grid gives the baked fire motion blur. Turn on `Motion Blur` in the render settings (Cycles or EEVEE): fast fire and smoke get smeared along the way they move. To make the blur stronger or weaker, change `Velocity Scale` in the volume's data settings.
 
+## Sprite Export
+
+The `Sprite Export` panel saves the fire as images for game engines: one sprite sheet, or one image per frame.
+
+| Setting | What it does |
+| --- | --- |
+| Source | `Simulate` runs the fire again from the start. `Baked` reads the frames of the bake. |
+| Layout | `Sheet`: all frames in one image, in `Columns` x `Rows`. `Sequence`: one image per frame. |
+| Cell Size | The size of one frame, in pixels. |
+| First Frame | The frames before the first exported one. Let the fire grow first. |
+| Frame Step | The frames between two exported frames. |
+| Seamless Loop | Fades the end into the start over this many frames, so the sheet loops. Start the loop after the fire has filled the frame. |
+| View | `Auto Fit`: a front view, framed tightly around all exported frames. `Camera`: the scene camera. |
+| Folder, Format | Where the files go. `PNG` and `TGA` use the scene's view transform for colour passes. `EXR` is linear. |
+| Straight Alpha | For EXR: colours not multiplied by alpha. Off gives premultiplied colours, the best for additive or premultiplied blending. PNG and TGA files always have straight alpha. |
+| Bloom | A soft glow around bright fire. |
+| Vignette | Fades towards the edges of each frame, so nothing ends in a hard line. |
+| Posterize | Only this many levels per colour channel: a flat, stylised look. 0 is off. |
+
+The passes:
+
+| Pass | What it holds |
+| --- | --- |
+| Full Image | The fire as the viewport shows it. |
+| Smoke, Flames | Only the lit smoke, or only the glowing fire. |
+| Alpha | How opaque the fire is, in grey. |
+| Masks | R: smoke coverage, G: flames, B: heat. |
+| Depth | The distance to the smoke's surface: 0 is the nearest, 1 the farthest point in all frames. |
+| Normal From Density | The normal of the smoke's surface in view space, as in a normal map. |
+| Motion Vectors | The motion of each pixel per frame, in R and G. 0.5 means no motion. Use them for smooth frame blending. |
+| Six-Way Lightmaps | Two sheets for lit smoke in Unity's VFX Graph: light from the right, top and back with alpha, and from the left, bottom and front with the flames. |
+
+![The passes of one frame of a bonfire](img/tf_sprite_passes.jpg)
+*One frame of a bonfire in the passes. The data passes are shown without their alpha.*
+
+Data passes (Masks, Depth, Normal, Motion Vectors, Six-Way) are linear data: turn off sRGB when you import them. A `_sprites.json` file next to the images lists the frame count, the layout, the motion vector range and the files.
+
+Click `Export Sprites`. The folder button opens the folder. The plane button adds a **flipbook plane** at the 3D cursor: it plays the last exported sheet with the timeline.
+
 ## Good to know
 
 - The live fire needs a graphics card that runs Blender's compute shaders. It was tested on an NVIDIA RTX 3060 with Blender 5.2.
-- Sparks disappear when they leave the box.
-- The fire follows moving emitters, but not deforming ones (for example a mesh bent by an armature).
+- In Material Preview, Blender gives no depth to test against, so the live fire is drawn in front of meshes there. In Solid view, meshes hide the fire behind them.
 - Very thin colliders can leak. Give them some thickness.

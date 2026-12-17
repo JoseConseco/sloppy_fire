@@ -2,7 +2,7 @@
 
 Turbo Fire is a Blender extension. It sets any mesh on fire with one click. It has two modes:
 
-- **[Live GPU Fire](live.md)**: the fire runs on your graphics card, right in the viewport, with 50 presets, sparks and embers. Bake it to OpenVDB to render it.
+- **[Live GPU Fire](live.md)**: the fire runs on your graphics card, right in the viewport, with 50 presets, up to four particle systems, force objects, coloured smoke and volume filters. Bake it to OpenVDB to render it, or export sprite sheets for game engines.
 - **Mantaflow Fire**: Blender's own fire simulation, set up for you. It is described below.
 
 In the Mantaflow mode, you select a mesh and click `Make Fire`. Turbo Fire then makes everything that a fire needs:

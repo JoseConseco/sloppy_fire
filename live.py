@@ -13,12 +13,28 @@ import os
 import time
 
 import bpy
+import bpy.utils.previews
 import gpu
 import numpy as np
 from gpu_extras.batch import batch_for_shader
 from mathutils import Matrix, Vector
 
 LIVE_TAG = "turbo_fire_live"  # custom property on a live domain object
+
+FORCES_STRUCT = """
+struct TFForces {
+  mat4 vf;         // voxel -> vector field box [0,1]
+  mat4 vfm;        // field vector -> voxel units (rotation / scale of the box, voxels per metre)
+  vec4 vfp;        // x: field on, y: steer (per second), z: push (per second), w: strength
+  vec4 la[8];      // line start (voxels), w: radius (voxels)
+  vec4 lb[8];      // line end, w: push strength (voxels / s^2, negative pulls)
+  vec4 lf[8];      // x: flow along the line (voxels / s^2)
+  vec4 ec[16];     // eddy centre (voxels), w: radius (voxels)
+  vec4 ea[16];     // eddy axis, w: strength now (voxels / s^2)
+  vec4 cnt;        // x: line forces, y: eddies
+};
+"""
+
 SIMS = {}  # domain object name -> LiveSim
 _DRAW_HANDLE = None
 GROUP = 4  # local group size (4x4x4)
@@ -43,6 +59,192 @@ SHADERS = {
         images=[("dst", "R32F", "WRITE")],
         consts=[("VEC3", "N")],
         src="void main(){ ivec3 c = cell(); if (outside(c, N)) return; imageStore(dst, c, vec4(0.0)); }",
+    ),
+    # coloured smoke: each emitter point writes its emitter's dye (rgb, w: 2 = coloured, 1 = plain smoke) into emc
+    "dye_splat": dict(
+        samplers=[("pts", "FLOAT_2D"), ("pcol", "FLOAT_2D")],
+        images=[("dst", "RGBA32F", "WRITE")],
+        consts=[("VEC3", "N"), ("INT", "count"), ("INT", "width")],
+        src="""
+void main(){
+  int i = int(gl_GlobalInvocationID.x);
+  if (i >= count) return;
+  ivec2 t = ivec2(i % width, i / width);
+  vec3 p = texelFetch(pts, t, 0).xyz;
+  vec4 col = texelFetch(pcol, t, 0);
+  ivec3 b = ivec3(floor(p - 0.5));
+  for (int z = 0; z < 2; z++) for (int y = 0; y < 2; y++) for (int x = 0; x < 2; x++) {
+    ivec3 c = b + ivec3(x, y, z);
+    if (!outside(c, N)) imageStore(dst, c, col);
+  }
+}""",
+        group=(64, 1, 1),
+    ),
+    # the dye moves with the flow: rgb = colour x weight, a = weight (0: the smoke's own colour). Emitters set it while emitting
+    "advect_dye": dict(
+        samplers=[("vel", "FLOAT_3D"), ("dye", "FLOAT_3D"), ("emc", "FLOAT_3D"), ("solid", "FLOAT_3D")],
+        images=[("dst", "RGBA32F", "WRITE")],
+        consts=[("VEC3", "N"), ("FLOAT", "dt"), ("FLOAT", "on")],
+        src="""
+void main(){
+  ivec3 c = cell(); if (outside(c, N)) return;
+  vec3 p = vec3(c) + 0.5;
+  vec4 d = texture(dye, (p - dt * texture(vel, p / N).xyz) / N);
+  vec4 e = texelFetch(emc, c, 0);
+  if (on > 0.5 && e.w > 0.5) d = e.w > 1.5 ? vec4(e.rgb, 1.0) : vec4(0.0);
+  if (texelFetch(solid, c, 0).r > 0.5) d = vec4(0.0);
+  imageStore(dst, c, d);
+}""",
+    ),
+    # force objects: line forces, eddies, a vector field (all in voxel units, per second); vel -> dst
+    "extforce": dict(
+        samplers=[("vel", "FLOAT_3D"), ("field", "FLOAT_3D")],
+        images=[("dst", "RGBA32F", "WRITE")],
+        consts=[("VEC3", "N"), ("FLOAT", "dt")],
+        ubo=(FORCES_STRUCT, "TFForces", "F"),
+        src="""
+void main(){
+  ivec3 c = cell(); if (outside(c, N)) return;
+  vec3 p = vec3(c) + 0.5;
+  vec4 v = texelFetch(vel, c, 0);
+  vec3 a = vec3(0.0);
+  for (int i = 0; i < 8; i++) {                       // line forces: push away from (or pull to) a segment, carry along it
+    if (float(i) >= F.cnt.x) break;
+    vec3 A = F.la[i].xyz, B = F.lb[i].xyz, ab = B - A;
+    float h = clamp(dot(p - A, ab) / max(dot(ab, ab), 1e-6), 0.0, 1.0);
+    vec3 r = p - (A + ab * h);
+    float d = length(r), R = F.la[i].w;
+    if (d >= R) continue;
+    float fall = 1.0 - smoothstep(0.0, R, d);
+    if (d > 1e-3) a += r / d * F.lb[i].w * fall;
+    a += normalize(ab + vec3(1e-6)) * F.lf[i].x * fall;
+  }
+  for (int i = 0; i < 16; i++) {                      // eddies: swirl around an axis near their centre
+    if (float(i) >= F.cnt.y) break;
+    vec3 r = p - F.ec[i].xyz;
+    float d = length(r), R = F.ec[i].w;
+    if (d >= R || d < 1e-3) continue;
+    vec3 t = cross(F.ea[i].xyz, r);
+    float fall = sin(3.14159 * d / R);                  // 0 at the centre and the rim, strongest between
+    a += normalize(t + vec3(1e-6)) * F.ea[i].w * fall;
+  }
+  if (F.vfp.x > 0.5) {                                // vector field: steer towards its velocity, and / or push along it
+    vec3 u = (F.vf * vec4(p, 1.0)).xyz;
+    if (all(greaterThanEqual(u, vec3(0.0))) && all(lessThanEqual(u, vec3(1.0)))) {
+      vec3 fv = (F.vfm * vec4(texture(field, u).xyz, 0.0)).xyz * F.vfp.w;
+      a += (fv - v.xyz) * min(F.vfp.y, 1.0 / max(dt, 1e-4)) + fv * F.vfp.z;
+    }
+  }
+  imageStore(dst, c, vec4(v.xyz + a * dt, v.w));
+}""",
+    ),
+    # follow domain: the box moved by d voxels, so its contents move by -d (what leaves the box is gone, new space is empty)
+    "shift": dict(
+        samplers=[("src", "FLOAT_3D")],
+        images=[("dst", "RGBA32F", "WRITE")],
+        consts=[("VEC3", "N"), ("IVEC4", "d")],
+        src="""
+void main(){
+  ivec3 c = cell(); if (outside(c, N)) return;
+  ivec3 q = c + d.xyz;
+  imageStore(dst, c, outside(q, N) ? vec4(0.0) : texelFetch(src, q, 0));
+}""",
+    ),
+    # volume filters (on a copy: the simulation doesn't change). fp = (sharpen, post modulation, slice axis 0 none / 1-3 xyz, slice softness)
+    # sl = (slice from, slice to, -, -) as parts of the box
+    "vfilter": dict(
+        samplers=[("src", "FLOAT_3D")],
+        images=[("dst", "RGBA32F", "WRITE")],
+        consts=[("VEC3", "N"), ("VEC4", "fp"), ("VEC4", "sl"), ("VEC4", "shm")],
+        src="""
+void main(){
+  ivec3 c = cell(); if (outside(c, N)) return;
+  ivec3 hi = ivec3(N) - 1;
+  vec4 s = texelFetch(src, c, 0);
+  if (fp.x != 0.0) {                                  // sharpen: away from the average of the 6 neighbours (negative: towards it = blur)
+    vec4 avg = (texelFetch(src, clamp(c + ivec3(1, 0, 0), ivec3(0), hi), 0) + texelFetch(src, clamp(c - ivec3(1, 0, 0), ivec3(0), hi), 0)
+              + texelFetch(src, clamp(c + ivec3(0, 1, 0), ivec3(0), hi), 0) + texelFetch(src, clamp(c - ivec3(0, 1, 0), ivec3(0), hi), 0)
+              + texelFetch(src, clamp(c + ivec3(0, 0, 1), ivec3(0), hi), 0) + texelFetch(src, clamp(c - ivec3(0, 0, 1), ivec3(0), hi), 0)) / 6.0;
+    s = mix(s, max(s + (s - avg) * fp.x * 2.0, vec4(0.0)), shm);    // shm: which fields (density / heat, fuel, flame)
+  }
+  if (fp.y > 0.0) s.x *= 1.0 - fp.y * clamp(s.y, 0.0, 1.0);   // post modulation: hot smoke thins out
+  if (fp.z > 0.5) {                                   // slice: keep a band of the box
+    float u = (vec3(c) + 0.5)[int(fp.z) - 1] / N[int(fp.z) - 1];
+    float w = smoothstep(sl.x - fp.w, sl.x, u) * (1.0 - smoothstep(sl.y, sl.y + fp.w, u));
+    s *= w;
+  }
+  imageStore(dst, c, s);
+}""",
+    ),
+    # dilate (grow by one voxel: the max of the 6 neighbours) or erode (shrink: the min); run n times
+    "vdilate": dict(
+        samplers=[("src", "FLOAT_3D")],
+        images=[("dst", "RGBA32F", "WRITE")],
+        consts=[("VEC3", "N"), ("FLOAT", "grow"), ("VEC4", "dm")],
+        src="""
+void main(){
+  ivec3 c = cell(); if (outside(c, N)) return;
+  ivec3 hi = ivec3(N) - 1;
+  vec4 s0 = texelFetch(src, c, 0), s = s0;
+  for (int k = 0; k < 6; k++) {
+    ivec3 o = ivec3(0); o[k / 2] = (k % 2 == 0) ? 1 : -1;
+    vec4 t = texelFetch(src, clamp(c + o, ivec3(0), hi), 0);
+    s = grow > 0.0 ? max(s, t * 0.85) : min(s, t);
+  }
+  imageStore(dst, c, mix(s0, s, dm));
+}""",
+    ),
+    # motion blur: average along the velocity over the shutter time (mb.x: seconds, mb.y: samples each way)
+    "vblur": dict(
+        samplers=[("src", "FLOAT_3D"), ("vel", "FLOAT_3D")],
+        images=[("dst", "RGBA32F", "WRITE")],
+        consts=[("VEC3", "N"), ("VEC4", "mb")],
+        src="""
+void main(){
+  ivec3 c = cell(); if (outside(c, N)) return;
+  vec3 p = vec3(c) + 0.5;
+  vec3 d = texture(vel, p / N).xyz * mb.x * 0.5;
+  int n = int(mb.y);
+  vec4 acc = vec4(0.0);
+  for (int k = -n; k <= n; k++) acc += texture(src, (p + d * float(k) / float(max(n, 1))) / N);
+  imageStore(dst, c, acc / float(2 * n + 1));
+}""",
+    ),
+    # particle trails: every live particle marks its voxel with its heat (1 new .. 0 burnt out)
+    "ptrail": dict(
+        samplers=[("ppos", "FLOAT_2D"), ("pvel", "FLOAT_2D")],
+        images=[("dst", "RGBA32F", "WRITE")],
+        consts=[("VEC3", "N"), ("INT", "count"), ("FLOAT", "dt"), ("VEC4", "amt")],
+        group=(64, 1, 1),
+        src="""
+void main(){
+  int i = int(gl_GlobalInvocationID.x);
+  if (i >= count) return;
+  ivec2 t = ivec2(i % 128, i / 128);
+  vec4 P = texelFetch(ppos, t, 0), V = texelFetch(pvel, t, 0);
+  if (P.w <= 0.0) return;
+  float h = 0.25 + 0.75 * clamp(P.w / max(V.w, 1e-6), 0.0, 1.0);
+  vec3 back = V.xyz * dt;                             // the path of this step: a line, not a dot
+  int n = clamp(int(ceil(length(back))), 1, 24);
+  for (int k = 0; k < n; k++) {
+    ivec3 c = ivec3(floor(P.xyz - back * (float(k) / float(n))));
+    if (!outside(c, N)) imageStore(dst, c, amt * h);
+  }
+}""",
+    ),
+    "pshift": dict(
+        images=[("ppos", "RGBA32F", "READ|WRITE", "FLOAT_2D")],
+        consts=[("VEC4", "d"), ("INT", "count")],
+        group=(64, 1, 1),
+        src="""
+void main(){
+  int i = int(gl_GlobalInvocationID.x);
+  if (i >= count) return;
+  ivec2 t = ivec2(i % 128, i / 128);
+  vec4 P = imageLoad(ppos, t);
+  P.xyz -= d.xyz;
+  imageStore(ppos, t, P);
+}""",
     ),
     # splat emitter points (pts: RGBA32F 2D, xyz in voxel coords) into the mask, 2x2x2 voxels each
     "splat": dict(
@@ -106,9 +308,10 @@ void main(){
 }""",
     ),
     "advect_scal": dict(
-        samplers=[("vel", "FLOAT_3D"), ("scal", "FLOAT_3D"), ("mask", "FLOAT_3D"), ("hat", "FLOAT_3D"), ("solid", "FLOAT_3D")],
+        samplers=[("vel", "FLOAT_3D"), ("scal", "FLOAT_3D"), ("mask", "FLOAT_3D"), ("hat", "FLOAT_3D"), ("solid", "FLOAT_3D"),
+                  ("trail", "FLOAT_3D")],
         images=[("dst", "RGBA32F", "WRITE")],
-        consts=[("VEC3", "N"), ("FLOAT", "dt"), ("VEC4", "emit"), ("VEC4", "burn"), ("FLOAT", "sharp")],
+        consts=[("VEC3", "N"), ("FLOAT", "dt"), ("VEC4", "emit"), ("VEC4", "burn"), ("FLOAT", "sharp"), ("VEC4", "trl"), ("FLOAT", "revert")],
         src="""
 // emit = (fuel amount, emit temperature, smoke amount at emitter, time)
 // burn = (burn rate, heat released, smoke from burning, cooling)
@@ -130,7 +333,8 @@ void main(){
       vec4 t = texelFetch(scal, clamp(b + ivec3(x, y, z), ivec3(0), ivec3(N) - 1), 0);
       lo = min(lo, t); hi = max(hi, t);
     }
-    s = clamp(corr, lo, hi);
+    // Clamp: cut the correction at the limits. Revert: where it overshoots, keep the semi-Lagrangian value (smoother)
+    s = revert > 0.5 ? mix(corr, s, min(vec4(1.0), vec4(lessThan(corr, lo)) + vec4(greaterThan(corr, hi)))) : clamp(corr, lo, hi);
   }
   float m = texelFetch(mask, c, 0).r;
   // flickering emission: the emitter gives off fuel in moving patches
@@ -139,6 +343,12 @@ void main(){
   s.z = max(s.z, e * emit.x);                       // fuel
   s.y = max(s.y, e * emit.y);                       // hot: ignites
   s.x = max(s.x, e * emit.z);
+  if (trl.x > 0.5) {                                  // particle trails: smoke (r, per second), fire (g: fuel + heat), heat (b)
+    vec4 tr = texelFetch(trail, c, 0);
+    s.x += tr.r * dt;
+    s.z = max(s.z, tr.g);
+    s.y = max(s.y, max(tr.g, tr.b));
+  }
   float b = min(s.z, burn.x * dt * s.z * 3.0 + 0.02 * dt) * step(0.25, s.y);
   s.z -= b;
   s.y += b * burn.y;
@@ -314,7 +524,8 @@ void main(){
     "particles": dict(
         samplers=[("vel", "FLOAT_3D"), ("solid", "FLOAT_3D"), ("pts", "FLOAT_2D")],
         images=[("ppos", "RGBA32F", "READ|WRITE", "FLOAT_2D"), ("pvel", "RGBA32F", "READ|WRITE", "FLOAT_2D")],
-        consts=[("VEC3", "N"), ("FLOAT", "dt"), ("FLOAT", "time"), ("IVEC4", "spawn"), ("VEC4", "motion"), ("VEC4", "birth")],
+        consts=[("VEC3", "N"), ("FLOAT", "dt"), ("FLOAT", "time"), ("IVEC4", "spawn"), ("VEC4", "motion"), ("VEC4", "birth"),
+                ("VEC4", "hit")],
         group=(64, 1, 1),
         src="""
 // spawn = (first index, how many, particle count, emitter points); motion = (follow flow /s, gravity vox/s2, flutter vox/s2, unused)
@@ -335,7 +546,8 @@ void main(){
     P = vec4(p, life);
     V = vec4(d * birth.x * (0.4 + 0.6 * rnd(i + 0.5)) + texture(vel, p / N).xyz, life);
   } else if (P.w > 0.0) {
-    vec3 fv = texture(vel, P.xyz / N).xyz;
+    bool inBox = all(greaterThanEqual(P.xyz, vec3(0.0))) && all(lessThanEqual(P.xyz, N));
+    vec3 fv = inBox ? texture(vel, P.xyz / N).xyz : vec3(0.0);   // outside the box: still air, the particle flies on
     V.xyz += (fv - V.xyz) * min(1.0, motion.x * dt);
     V.z -= motion.y * dt;
     if (motion.z > 0.0) {
@@ -344,9 +556,10 @@ void main(){
     }
     P.xyz += V.xyz * dt;
     P.w -= dt;
-    if (P.z < 0.0) { P.z = 0.0; V.z = abs(V.z) * 0.35; V.xy *= 0.7; }          // bounce off the floor
-    if (any(lessThan(P.xyz, vec3(-1.0))) || any(greaterThan(P.xyz, N + 1.0))) P.w = 0.0;
-    else if (texture(solid, P.xyz / N).r > 0.5) {                           // hit a collider: bounce off its surface
+    if (P.z < 0.0 && motion.w < 0.5) { P.z = 0.0; V.z = abs(V.z) * hit.x; V.xy *= 1.0 - hit.y; }   // bounce off the floor (not when the box moves)
+    vec3 far = N * 2.0 + 16.0;                                               // far outside the box: drop it
+    if (any(lessThan(P.xyz, -far)) || any(greaterThan(P.xyz, N + far))) P.w = 0.0;
+    else if (inBox && texture(solid, P.xyz / N).r > 0.5) {                           // hit a collider: bounce off its surface
       vec3 e = vec3(1.0, 0.0, 0.0);
       vec3 g = vec3(texture(solid, (P.xyz + e.xyy) / N).r - texture(solid, (P.xyz - e.xyy) / N).r,
                     texture(solid, (P.xyz + e.yxy) / N).r - texture(solid, (P.xyz - e.yxy) / N).r,
@@ -356,7 +569,7 @@ void main(){
       else {
         vec3 n = -normalize(g);                                                // out of the collider
         float vn = dot(V.xyz, n);
-        if (vn < 0.0) V.xyz = (V.xyz - n * vn) * 0.7 - n * vn * 0.35;          // lose speed, like on the floor
+        if (vn < 0.0) V.xyz = (V.xyz - n * vn) * (1.0 - hit.y) - n * vn * hit.x;   // lose speed, like on the floor
       }
     }
   }
@@ -382,7 +595,12 @@ void main(){
 PART_FRAG = """
 void main(){
   float d = texelFetch(depth, ivec2(gl_FragCoord.xy - vp.xy), 0).r;
-  if (gl_FragCoord.z > d + 1e-5) discard;            // behind a mesh
+  if (d > 0.0 && gl_FragCoord.z > d + 1e-5) discard; // behind a mesh (0: no depth to test, Material Preview)
+  if (look.z > 0.5) {                                 // ash (1) / debris (2): dark bits, not glowing
+    vec3 c = look.z < 1.5 ? vec3(0.42, 0.40, 0.38) : vec3(0.07, 0.055, 0.045);
+    FragColor = vec4(c * look.x * look.w * min(1.0, heat * 4.0), min(1.0, heat * 4.0));
+    return;
+  }
   vec3 hot = mix(vec3(1.0, 0.25, 0.03), vec3(1.0, 0.85, 0.5), heat * heat);
   FragColor = vec4(hot * (0.3 + heat) * look.x, 1.0);
 }"""
@@ -399,7 +617,11 @@ struct TFLights {
   vec4 pos[4];     // world position (w = 1) or direction towards the lamp (w = 2: Sun / key light)
   vec4 dir[4];     // Spot / Area axis (where it shines), w: cos of the cone edge, -2 = no cone
   vec4 col[4];     // colour x strength x gain (Point: / 4 pi, divided by distance^2 in the shader), w: spot blend
-  vec4 misc;       // x: number of lamps, y: edge fade (part of the box)
+  vec4 misc;       // x: number of lamps, y: edge fade (part of the box), z: coloured smoke on,
+                   // w: what to draw (0 all, 1 motion vectors, 2 flames only, 3 smoke only, 4 white smoke lit only: six-way maps)
+  vec4 fx;         // x: density contrast, y: emission mask (0 off, 1 density, 2 temperature, 3 flame), z: mask amount, w: transmitted light
+  vec4 tcol;       // transmitted light colour, w: seconds per frame (motion vectors)
+  vec4 disp;       // x: pixelate (pixels per block, 0 off), y: ray quality (steps per voxel / 1.67)
 };
 """
 DRAW_FRAG = """
@@ -414,7 +636,7 @@ vec3 lamps(vec3 p, vec4 T) {
   vec3 wp = (U.model * vec4(p, 1.0)).xyz, sum = vec3(0.0);
   for (int i = 0; i < 4; i++) {
     if (float(i) >= U.misc.x) break;
-    vec3 c = U.col[i].rgb * T[i];
+    vec3 c = U.col[i].rgb * T[i] * mix(vec3(1.0), U.tcol.rgb, (1.0 - T[i]) * U.fx.w);   // light through thick smoke takes a colour
     if (U.pos[i].w > 1.5) { sum += c; continue; }                // Sun (or the key light): no falloff
     vec3 d = U.pos[i].xyz - wp;
     float d2 = max(dot(d, d), 0.04);
@@ -437,6 +659,12 @@ vec3 glowc() { return rmp.w > 0.5 ? texture(ramps, vec2(mix(rmp.x, rmp.y, 0.75),
 void main(){
   vec3 ro = cam.xyz;
   vec3 rd = normalize(lpos - ro);
+  vec2 fc = gl_FragCoord.xy;
+  if (U.disp.x > 1.0) {                       // pixelate: one ray per block of pixels
+    fc = (floor((fc - vp.xy) / U.disp.x) + 0.5) * U.disp.x + vp.xy;
+    vec4 pf = imvp * vec4((fc - vp.xy) / vp.zw * 2.0 - 1.0, 1.0, 1.0);
+    rd = normalize(pf.xyz / pf.w - ro);
+  }
   vec3 inv = 1.0 / rd;
   vec3 t0 = (vec3(0.0) - ro) * inv, t1 = (vec3(1.0) - ro) * inv;
   vec3 tn3 = min(t0, t1), tf3 = max(t0, t1);
@@ -445,18 +673,21 @@ void main(){
   // stop at the scene depth (meshes in front of / inside the fire hide what is behind them)
   vec2 ndc = (gl_FragCoord.xy - vp.xy) / vp.zw * 2.0 - 1.0;
   float d = texelFetch(depth, ivec2(gl_FragCoord.xy - vp.xy), 0).r;
-  if (d < 1.0) {
+  if (d < 1.0 && d > 0.0) {                  // 0: no depth to test against (Material Preview gives none)
     vec4 hp = imvp * vec4(ndc, look.z > 0.5 ? d : d * 2.0 - 1.0, 1.0);
     tf = min(tf, dot(hp.xyz / hp.w - ro, rd));
   }
-  float st = 0.6 / N.w;                       // step in box space (0.6 voxel of the longest side)
-  float sv = 0.6;                             // the same step in voxels
-  vec3 col = vec3(0.0), glow = vec3(0.0);
+  float q = max(U.disp.y, 0.1);
+  float st = 0.6 / N.w / q;                   // step in box space (0.6 voxel of the longest side at quality 1)
+  float sv = 0.6 / q;                         // the same step in voxels
+  vec3 col = vec3(0.0), glow = vec3(0.0), mv = vec3(0.0), hitP = vec3(-1.0);
+  vec4 dat = vec4(0.0);
   float T = 1.0;
-  float t = tn + st * fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);  // jitter: no banding
-  for (int i = 0; i < 1024 && t < tf && T > 0.01; i++) {
+  float t = tn + st * fract(sin(dot(fc, vec2(12.9898, 78.233))) * 43758.5453);  // jitter: no banding
+  for (int i = 0; i < 4096 && t < tf && T > 0.01; i++) {
     vec4 s = texture(scal, ro + rd * t) * edge(ro + rd * t);
     float sigma = s.x * look.y;
+    if (U.fx.x > 0.0) sigma *= pow(s.x / (s.x + 0.15), U.fx.x * 3.0);           // density contrast: thin smoke fades, crisp surfaces
     float a = 1.0 - exp(-sigma * sv);
     vec3 P = ro + rd * t;
     vec4 L = texture(lit, P);
@@ -465,8 +696,19 @@ void main(){
     sh *= look.w;                                                               // light intensity
     vec3 base = smk.rgb;
     if (rmp.z > 0.5) base = texture(ramps, vec2(clamp(rmp.z < 1.5 ? s.y : s.x, 0.0, 1.0), 0.75)).rgb;
+    if (U.misc.z > 0.5) {                                                       // coloured smoke from the emitters
+      vec4 dy = texture(dye, P);
+      base = mix(base, dy.rgb / max(dy.a, 1e-4), clamp(dy.a, 0.0, 1.0));
+    }
+    if (U.misc.w > 3.5) base = vec3(1.0);
     vec3 smoke = base * sh * a;
-    if (lgt.w > 0.5) {                                                          // inner glow: the fire lights its smoke
+    if (U.misc.w > 1.5 && U.misc.w < 2.5) smoke = vec3(0.0);
+    if (U.misc.w > 0.5) {                                                       // motion vectors: the screen motion of what is seen
+      vec4 c0 = mvp * vec4(P, 1.0), c1 = mvp * vec4(P + texture(velt, P).xyz / N.xyz * U.tcol.w, 1.0);
+      float w = T * max(a, 1.0 - exp(-(s.w * s.w + 0.15 * s.y * s.y) * sv));
+      mv += vec3((c1.xy / c1.w - c0.xy / c0.w) * 0.5 * w, w);
+    }
+    if (lgt.w > 0.5 && U.misc.w < 3.5) {                                        // inner glow: the fire lights its smoke
       float g = lgt.y > 0.5 ? floor(L.g * lgt.y * 2.0 + 0.5) / (lgt.y * 2.0) : L.g;
       smoke += glowc() * g * lgt.z * a;
     }
@@ -477,12 +719,32 @@ void main(){
       fc = rc.rgb * rc.a * 1.6;
     }
     vec3 emit = fc * (s.w * s.w + 0.15 * s.y * s.y) * look.x * sv;
+    if (U.misc.w > 2.5) emit = vec3(0.0);
+    if (U.fx.y > 0.5) {                                                         // emission mask: glow only where it is dense / hot / burning
+      float m = U.fx.y < 1.5 ? s.x * 2.0 : (U.fx.y < 2.5 ? s.y : s.w * 1.5);
+      emit *= mix(1.0, clamp(m, 0.0, 1.0), U.fx.z);
+    }
+    if (U.misc.w > 4.5) {                                                       // data passes for sprites
+      float e = (s.w * s.w + 0.15 * s.y * s.y) * sv;
+      dat += vec4(T * a, T * e, T * a * clamp(s.y, 0.0, 1.0), 0.0);
+      if (T * (1.0 - a) < 0.5 && hitP.x < -0.5) hitP = P;                       // the surface: where it turns half opaque
+    }
     col += T * smoke;
     glow += T * emit;
     T *= 1.0 - a;
     t += st;
   }
+  if (U.misc.w > 4.5 && U.misc.w < 5.5) { FragColor = vec4(dat.x, 1.0 - exp(-dat.y), dat.z / max(dat.x, 1e-4), 1.0); return; }
+  if (U.misc.w > 5.5 && U.misc.w < 6.5) { FragColor = vec4(hitP, hitP.x < -0.5 ? 0.0 : 1.0); return; }
+  if (U.misc.w > 6.5) {                                                         // density gradient at the surface (box space)
+    vec3 d = 1.5 / N.xyz, g = vec3(0.0);
+    if (hitP.x > -0.5) g = vec3(texture(scal, hitP + vec3(d.x, 0, 0)).x - texture(scal, hitP - vec3(d.x, 0, 0)).x,
+                                texture(scal, hitP + vec3(0, d.y, 0)).x - texture(scal, hitP - vec3(0, d.y, 0)).x,
+                                texture(scal, hitP + vec3(0, 0, d.z)).x - texture(scal, hitP - vec3(0, 0, d.z)).x);
+    FragColor = vec4(g, hitP.x < -0.5 ? 0.0 : 1.0); return;
+  }
   glow = 1.0 - exp(-glow);                     // soft tone curve: bright flames stay orange instead of clipping to white
+  if (U.misc.w > 0.5 && U.misc.w < 1.5) { FragColor = vec4(mv.xy / max(mv.z, 1e-5), 0.0, 1.0 - T); return; }
   FragColor = vec4(col + glow, 1.0 - T);
 }"""
 
@@ -500,6 +762,9 @@ def _make_compute(name, spec):
         slot += 1
     for typ, nm in spec.get("consts", []):
         info.push_constant(typ, nm)
+    if "ubo" in spec:                                   # (struct source, struct name, variable name)
+        info.typedef_source(spec["ubo"][0])
+        info.uniform_buf(0, spec["ubo"][1], spec["ubo"][2])
     info.compute_source(COMMON + spec["src"])
     return gpu.shader.create_from_info(info)
 
@@ -522,6 +787,8 @@ def shaders():
         info.sampler(2, "FLOAT_3D", "lit")
         info.sampler(3, "FLOAT_2D", "ramps")
         info.sampler(4, "FLOAT_3D", "shad")
+        info.sampler(5, "FLOAT_3D", "dye")
+        info.sampler(6, "FLOAT_3D", "velt")
         info.typedef_source(LIGHTS_STRUCT)
         info.uniform_buf(0, "TFLights", "U")
         info.push_constant("MAT4", "mvp")
@@ -558,38 +825,105 @@ def shaders():
 
 
 # ---------------------------------------------------------------- simulation
-def _surface_points(objs, voxel, seed=1):
-    """Area-weighted random points on the evaluated surface of the objects, in each object's local space.
-    About 6 points per voxel-sized patch of surface, so the shell has no holes at any resolution"""
-    rng = np.random.default_rng(seed)
-    deps = bpy.context.evaluated_depsgraph_get()
-    tris, owners, areas = [], [], []
-    for o in objs:
-        me = o.evaluated_get(deps).to_mesh()
+def _eval_tris(o, deps):
+    """(ntri, 3, 3) triangles of the evaluated mesh (modifiers, shape keys, armature), in the object's local space"""
+    ev = o.evaluated_get(deps)
+    me = ev.to_mesh()
+    try:
         me.calc_loop_triangles()
         co = np.empty(len(me.vertices) * 3, np.float32)
         me.vertices.foreach_get("co", co)
         idx = np.empty(len(me.loop_triangles) * 3, np.int32)
         me.loop_triangles.foreach_get("vertices", idx)
-        tl = co.reshape(-1, 3)[idx.reshape(-1, 3)]
-        tw = tl @ np.array(o.matrix_world.to_3x3(), np.float32).T          # world size counts, not local
-        tris.append(tl)
-        areas.append(0.5 * np.linalg.norm(np.cross(tw[:, 1] - tw[:, 0], tw[:, 2] - tw[:, 0]), axis=1))
-        owners.append(np.full(len(idx) // 3, len(owners)))
-        o.evaluated_get(deps).to_mesh_clear()
-    t = np.concatenate(tris)
-    own = np.concatenate(owners)
-    area = np.concatenate(areas)
-    if len(t) == 0 or area.sum() <= 0:
-        return np.zeros((0, 3), np.float32), np.zeros(0, int)
-    count = int(np.clip(area.sum() / (voxel * voxel) * 6, 4000, 600000))
-    pick = rng.choice(len(t), size=count, p=area / area.sum())
-    u, v = rng.random((2, count))
+        return co.reshape(-1, 3)[idx.reshape(-1, 3)]
+    finally:
+        ev.to_mesh_clear()
+
+
+def _tri_area(tl, o):
+    tw = tl @ np.array(o.matrix_world.to_3x3(), np.float32).T          # world size counts, not local
+    return 0.5 * np.linalg.norm(np.cross(tw[:, 1] - tw[:, 0], tw[:, 2] - tw[:, 0]), axis=1)
+
+
+def _sample_tris(area, count, rng):
+    """count area-weighted random (triangle, u, v)"""
+    tri = rng.choice(len(area), size=count, p=area / area.sum())
+    u, v = rng.random((2, count)).astype(np.float32)
     flip = u + v > 1
     u[flip], v[flip] = 1 - u[flip], 1 - v[flip]
-    tt = t[pick]
-    pts = tt[:, 0] + (tt[:, 1] - tt[:, 0]) * u[:, None] + (tt[:, 2] - tt[:, 0]) * v[:, None]
-    return pts, own[pick]
+    return tri, u, v
+
+
+def _bary(tl, tri, u, v):
+    t = tl[tri]
+    return t[:, 0] + (t[:, 1] - t[:, 0]) * u[:, None] + (t[:, 2] - t[:, 0]) * v[:, None]
+
+
+def _deforms(o):
+    """Can the object's shape change over time (modifiers: armature, geometry nodes..., or shape keys)?"""
+    return bool(o.modifiers) or getattr(getattr(o, "data", None), "shape_keys", None) is not None
+
+
+class _Surface:
+    """Random points on the surfaces of some objects, kept as (triangle, u, v), so a deforming mesh can move them along"""
+
+    def __init__(self, objs, voxel, seed=1):
+        self.rng = np.random.default_rng(seed)
+        deps = bpy.context.evaluated_depsgraph_get()
+        per = []
+        for o in objs:
+            tl = _eval_tris(o, deps)
+            per.append((tl, _tri_area(tl, o)))
+        total = sum(float(a.sum()) for _tl, a in per)
+        count = int(np.clip(total / (voxel * voxel) * 6, 4000, 600000)) if total > 0 else 0   # ~6 points per voxel patch
+        pts, own, self.tri, self.u, self.v, self.ntri = [], [], [], [], [], []
+        for k, (tl, a) in enumerate(per):
+            n = int(round(count * float(a.sum()) / total)) if total > 0 else 0
+            if n == 0 or len(tl) == 0:
+                tri = np.zeros(0, int)
+                u = v = np.zeros(0, np.float32)
+            else:
+                tri, u, v = _sample_tris(a, n, self.rng)
+            pts.append(_bary(tl, tri, u, v) if len(tri) else np.zeros((0, 3), np.float32))
+            own.append(np.full(len(tri), k))
+            self.tri.append(tri)
+            self.u.append(u)
+            self.v.append(v)
+            self.ntri.append(len(tl))
+        self.points = np.concatenate(pts).astype(np.float32) if pts else np.zeros((0, 3), np.float32)
+        self.owner = np.concatenate(own) if own else np.zeros(0, int)
+        self.stamps = {}
+
+    def refresh(self, names, points):
+        """Move the points of deforming objects to their current shape. points: the array the surface points start
+        (the first len(self.owner) rows), changed in place"""
+        deps = None
+        for k, name in enumerate(names):
+            o = bpy.data.objects.get(name)
+            if o is None or not _deforms(o) or len(self.tri[k]) == 0:
+                continue
+            stamp = (bpy.context.scene.frame_current, _GEOM_STAMP.get(name, 0))
+            if self.stamps.get(name) == stamp:
+                continue
+            self.stamps[name] = stamp
+            deps = deps or bpy.context.evaluated_depsgraph_get()
+            tl = _eval_tris(o, deps)
+            if len(tl) == 0:
+                continue
+            if len(tl) != self.ntri[k]:                       # the topology changed: sample again
+                self.tri[k], self.u[k], self.v[k] = _sample_tris(_tri_area(tl, o), len(self.tri[k]), self.rng)
+                self.ntri[k] = len(tl)
+            points[np.flatnonzero(self.owner == k)] = _bary(tl, self.tri[k], self.u[k], self.v[k])
+
+
+_GEOM_STAMP = {}   # object name -> count of geometry updates seen (edits, posing an armature)
+
+
+@bpy.app.handlers.persistent
+def _geom_update(scene, depsgraph):
+    for u in depsgraph.updates:
+        if u.is_updated_geometry and isinstance(u.id, bpy.types.Object):
+            _GEOM_STAMP[u.id.name] = _GEOM_STAMP.get(u.id.name, 0) + 1
 
 
 def _volume_points(objs, voxel, seed=3):
@@ -632,17 +966,21 @@ class LiveSim:
         self.N = tuple(max(8, int(round(s.live_resolution * d / longest / GROUP)) * GROUP) for d in self.bsize)
         self.Nf = tuple(float(n) for n in self.N)
         vox = min(self.bsize[i] / self.N[i] for i in range(3)) * max(domain.matrix_world.to_scale())
-        self.points_local, self.points_owner = _surface_points(emitters, vox)
+        self.surf = _Surface(emitters, vox)
+        self.points_local, self.points_owner = self.surf.points.copy(), self.surf.owner.copy()
         if s.live_emit_from == "VOLUME":                 # inside the mesh too
             vp, vo = _volume_points(emitters, vox)
             self.points_local = np.concatenate([self.points_local, vp])
             self.points_owner = np.concatenate([self.points_owner, vo])
-        self.cpoints_local, self.cpoints_owner = _surface_points(colliders, vox, seed=2) if colliders else (None, None)
+        self.csurf = _Surface(colliders, vox, seed=2) if colliders else None
+        self.cpoints_local, self.cpoints_owner = (self.csurf.points, self.csurf.owner) if colliders else (None, None)
         self.tex = {}
         self.frame = 0
         self.time = 0.0
         self.light_key = None
-        self.pcursor, self.pfrac = 0, 0.0          # sparks: next index to spawn, fraction of a particle carried over
+        self.pcursor, self.pfrac = {}, {}          # per particle system: next index to spawn, fraction of a particle carried over
+        self.shift = [0, 0, 0]                     # follow domain: voxels the box moved since the start
+        self.follow_offset = None                  # follow domain: box position - emitters' centre, at the start
         self._alloc()
 
     def _alloc(self):
@@ -655,12 +993,15 @@ class LiveSim:
             t.filter_mode(True)
             self.tex[k] = t
 
-    def _ensure_particles(self):
-        if "ppos" not in self.tex:
-            for k in ("ppos", "pvel"):
+    def _ensure_particles(self, slot=0):
+        """-> texture names (positions, velocities) of particle system slot (0: the main one, 1-3: the extra ones)"""
+        pp, pv = _pkeys(slot)
+        if pp not in self.tex:
+            for k in (pp, pv):
                 t = gpu.types.GPUTexture((128, PCOUNT // 128), format="RGBA32F")
                 t.clear(format="FLOAT", value=(0.0, 0.0, 0.0, 0.0))
                 self.tex[k] = t
+        return pp, pv
 
     def reset(self):
         for k, t in self.tex.items():
@@ -693,9 +1034,12 @@ class LiveSim:
         Re-done every step, so moving objects are followed"""
         if names is None:
             names, local, owner = self.emitter_names, self.points_local, self.points_owner
+            self.surf.refresh(names, local)                  # deforming emitters: follow their shape
+        elif key == "cpts" and self.csurf is not None:
+            self.csurf.refresh(names, local)
         domain = bpy.data.objects[self.domain_name]
         to_dom = domain.matrix_world.inverted()
-        out = []
+        out, owners = [], []
         for i, name in enumerate(names):
             o = bpy.data.objects.get(name)
             if o is None:
@@ -704,7 +1048,10 @@ class LiveSim:
             p = local[owner == i]
             p = p @ m[:3, :3].T + m[:3, 3]
             out.append(p)
+            owners.append(np.full(len(p), i))
         pts = np.concatenate(out) if out else np.zeros((1, 3), np.float32)
+        if key == "pts":
+            self.points_owner_live = np.concatenate(owners) if owners else np.zeros(1, int)   # emitter of each uploaded point
         vox = (pts - np.array(self.bmin, np.float32)) / np.array(self.bsize, np.float32) * np.array(self.Nf, np.float32)
         w = 256
         h = (len(vox) + w - 1) // w
@@ -713,9 +1060,210 @@ class LiveSim:
         self.tex[key] = gpu.types.GPUTexture((w, h), format="RGBA32F", data=gpu.types.Buffer("FLOAT", h * w * 4, buf.ravel()))
         return len(vox), w
 
+    def _ext_forces(self, s, dt):
+        """Force objects of the scene (Line Force, Eddies, Vector Field) -> one pass: vel -> vel2. False: none"""
+        objs = [o for o in bpy.context.scene.objects if o.type == "EMPTY" and o.turbo_fire_force.kind != "NONE" and o.visible_get()]
+        if not objs:
+            return False
+        domain = bpy.data.objects[self.domain_name]
+        vs = self.voxel_size() * max(domain.matrix_world.to_scale())            # metres per voxel
+        vox = 1.0 / min(vs)
+        to_vox = (Matrix.Diagonal((*(self.Nf[i] / self.bsize[i] for i in range(3)), 1.0)) @ Matrix.Translation(-self.bmin)
+                  @ domain.matrix_world.inverted())                             # world -> voxels
+        d = np.zeros(16 * 2 + 4 + 8 * 3 * 4 + 16 * 2 * 4 + 4, np.float32)
+        o_la, o_lb, o_lf, o_ec, o_ea = 36, 36 + 32, 36 + 64, 36 + 96, 36 + 96 + 64
+        o_cnt = o_ea + 64
+        nl = ne = 0
+        field = None
+        for o in objs:
+            f = o.turbo_fire_force
+            m = o.matrix_world
+            if f.kind == "LINE" and nl < 8:
+                half = m.to_3x3() @ Vector((0.0, 0.0, o.empty_display_size))
+                a, b = to_vox @ (m.translation - half), to_vox @ (m.translation + half)
+                d[o_la + nl * 4:o_la + nl * 4 + 4] = (*a, f.radius * vox)
+                d[o_lb + nl * 4:o_lb + nl * 4 + 4] = (*b, f.strength * vox)
+                d[o_lf + nl * 4] = f.flow * vox
+                nl += 1
+            elif f.kind == "EDDIES":
+                for e in self._eddies(o, f, dt):
+                    if ne >= 16:
+                        break
+                    c, axis, r, strength = e
+                    d[o_ec + ne * 4:o_ec + ne * 4 + 4] = (*(to_vox @ c), r * vox)
+                    va = (to_vox.to_3x3() @ axis).normalized()          # world -> voxel axes (a turned or squashed box)
+                    d[o_ea + ne * 4:o_ea + ne * 4 + 4] = (*va, strength * vox)
+                    ne += 1
+            elif f.kind == "FIELD" and field is None:
+                tex = _field_texture(f)
+                if tex is not None:
+                    field = tex
+                    # voxel -> world -> the empty's cube (-size..size) -> [0,1]
+                    sz = o.empty_display_size
+                    to_uvw = Matrix.Translation((0.5, 0.5, 0.5)) @ Matrix.Diagonal((0.5 / sz, 0.5 / sz, 0.5 / sz, 1.0)) @ m.inverted()
+                    vf = to_uvw @ to_vox.inverted()
+                    vfm = (to_vox.to_3x3() @ m.to_3x3().normalized()).to_4x4()   # field vectors (m/s, in the box's axes) -> voxels/s
+                    d[0:16] = [vf[r][c] for c in range(4) for r in range(4)]
+                    d[16:32] = [vfm[r][c] for c in range(4) for r in range(4)]
+                    d[32:36] = (1.0, f.steer, f.push, f.strength)
+        d[o_cnt:o_cnt + 2] = (nl, ne)
+        if not (nl or ne or field is not None):
+            return False
+        ubo = _UBOS.get(("forces", self.domain_name))
+        if ubo is None:
+            ubo = _UBOS[("forces", self.domain_name)] = gpu.types.GPUUniformBuf(d)
+        else:
+            ubo.update(d)
+        sh = self._run("extforce", samplers=[("vel", "vel")], images=[("dst", "vel2")], N=self.Nf, dt=dt)
+        sh.uniform_sampler("field", field if field is not None else _dummy3d())
+        sh.uniform_block("F", ubo)
+        gpu.compute.dispatch(sh, *self._groups())
+        return True
+
+    def _eddies(self, o, f, dt):
+        """The eddies of one Eddies object: they appear, drift and fade inside its box. -> [(centre, axis, radius, strength)]"""
+        st = self.__dict__.setdefault("eddy_state", {}).setdefault(o.name, [])
+        rng = self.__dict__.setdefault("eddy_rng", np.random.default_rng(7))
+        m, sz = o.matrix_world, o.empty_display_size
+        for e in st:
+            e["age"] += dt
+            e["pos"] += e["drift"] * dt
+        st[:] = [e for e in st if e["age"] < e["life"]][: f.count]
+        while len(st) < f.count:
+            ax = Vector(rng.normal(size=3)).normalized()
+            st.append(dict(pos=Vector(rng.uniform(-1.0, 1.0, 3)), drift=Vector(rng.normal(size=3)) * 0.15, axis=ax,
+                           age=0.0 if st else float(rng.uniform(0.0, f.life)), life=f.life * float(rng.uniform(0.6, 1.4))))
+        out = []
+        for e in st:
+            fade = math.sin(math.pi * min(e["age"] / e["life"], 1.0))
+            out.append((m @ (e["pos"] * sz), (m.to_3x3() @ e["axis"]).normalized(), f.radius, f.strength * fade))
+        return out
+
+    def _filters(self, s):
+        """Volume filters -> the texture the viewport and the bake show (self.view): 'scal' when none is on"""
+        key = (self.frame, _filter_key(s))
+        if key != getattr(self, "filter_key", None):
+            self.light_key = None                           # the light pass reads the filtered volume
+        self.filter_key = key
+        on = (s.live_filter_sharpen != 0.0 or s.live_filter_dilate != 0 or s.live_filter_modulation > 0.0 or s.live_slice != "NONE"
+              or s.live_filter_motion_blur > 0.0)
+        if not on:
+            self.view = "scal"
+            for k in ("fscal", "fscal2"):
+                self.tex.pop(k, None)
+            return
+        for k in ("fscal", "fscal2"):
+            if k not in self.tex:
+                t = gpu.types.GPUTexture(self.N, format="RGBA32F")
+                t.filter_mode(True)
+                self.tex[k] = t
+        D, g = gpu.compute.dispatch, self._groups()
+        axis = {"NONE": 0.0, "X": 1.0, "Y": 2.0, "Z": 3.0}[s.live_slice]
+        D(self._run("vfilter", samplers=[("src", "scal")], images=[("dst", "fscal")], N=self.Nf,
+                    fp=(s.live_filter_sharpen, s.live_filter_modulation, axis, s.live_slice_soft),
+                    sl=(s.live_slice_from, s.live_slice_to, 0.0, 0.0), shm=FILTER_FIELDS[s.live_filter_sharpen_what]), *g)
+        a, b = "fscal", "fscal2"
+        for _ in range(abs(s.live_filter_dilate)):
+            D(self._run("vdilate", samplers=[("src", a)], images=[("dst", b)], N=self.Nf, grow=float(s.live_filter_dilate),
+                        dm=FILTER_FIELDS[s.live_filter_dilate_what]), *g)
+            a, b = b, a
+        if s.live_filter_motion_blur > 0.0:                # shutter: the part of a frame (1/24 s of simulated time) the blur spans
+            D(self._run("vblur", samplers=[("src", a), ("vel", "vel")], images=[("dst", b)], N=self.Nf,
+                        mb=(s.live_filter_motion_blur / 24.0 * s.live_speed, 4.0, 0.0, 0.0)), *g)
+            a, b = b, a
+        self.view = a
+
+    def _dyes(self):
+        """Per emitter: (r, g, b, 2) when it has its own smoke colour, (0, 0, 0, 1) for plain smoke. None: nobody is coloured"""
+        out, any_dye = [], False
+        for name in self.emitter_names:
+            o = bpy.data.objects.get(name)
+            if o is not None and o.turbo_fire_dye:
+                out.append((*o.turbo_fire_dye_color, 2.0))
+                any_dye = True
+            else:
+                out.append((0.0, 0.0, 0.0, 1.0))
+        return out if any_dye else None
+
+    def _dye_step(self, dt, on):
+        dyes = self._dyes()
+        if dyes is None:
+            for k in ("dye", "dye2", "emc", "pcol"):
+                self.tex.pop(k, None)
+            return
+        N, g = self.Nf, self._groups()
+        for k in ("dye", "dye2", "emc"):
+            if k not in self.tex:
+                t = gpu.types.GPUTexture(self.N, format="RGBA32F")
+                t.clear(format="FLOAT", value=(0.0, 0.0, 0.0, 0.0))
+                t.filter_mode(True)
+                self.tex[k] = t
+        self.tex["emc"].clear(format="FLOAT", value=(0.0, 0.0, 0.0, 0.0))
+        w = self.wpts
+        h = (self.npts + w - 1) // w
+        buf = np.zeros((h * w, 4), np.float32)
+        cols = np.array(dyes, np.float32)
+        own = self.points_owner_live
+        buf[: len(own)] = cols[own]
+        self.tex["pcol"] = gpu.types.GPUTexture((w, h), format="RGBA32F", data=gpu.types.Buffer("FLOAT", h * w * 4, buf.ravel()))
+        D = gpu.compute.dispatch
+        D(self._run("dye_splat", samplers=[("pts", "pts"), ("pcol", "pcol")], images=[("dst", "emc")], N=N, count=self.npts, width=w),
+          (self.npts + 63) // 64, 1, 1)
+        D(self._run("advect_dye", samplers=[("vel", "vel"), ("dye", "dye"), ("emc", "emc"), ("solid", "solid")], images=[("dst", "dye2")],
+                    N=N, dt=dt, on=on), *g)
+        self.tex["dye"], self.tex["dye2"] = self.tex["dye2"], self.tex["dye"]
+
+    def _emitters_center(self):
+        objs = [bpy.data.objects[n] for n in self.emitter_names if n in bpy.data.objects]
+        if not objs:
+            return None
+        return sum((o.matrix_world.translation for o in objs), Vector()) / len(objs)
+
+    def _follow(self, s):
+        """Follow Domain: move the box with its emitters, in whole voxels, and move the contents back the other way"""
+        domain = bpy.data.objects[self.domain_name]
+        fo = s.live_follow_object
+        c = fo.matrix_world.translation.copy() if fo is not None else self._emitters_center()
+        if c is None:
+            return
+        if (fo.name if fo else None) != getattr(self, "follow_target", None):     # other target: start over from here
+            self.follow_target = fo.name if fo else None
+            self.follow_offset = None
+        if not s.live_follow or self.follow_offset is None:
+            self.follow_offset = domain.matrix_world.translation - c
+            return
+        want = c + self.follow_offset - domain.matrix_world.translation          # world
+        q = domain.matrix_world.to_3x3().inverted() @ want                       # domain local
+        vs = self.voxel_size()
+        d = [int(round(q[i] / vs[i])) for i in range(3)]
+        if not any(d):
+            return
+        D = gpu.compute.dispatch
+        g = self._groups()
+        tmp = {}
+        for k in ("vel", "scal", "dye"):
+            if k not in self.tex:
+                continue
+            other = {"vel": "vel2", "scal": "scal2", "dye": "dye2"}[k]
+            D(self._run("shift", samplers=[("src", k)], images=[("dst", other)], N=self.Nf, d=(d[0], d[1], d[2], 0)), *g)
+            tmp[k] = other
+        for k, other in tmp.items():
+            self.tex[k], self.tex[other] = self.tex[other], self.tex[k]
+        for k in ("p", "p2"):
+            self.tex[k].clear(format="FLOAT", value=(0.0,))
+        for slot in range(4):
+            pp = _pkeys(slot)[0]
+            if pp in self.tex:
+                D(self._run("pshift", images=[("ppos", pp)], d=(float(d[0]), float(d[1]), float(d[2]), 0.0), count=PCOUNT), PCOUNT // 64, 1, 1)
+        move = domain.matrix_world.to_3x3() @ Vector(d[i] * vs[i] for i in range(3))
+        domain.matrix_world = Matrix.Translation(move) @ domain.matrix_world
+        self.shift = [self.shift[i] + d[i] for i in range(3)]
+        self.light_key = None
+
     def step(self, s, dt):
         N, g = self.Nf, self._groups()
         D = gpu.compute.dispatch
+        self._follow(s)
         # emitter mask
         D(self._run("clear", images=[("dst", "mask")], N=N), *g)
         count, width = self._upload_points()
@@ -734,13 +1282,18 @@ class LiveSim:
         D(self._run("advect_vel", samplers=[("vel", "vel")], images=[("dst", "vel2")], N=N, dt=dt, damp=0.998, amb=amb), *g)
         on = 1.0 if s.live_emit_duration <= 0.0 or self.time < s.live_emit_duration else 0.0   # burst: emit only at the start
         D(self._run("advect_sl", samplers=[("vel", "vel2"), ("scal", "scal")], images=[("dst", "hat")], N=N, dt=dt), *g)
-        D(self._run("advect_scal", samplers=[("vel", "vel2"), ("scal", "scal"), ("mask", "mask"), ("hat", "hat"), ("solid", "solid")],
-                    images=[("dst", "scal2")], N=N, dt=dt, sharp=s.live_sharpness, emit=(s.live_fuel * on, on, 0.08 * s.live_smoke_amount * on, self.time), burn=(s.live_burn_rate, 0.6, 0.25 * s.live_smoke_amount, s.live_cooling)), *g)
+        trail = "trail" in self.tex and any(ps.live_particle_trail != "NONE" for _k, ps in particle_systems(s))
+        trl = (1.0 if trail else 0.0, 0.0, 0.0, 0.0)
+        D(self._run("advect_scal", samplers=[("vel", "vel2"), ("scal", "scal"), ("mask", "mask"), ("hat", "hat"), ("solid", "solid"),
+                                              ("trail", "trail" if trail else "mask")],
+                    images=[("dst", "scal2")], N=N, dt=dt, sharp=s.live_sharpness, trl=trl, revert=1.0 if s.live_limiter == "REVERT" else 0.0, emit=(s.live_fuel * on, on, 0.08 * s.live_smoke_amount * on, self.time), burn=(s.live_burn_rate, 0.6, 0.25 * s.live_smoke_amount, s.live_cooling)), *g)
         D(self._run("curl", samplers=[("vel", "vel2")], images=[("dst", "crl")], N=N), *g)
         D(self._run("forces", samplers=[("vel", "vel2"), ("scal", "scal2"), ("crl", "crl"), ("mask", "mask")], images=[("dst", "vel")],
                     N=N, dt=dt, frc=(s.live_buoyancy * scale, 2.0 * scale, s.live_vorticity * scale, s.live_flame_vorticity * scale),
                     wind=(*amb, 0.5), turb=(s.live_turbulence * scale * 4.0, s.live_turbulence_size * max(N) / 64.0, self.time, 0.0),
                     jet=(*jet, 1.0 if any(s.live_jet) else 0.0)), *g)
+        if self._ext_forces(s, dt):
+            self.tex["vel"], self.tex["vel2"] = self.tex["vel2"], self.tex["vel"]
         D(self._run("divergence", samplers=[("vel", "vel"), ("scal", "scal2")], images=[("dst", "div")], N=N, expansion=s.live_expansion * scale), *g)
         a, b = "p", "p2"
         for _ in range(s.live_pressure_iterations):
@@ -749,26 +1302,47 @@ class LiveSim:
         D(self._run("project", samplers=[("vel", "vel"), ("prs", a), ("solid", "solid")], images=[("dst", "vel2")], N=N), *g)
         self.tex["vel"], self.tex["vel2"] = self.tex["vel2"], self.tex["vel"]
         self.tex["scal"], self.tex["scal2"] = self.tex["scal2"], self.tex["scal"]
-        if s.live_particles != "NONE":
-            self._ensure_particles()
-            self.pfrac += s.live_particle_rate * dt * on
-            born = min(int(self.pfrac), PCOUNT)
-            self.pfrac -= born
-            vmin = min(vs)
-            D(self._run("particles", samplers=[("vel", "vel"), ("solid", "solid"), ("pts", "pts")], images=[("ppos", "ppos"), ("pvel", "pvel")],
-                        N=N, dt=dt, time=self.time, spawn=(self.pcursor, born, PCOUNT, self.npts),
-                        motion=(s.live_particle_follow, s.live_particle_gravity / vmin, s.live_particle_flutter / vmin, 0.0),
-                        birth=(s.live_particle_speed / vmin, s.live_particle_life, float(self.wpts), 1.5)), PCOUNT // 64, 1, 1)
-            self.pcursor = (self.pcursor + born) % PCOUNT
+        self._dye_step(dt, on)
+        systems = particle_systems(s)
+        trails = [x for x in systems if x[1].live_particle_trail != "NONE"]
+        if trails:
+            if "trail" not in self.tex:
+                t = gpu.types.GPUTexture(self.N, format="RGBA32F")
+                t.filter_mode(False)
+                self.tex["trail"] = t
+            self.tex["trail"].clear(format="FLOAT", value=(0.0, 0.0, 0.0, 0.0))
+        else:
+            self.tex.pop("trail", None)
+        vmin = min(vs)
+        for k, ps in systems:
+            pp, pv = self._ensure_particles(k)
+            self.pfrac[k] = self.pfrac.get(k, 0.0) + ps.live_particle_rate * dt * on
+            born = min(int(self.pfrac[k]), PCOUNT)
+            self.pfrac[k] -= born
+            cur = self.pcursor.get(k, 0)
+            D(self._run("particles", samplers=[("vel", "vel"), ("solid", "solid"), ("pts", "pts")], images=[("ppos", pp), ("pvel", pv)],
+                        N=N, dt=dt, time=self.time + k * 17.3, spawn=(cur, born, PCOUNT, self.npts),
+                        motion=(ps.live_particle_follow, ps.live_particle_gravity / vmin, ps.live_particle_flutter / vmin,
+                                1.0 if s.live_follow else 0.0),
+                        birth=(ps.live_particle_speed / vmin, ps.live_particle_life, float(self.wpts), 1.5),
+                        hit=(ps.live_particle_bounce, ps.live_particle_friction, 0.0, 0.0)), PCOUNT // 64, 1, 1)
+            self.pcursor[k] = (cur + born) % PCOUNT
+            if ps.live_particle_trail != "NONE":              # mark the voxels the particles passed, for the next step
+                a = ps.live_particle_trail_amount
+                amt = {"SMOKE": (a * 4.0, 0.0, 0.0, 0.0), "FIRE": (a, min(1.0, a), 0.0, 0.0), "HEAT": (0.0, 0.0, min(1.0, a), 0.0)}[ps.live_particle_trail]
+                D(self._run("ptrail", samplers=[("ppos", pp), ("pvel", pv)], images=[("dst", "trail")], N=N, count=PCOUNT, dt=dt, amt=amt),
+                  PCOUNT // 64, 1, 1)
         self.frame += 1
         self.time += dt
+        self._filters(s)                                   # after the frame count: the draw sees an up-to-date key
 
-    def read_particles(self):
-        """(alive positions in world space, heat 0..1) of the sparks"""
-        if "ppos" not in self.tex:
+    def read_particles(self, slot=0):
+        """(alive positions in world space, heat 0..1) of particle system slot"""
+        pp, pv = _pkeys(slot)
+        if pp not in self.tex:
             return np.zeros((0, 3), np.float32), np.zeros(0, np.float32)
-        P = np.frombuffer(self.tex["ppos"].read(), np.float32).reshape(-1, 4)
-        V = np.frombuffer(self.tex["pvel"].read(), np.float32).reshape(-1, 4)
+        P = np.frombuffer(self.tex[pp].read(), np.float32).reshape(-1, 4)
+        V = np.frombuffer(self.tex[pv].read(), np.float32).reshape(-1, 4)
         alive = P[:, 3] > 0.0
         P, V = P[alive], V[alive]
         dom = bpy.data.objects[self.domain_name]
@@ -784,9 +1358,16 @@ class LiveSim:
         arr = np.frombuffer(self.tex["vel"].read(), dtype=np.float32)
         return arr.reshape(self.N[2], self.N[1], self.N[0], 4)[..., :3].copy()
 
+    def read_dye(self):
+        """(nz, ny, nx, 4) dye: rgb x weight, weight; None when no emitter has its own smoke colour"""
+        if "dye" not in self.tex:
+            return None
+        arr = np.frombuffer(self.tex["dye"].read(), dtype=np.float32)
+        return arr.reshape(self.N[2], self.N[1], self.N[0], 4)
+
     def read_scalars(self):
         """(nz, ny, nx, 4) numpy array of density, temperature, fuel, flame"""
-        arr = np.frombuffer(self.tex["scal"].read(), dtype=np.float32)
+        arr = np.frombuffer(self.tex[getattr(self, "view", "scal")].read(), dtype=np.float32)
         return arr.reshape(self.N[2], self.N[1], self.N[0], 4)
 
 
@@ -874,12 +1455,15 @@ def _scene_lamps(s, center):
     return [o for _e, o in lamps[:4]], [o.name for _e, o in lamps[4:]]
 
 
+_LIGHT_OVERRIDE = []
 LIGHT_NORM = 0.5    # irradiance 2 W/m^2 (a Sun of strength 2, a 1000 W Point 6 m away) lights the smoke fully
 
 
 def _lights(box, s):
     """The lamps that light the smoke: [(kind, world position or direction towards it, colour x strength, cone axis, cone)].
     kind "POINT" (Point / Spot / Area) or "SUN". With no usable lamp: the Light Direction key light"""
+    if _LIGHT_OVERRIDE:                                  # sprite export: six-way maps light from one side at a time
+        return _LIGHT_OVERRIDE
     used, _dropped = _scene_lamps(s, box @ Vector((0.5, 0.5, 0.5)))
     out = []
     for o in used:
@@ -896,18 +1480,75 @@ def _lights(box, s):
     return out
 
 
+_FIELDS = {}   # (path, z fastest, mtime) -> 3D texture
+
+
+def _read_fga(path, z_fastest=False):
+    """.fga vector field (text): nx, ny, nz, min xyz, max xyz, then nx*ny*nz vectors, x fastest. -> (nz, ny, nx, 3)"""
+    with open(path) as fh:
+        vals = np.array([float(t) for t in fh.read().replace("\n", ",").split(",") if t.strip()], np.float32)
+    n = [int(v) for v in vals[:3]]
+    if min(n) < 1 or max(n) > 256:
+        raise ValueError("bad size %s (1..256 per side)" % n)
+    vec = vals[9:9 + n[0] * n[1] * n[2] * 3].reshape(-1, 3)
+    if len(vec) < n[0] * n[1] * n[2]:
+        raise ValueError("file too short")
+    if z_fastest:
+        return np.ascontiguousarray(vec.reshape(n[0], n[1], n[2], 3).transpose(2, 1, 0, 3))
+    return vec.reshape(n[2], n[1], n[0], 3)
+
+
+def _field_texture(f):
+    path = bpy.path.abspath(f.filepath)
+    if not path or not os.path.isfile(path):
+        return None
+    key = (path, f.z_fastest, os.path.getmtime(path))
+    if key not in _FIELDS:
+        _FIELDS.clear()
+        try:
+            a = _read_fga(path, f.z_fastest)
+        except (OSError, ValueError) as e:
+            print("Turbo Fire: vector field %s skipped: %s" % (path, e))
+            _FIELDS[key] = None
+            return None
+        nz, ny, nx = a.shape[:3]
+        buf = np.zeros((nz, ny, nx, 4), np.float32)
+        buf[..., :3] = a
+        t = gpu.types.GPUTexture((nx, ny, nz), format="RGBA32F", data=gpu.types.Buffer("FLOAT", buf.size, buf.ravel()))
+        t.filter_mode(True)
+        _FIELDS[key] = t
+    return _FIELDS[key]
+
+
+_DUMMY = {}
+
+
+def _dummy3d():
+    if "t" not in _DUMMY:
+        _DUMMY["t"] = gpu.types.GPUTexture((1, 1, 1), format="RGBA32F")
+        _DUMMY["t"].clear(format="FLOAT", value=(0.0, 0.0, 0.0, 0.0))
+    return _DUMMY["t"]
+
+
+MASK_MODES = ("NONE", "DENSITY", "TEMPERATURE", "FLAME")
 _UBOS = {}   # one uniform buffer per fire, kept alive: freeing it while the GPU still reads it crashes Blender
 
 
-def _lights_ubo(key, box, lights, edge=0.0):
-    d = np.zeros(16 + 16 * 3 + 4, np.float32)
+def _lights_ubo(key, box, lights, s, dye=False, mode=0.0, fdt=0.0, baked=False):
+    d = np.zeros(16 + 16 * 3 + 16, np.float32)
     d[:16] = [box[r][c] for c in range(4) for r in range(4)]                  # column-major mat4
     for i, (kind, v, col, axis, cone) in enumerate(lights):
         d[16 + i * 4:20 + i * 4] = (*v, 2.0 if kind == "SUN" else 1.0)
         d[32 + i * 4:36 + i * 4] = (*axis, cone[0])
         d[48 + i * 4:52 + i * 4] = (*col, cone[1])
     d[64] = len(lights)
-    d[65] = edge
+    d[65] = 0.0 if baked else s.live_edge_fade           # a bake has the fade in its grids already
+    d[66] = 1.0 if dye else 0.0
+    d[67] = mode
+    d[68:72] = (s.live_density_contrast, float(MASK_MODES.index(s.live_emission_mask)), s.live_emission_mask_amount, s.live_transmit)
+    d[72:75] = s.live_transmit_color
+    d[75] = fdt
+    d[76:78] = (float(s.live_pixelate), s.live_ray_quality)
     ubo = _UBOS.get(key)
     if ubo is None:
         ubo = _UBOS[key] = gpu.types.GPUUniformBuf(d)
@@ -942,7 +1583,7 @@ def _update_light(sim, box, s, force=False):
         return
     sim.light_key = key
     g = [((n + 1) // 2 + GROUP - 1) // GROUP for n in sim.N]
-    gpu.compute.dispatch(sim._run("light", samplers=[("scal", "scal")], images=[("dst", "light"), ("shad", "shad")], N=sim.Nf,
+    gpu.compute.dispatch(sim._run("light", samplers=[("scal", getattr(sim, "view", "scal"))], images=[("dst", "light"), ("shad", "shad")], N=sim.Nf,
                                   k=(k, 0.0, 0.0, 0.0), gl=gl, l0=srcs[0], l1=srcs[1], l2=srcs[2], l3=srcs[3]), *g)
 
 
@@ -955,9 +1596,10 @@ def read_fire_light(sim, box, s):
 
 
 def draw():
-    if not SIMS:
+    sc = bpy.context.scene
+    vols = _baked_volumes(sc) if sc.turbo_fire.live_show_bake else []
+    if not SIMS and not vols:
         return
-    sh = shaders()["draw"]
     rv3d = bpy.context.region_data
     if rv3d is None:
         return
@@ -970,47 +1612,76 @@ def draw():
         dom = bpy.data.objects.get(name)
         if dom is None or not dom.visible_get():
             continue
-        s = bpy.context.scene.turbo_fire
-        box = _box(dom, sim)  # [0,1]^3 -> world
         cam_world = view_inv.translation if rv3d.is_perspective else view_inv.translation + view_inv.to_3x3() @ Vector((0, 0, 1e4))
+        _draw_sim(name, sim, dom, bpy.context.scene.turbo_fire, rv3d.perspective_matrix, cam_world, vp, dtex)
+    for vol in vols:                    # baked playback
+        if vol.hide_viewport or vol.data.get(LIVE_TAG + "_none"):
+            continue
+        bv = BAKED.get(vol.name)
+        if bv is None or bv.N != tuple(vol[LIVE_TAG + "_grid"]):
+            bv = BAKED[vol.name] = _BakedView(vol)
+        try:
+            bv.load(vol, sc.frame_current, sc.turbo_fire)
+        except Exception as e:          # a missing / broken file: draw nothing rather than break the viewport
+            print("Turbo Fire: baked playback", e)
+            continue
+        cam_world = view_inv.translation if rv3d.is_perspective else view_inv.translation + view_inv.to_3x3() @ Vector((0, 0, 1e4))
+        _draw_sim(vol.name, bv, vol, sc.turbo_fire, rv3d.perspective_matrix, cam_world, vp, dtex, particles=False)
+
+
+def _draw_sim(name, sim, dom, s, persp, cam_world, vp, dtex, mode=0.0, fdt=0.0, particles=True):
+    """Draw one fire into the bound framebuffer: persp = projection @ view, cam_world = the eye (far away for orthographic)"""
+    if True:
+        sh = shaders()["draw"]
+        box = _box(dom, sim)  # [0,1]^3 -> world
         cam = box.inverted() @ cam_world
-        mvp = rv3d.perspective_matrix @ box
+        mvp = persp @ box
         sh.uniform_float("mvp", mvp)
         sh.uniform_float("imvp", mvp.inverted())
         sh.uniform_float("vp", vp)
         sh.uniform_sampler("depth", dtex)
         sh.uniform_float("cam", (*cam, 1.0))
         sh.uniform_float("N", (*sim.Nf, max(sim.Nf)))
-        sh.uniform_float("look", (s.live_brightness, s.live_smoke_density, DEPTH_ZERO_TO_ONE, s.live_light_intensity))
+        sh.uniform_float("look", (s.live_brightness, s.live_smoke_density, DEPTH_ZERO_TO_ONE, 1.0 if mode > 3.5 else s.live_light_intensity))
         sh.uniform_float("tint", (*s.live_flame_color, 1.0))
+        fkey = (sim.frame, _filter_key(s))
+        if getattr(sim, "filter_key", None) != fkey:         # filters changed while paused, or a new baked frame
+            sim._filters(s)
         _update_light(sim, box, s)
         ramps = _ramp_nodes() is not None
         smoke_mode = {"FLAT": 0.0, "TEMPERATURE": 1.0, "DENSITY": 2.0}[s.live_smoke_mode] if ramps else 0.0
-        sh.uniform_float("smk", (*s.live_smoke_color, s.live_ambient))
+        sh.uniform_float("smk", (*s.live_smoke_color, 0.0 if mode > 3.5 else s.live_ambient))   # six-way maps: only the one light
         sh.uniform_float("lgt", (0.0, float(s.live_toon), s.live_glow_strength, 1.0 if s.live_glow else 0.0))
         sh.uniform_float("rmp", (s.live_ramp_start, s.live_ramp_end, smoke_mode, 1.0 if ramps and s.live_flame_mode == "RAMP" else 0.0))
         sh.uniform_sampler("ramps", _ramp_texture())
         sh.uniform_sampler("lit", sim.tex["light"])
         sh.uniform_sampler("shad", sim.tex["shad"])
-        sh.uniform_block("U", _lights_ubo(name, box, _lights(box, s), s.live_edge_fade))
-        sh.uniform_sampler("scal", sim.tex["scal"])
+        dye = "dye" in sim.tex
+        sh.uniform_sampler("dye", sim.tex["dye"] if dye else _dummy3d())
+        sh.uniform_sampler("velt", sim.tex["vel"])
+        sh.uniform_block("U", _lights_ubo(name, box, _lights(box, s), s, dye, mode, fdt, isinstance(sim, _BakedView)))
+        sh.uniform_sampler("scal", sim.tex[getattr(sim, "view", "scal")])
         gpu.state.face_culling_set("FRONT")  # back faces: the ray starts at the camera even inside the box
         gpu.state.blend_set("ALPHA_PREMULT")
         gpu.state.depth_test_set("NONE")        # occlusion is done in the shader with the depth texture
         gpu.state.depth_mask_set(False)
         _box_batch(sh).draw(sh)
         gpu.state.face_culling_set("NONE")
-        if s.live_particles != "NONE" and "ppos" in sim.tex:
+        for slot, pset in particle_systems(s) if particles else ():
+            pp, pv = _pkeys(slot)
+            if pp not in sim.tex:
+                continue
             ps = shaders()["part"]
             ps.uniform_float("mvp", mvp)
             ps.uniform_float("N", (*sim.Nf, 1.0))
             ps.uniform_float("vp", vp)
-            ps.uniform_float("look", (s.live_particle_brightness, s.live_particle_streak, 0.0, 0.0))
-            ps.uniform_sampler("ppos", sim.tex["ppos"])
-            ps.uniform_sampler("pvel", sim.tex["pvel"])
+            kind = {"ASH": 1.0, "DEBRIS": 2.0}.get(pset.live_particles, 0.0)
+            ps.uniform_float("look", (pset.live_particle_brightness, pset.live_particle_streak, kind, s.live_light_intensity * 0.8 + 0.2))
+            ps.uniform_sampler("ppos", sim.tex[pp])
+            ps.uniform_sampler("pvel", sim.tex[pv])
             ps.uniform_sampler("depth", dtex)
-            gpu.state.blend_set("ADDITIVE")
-            gpu.state.line_width_set(2.0)
+            gpu.state.blend_set("ADDITIVE" if kind == 0.0 else "ALPHA")
+            gpu.state.line_width_set(2.0 if kind < 1.5 else 3.0)
             _part_batch(ps).draw(ps)
             gpu.state.line_width_set(1.0)
         gpu.state.blend_set("NONE")
@@ -1027,6 +1698,125 @@ def _part_batch(sh):
         end = np.tile(np.array([0.0, 1.0], np.float32), PCOUNT)
         _PART = batch_for_shader(sh, "LINES", {"pid": pid, "end": end})
     return _PART
+
+
+BAKED = {}      # baked volume object name -> _BakedView
+
+
+class _BakedView(LiveSim):
+    """A finished bake drawn with the live renderer: the VDB of the current frame goes into the textures, no solver runs.
+    The look (lights, ramps, glow, filters of the draw) still acts at once"""
+
+    def __init__(self, vol):
+        self.domain_name = vol.name
+        self.N = tuple(int(n) for n in vol[LIVE_TAG + "_grid"])
+        self.Nf = tuple(float(n) for n in self.N)
+        self.vs = Vector(vol[LIVE_TAG + "_voxel"])
+        self.bsize = Vector(self.N[i] * self.vs[i] for i in range(3))
+        self.bmin = -self.vs * 0.5
+        self.tex, self.frame, self.light_key, self.loaded, self.path = {}, 0, None, None, None
+        self.shift = [0, 0, 0]
+        for k in ("light", "shad"):
+            t = gpu.types.GPUTexture(tuple((v + 1) // 2 for v in self.N), format="RGBA32F")
+            t.filter_mode(True)
+            self.tex[k] = t
+        self._put("scal", np.zeros((*self.N[::-1], 4), np.float32))
+        self._put("vel", np.zeros((*self.N[::-1], 4), np.float32))
+
+    def _put(self, key, arr):
+        """(nz, ny, nx, 4) float32 -> an RGBA32F 3D texture"""
+        t = gpu.types.GPUTexture(self.N, format="RGBA32F", data=gpu.types.Buffer("FLOAT", arr.size, np.ascontiguousarray(arr).ravel()))
+        t.filter_mode(True)
+        self.tex[key] = t
+
+    def load(self, vol, frame, s):
+        import re
+
+        import openvdb as vdb
+
+        v = vol.data
+        f = min(max(frame, v.frame_start), v.frame_start + v.frame_duration - 1)
+        path = re.sub(r"\d{4}\.vdb$", f"{f:04d}.vdb", bpy.path.abspath(v.filepath))
+        if path == self.path:
+            return
+        self.path = path
+        if not os.path.isfile(path):
+            return
+        grids = {g.name: g for g in vdb.readAll(path)[0]}
+        nx, ny, nz = self.N
+
+        def get(name, comps=1):
+            a = np.zeros((nx, ny, nz, comps) if comps > 1 else (nx, ny, nz), np.float32)
+            if name in grids:
+                grids[name].copyToArray(a, ijk=(0, 0, 0))
+            return a.transpose(2, 1, 0, 3) if comps > 1 else a.transpose(2, 1, 0)
+
+        sc = np.zeros((nz, ny, nx, 4), np.float32)
+        sc[..., 0], sc[..., 1], sc[..., 3] = get("density"), get("temperature"), get("flame")
+        self._put("scal", sc)
+        vel = np.zeros((nz, ny, nx, 4), np.float32)
+        vel[..., :3] = get("velocity", 3) / np.array(self.vs, np.float32) / max(s.live_speed, 1e-3)   # m/s -> voxels per sim second
+        self._put("vel", vel)
+        if "dye" in grids:
+            w = get("dye_weight")
+            dye = np.zeros((nz, ny, nx, 4), np.float32)
+            dye[..., :3], dye[..., 3] = get("dye", 3) * w[..., None], w
+            self._put("dye", dye)
+        else:
+            self.tex.pop("dye", None)
+        g = next(iter(grids.values()), None)
+        if g is not None:                                   # follow domain: the box of this frame
+            o = g.transform.indexToWorld((0, 0, 0))
+            self.bmin = Vector(o) - self.vs * 0.5
+        self.frame = f
+        self.light_key = None
+
+
+def _sim_hash(context):
+    """A fingerprint of everything that changes the simulation (not the look): stored with the bake, compared in the panel"""
+    s = context.scene.turbo_fire
+    keys = (TURBOFIRE_PT_live_sim.props + TURBOFIRE_PT_live_forces.props + PARTICLE_PROPS
+            + ("live_speed", "live_substeps", "live_pressure_iterations", "live_quality", "live_edge_fade", "live_glow",
+               "live_glow_strength", "live_glow_radius", "live_glow_detail") + FILTER_PROPS)
+    vals = [repr(getattr(s, k, None)) for k in keys]
+    vals += [repr([tuple(getattr(ps, k) for k in PARTICLE_PROPS) for ps in context.scene.turbo_fire_psystems])]
+    for o in context.scene.objects:
+        f = getattr(o, "turbo_fire_force", None)
+        if f is not None and getattr(f, "kind", "NONE") != "NONE":
+            vals.append(repr((o.name, tuple(getattr(f, k) for k in f.bl_rna.properties.keys() if k not in ("rna_type", "name")))))
+        if o.get(LIVE_TAG + "_emitter") or getattr(o, "turbo_fire_dye", False):
+            vals.append(repr((o.name, getattr(o, "turbo_fire_dye", False), tuple(getattr(o, "turbo_fire_dye_color", ())))))
+    import hashlib
+    return hashlib.md5("|".join(vals).encode()).hexdigest()[:12]
+
+
+def _baked_volumes(scene):
+    return [o for o in scene.objects if o.type == "VOLUME" and o.get(LIVE_TAG + "_baked") and o.get(LIVE_TAG + "_grid")]
+
+
+@bpy.app.handlers.persistent
+def _load_post(_dummy):
+    """A file with a bake: Baked Playback draws it without the user starting anything"""
+    BAKED.clear()
+    try:
+        scene = bpy.context.scene
+        if scene is not None and scene.turbo_fire.live_show_bake and _baked_volumes(scene):
+            _ensure_draw_handler()
+            _redraw()
+    except (AttributeError, RuntimeError):
+        pass
+
+
+def _set_show_bake(self, context):
+    for vol in _baked_volumes(context.scene):
+        try:
+            vol.hide_set(self.live_show_bake)          # one or the other: Blender's volume display or ours
+        except RuntimeError:
+            pass
+    if not self.live_show_bake:
+        BAKED.clear()
+    _ensure_draw_handler()
+    _redraw()
 
 
 def _ensure_draw_handler():
@@ -1075,7 +1865,30 @@ def fit_domain(domain, s):
     if not emitters:
         return
     bpy.context.view_layer.update()
-    lo, hi = _world_bounds(emitters)
+    if s.live_fit_path and not s.live_follow:             # one box around the emitters at every frame of the animation
+        sc = bpy.context.scene
+        keep = sc.frame_current
+        n = sc.frame_end - sc.frame_start
+        boxes = []
+        for f in sorted(set(range(sc.frame_start, sc.frame_end + 1, max(1, n // 24))) | {sc.frame_end}):
+            sc.frame_set(f)
+            boxes.append(_fit_box(*_world_bounds(emitters), s))
+        sc.frame_set(keep)
+        b0 = Vector(tuple(min(b[0][i] for b in boxes) for i in range(3)))
+        b1 = Vector(tuple(max(b[1][i] for b in boxes) for i in range(3)))
+    else:
+        b0, b1 = _fit_box(*_world_bounds(emitters), s)
+    c = (b0 + b1) * 0.5
+    mesh = domain.data
+    mesh.clear_geometry()
+    mesh.from_pydata([(x, y, z) for z in (b0.z - c.z, b1.z - c.z) for y in (b0.y - c.y, b1.y - c.y) for x in (b0.x - c.x, b1.x - c.x)],
+                     [(0, 1), (1, 3), (3, 2), (2, 0), (4, 5), (5, 7), (7, 6), (6, 4), (0, 4), (1, 5), (2, 6), (3, 7)], [])
+    domain.matrix_world = Matrix.Translation(c)
+    bpy.context.view_layer.update()
+
+
+def _fit_box(lo, hi, s):
+    """World corners of the box around emitters with these bounds: Width x their size around, Height x above"""
     span = max(*(hi - lo), 0.1)
     c = (lo + hi) / 2
     half = span * s.live_width * 0.5 + span * 0.5
@@ -1089,12 +1902,7 @@ def fit_domain(domain, s):
         if horiz.length > 0.3:                                    # sideways: a longer box on that side
             half *= 1.4
             c = c + horiz * half * 0.75                           # the emitter near the upwind wall
-    mesh = domain.data
-    mesh.clear_geometry()
-    mesh.from_pydata([(x, y, z) for z in (z0 - c.z, z1 - c.z) for y in (-half, half) for x in (-half, half)],
-                     [(0, 1), (1, 3), (3, 2), (2, 0), (4, 5), (5, 7), (7, 6), (6, 4), (0, 4), (1, 5), (2, 6), (3, 7)], [])
-    domain.matrix_world = Matrix.Translation(c)
-    bpy.context.view_layer.update()
+    return Vector((c.x - half, c.y - half, z0)), Vector((c.x + half, c.y + half, z1))
 
 
 def new_sim(domain, s, refit=False):
@@ -1136,19 +1944,19 @@ def _sim_for(domain, context):
 class TURBOFIRE_OT_live_start(bpy.types.Operator):
     bl_idname = "turbo_fire.live_start"
     bl_label = "Live GPU Fire"
-    bl_description = "Set the selected meshes on fire with the GPU solver: it runs live in the viewport, no bake"
+    bl_description = ("Set the selected meshes on fire with the GPU solver: it runs live in the viewport, no bake. "
+                      "With nothing selected: a new emitter that suits the preset, at the 3D cursor")
     bl_options = {"REGISTER", "UNDO"}
 
     @classmethod
     def poll(cls, context):
-        return context.mode == "OBJECT" and any(o.type == "MESH" for o in context.selected_objects)
+        return context.mode == "OBJECT"
 
     def execute(self, context):
         s = context.scene.turbo_fire
         emitters = [o for o in context.selected_objects if o.type == "MESH" and not o.get(LIVE_TAG)]
         if not emitters:
-            self.report({"WARNING"}, "Select at least one mesh")
-            return {"CANCELLED"}
+            emitters = [_new_emitter(context, s)]
         domain = bpy.data.objects.new(f"{emitters[0].name}_LiveFire", bpy.data.meshes.new("TurboFireLive"))
         context.collection.objects.link(domain)
         domain[LIVE_TAG] = True
@@ -1167,6 +1975,34 @@ class TURBOFIRE_OT_live_start(bpy.types.Operator):
         sim = SIMS[domain.name]
         self.report({"INFO"}, f"Live fire on the GPU, grid {sim.N[0]} x {sim.N[1]} x {sim.N[2]}")
         return {"FINISHED"}
+
+
+def _new_emitter(context, s):
+    """A simple emitter mesh at the 3D cursor, shaped for the preset's category"""
+    import bmesh
+
+    cat = s.live_preset_category
+    name = {"FIRE": "Fire Emitter", "EXPLOSION": "Blast Emitter", "SMOKE": "Smoke Emitter", "JET": "Jet Nozzle"}.get(cat, "Emitter")
+    bm = bmesh.new()
+    if cat == "EXPLOSION":
+        bmesh.ops.create_icosphere(bm, subdivisions=2, radius=0.4)
+        lift = 0.4
+    elif cat == "JET":
+        bmesh.ops.create_cone(bm, cap_ends=True, segments=16, radius1=0.12, radius2=0.12, depth=0.3)
+        lift = 0.15
+    elif cat == "MAGIC":
+        bmesh.ops.create_icosphere(bm, subdivisions=2, radius=0.25)
+        lift = 0.25
+    else:                                                    # fire / smoke: a low, round bed
+        bmesh.ops.create_cone(bm, cap_ends=True, segments=24, radius1=0.4, radius2=0.35, depth=0.2)
+        lift = 0.1
+    me = bpy.data.meshes.new(name)
+    bm.to_mesh(me)
+    bm.free()
+    ob = bpy.data.objects.new(name, me)
+    context.collection.objects.link(ob)
+    ob.location = context.scene.cursor.location + Vector((0.0, 0.0, lift))
+    return ob
 
 
 class TURBOFIRE_OT_live_play(bpy.types.Operator):
@@ -1189,6 +2025,133 @@ class TURBOFIRE_OT_live_play(bpy.types.Operator):
             _PLAYING.add(domain.name)
             if not bpy.app.timers.is_registered(_tick):
                 bpy.app.timers.register(_tick)
+        return {"FINISHED"}
+
+
+class TurboFireForce(bpy.types.PropertyGroup):
+    kind: bpy.props.EnumProperty(name="Force", items=[("NONE", "None", ""), ("LINE", "Line Force", "Pushes the flow away from a line (negative: pulls it in), Flow carries it along"),
+                                                       ("EDDIES", "Eddies", "Short-lived swirls that drift around inside the box"),
+                                                       ("FIELD", "Vector Field", "A .fga vector field, inside the box")], default="NONE")
+    strength: bpy.props.FloatProperty(name="Strength", default=4.0, soft_min=-30.0, soft_max=30.0,
+                                      description="Line Force: push away (negative pulls in), m/s². Eddies: swirl, m/s². Vector Field: scales its velocities")
+    radius: bpy.props.FloatProperty(name="Radius", default=1.0, min=0.01, soft_max=10.0, subtype="DISTANCE", unit="LENGTH",
+                                    description="Line Force: how far from the line it reaches. Eddies: size of one swirl")
+    flow: bpy.props.FloatProperty(name="Flow", default=0.0, soft_min=-30.0, soft_max=30.0, description="Carry the flow along the line (its arrow), m/s²")
+    count: bpy.props.IntProperty(name="Most At Once", default=6, min=1, max=16, description="How many eddies there are at the same time")
+    life: bpy.props.FloatProperty(name="Life", default=1.5, min=0.1, soft_max=10.0, subtype="TIME_ABSOLUTE", description="Seconds one eddy lasts")
+    filepath: bpy.props.StringProperty(name="File", subtype="FILE_PATH", description="The .fga vector field file")
+    steer: bpy.props.FloatProperty(name="Steer", default=2.0, min=0.0, soft_max=20.0,
+                                   description="How fast the flow turns to the field's velocity (per second). It never gets faster than the field")
+    push: bpy.props.FloatProperty(name="Push", default=0.0, min=0.0, soft_max=10.0, description="Keep accelerating the flow along the field (per second)")
+    z_fastest: bpy.props.BoolProperty(name="Z Fastest", default=False, description="The file lists Z first: try this if the field looks scrambled")
+
+
+class TURBOFIRE_OT_live_add_force(bpy.types.Operator):
+    bl_idname = "turbo_fire.live_add_force"
+    bl_label = "Add Force"
+    bl_description = "Add a force object for the live fire at the 3D cursor"
+    bl_options = {"REGISTER", "UNDO"}
+    kind: bpy.props.EnumProperty(items=[("LINE", "Line Force", ""), ("EDDIES", "Eddies", ""), ("FIELD", "Vector Field", "")])
+
+    def execute(self, context):
+        name = {"LINE": "TF Line Force", "EDDIES": "TF Eddies", "FIELD": "TF Vector Field"}[self.kind]
+        ob = bpy.data.objects.new(name, None)
+        ob.empty_display_type = "SINGLE_ARROW" if self.kind == "LINE" else "CUBE"
+        ob.empty_display_size = 1.0
+        ob.location = context.scene.cursor.location
+        context.collection.objects.link(ob)
+        f = ob.turbo_fire_force
+        f.kind = self.kind
+        if self.kind == "EDDIES":
+            f.strength, f.radius = 6.0, 0.5
+        elif self.kind == "FIELD":
+            f.strength = 1.0
+        for o in context.selected_objects:
+            o.select_set(False)
+        ob.select_set(True)
+        context.view_layer.objects.active = ob
+        return {"FINISHED"}
+
+
+class TURBOFIRE_PT_force(bpy.types.Panel):
+    bl_label = "Turbo Fire Force"
+    bl_space_type = "PROPERTIES"
+    bl_region_type = "WINDOW"
+    bl_context = "object"
+
+    @classmethod
+    def poll(cls, context):
+        return context.object is not None and context.object.type == "EMPTY" and context.object.turbo_fire_force.kind != "NONE"
+
+    def draw(self, context):
+        _draw_force(self.layout, context.object)
+
+
+def _draw_force(layout, ob):
+    f = ob.turbo_fire_force
+    col = layout.column()
+    col.use_property_split = True
+    col.use_property_decorate = False
+    col.prop(f, "kind")
+    if f.kind == "LINE":
+        for p in ("strength", "flow", "radius"):
+            col.prop(f, p)
+        col.label(text="The line runs along the arrow; its length is the empty's Size x 2", icon="INFO")
+    elif f.kind == "EDDIES":
+        for p in ("strength", "radius", "count", "life"):
+            col.prop(f, p)
+    elif f.kind == "FIELD":
+        for p in ("filepath", "strength", "steer", "push", "z_fastest"):
+            col.prop(f, p)
+        if f.filepath and _field_texture(f) is None:
+            col.label(text="The file can't be read (see the console)", icon="ERROR")
+
+
+class TURBOFIRE_OT_live_step(bpy.types.Operator):
+    bl_idname = "turbo_fire.live_step"
+    bl_label = "Step"
+    bl_description = "Pause and advance the live simulation by one frame, to look at it closely"
+
+    @classmethod
+    def poll(cls, context):
+        return find_live_domain(context) is not None
+
+    def execute(self, context):
+        domain = find_live_domain(context)
+        sim = _sim_for(domain, context)
+        if sim is None:
+            return {"CANCELLED"}
+        _PLAYING.discard(domain.name)
+        _ensure_draw_handler()
+        s = context.scene.turbo_fire
+        for _ in range(s.live_substeps):
+            sim.step(s, 1.0 / 24.0 * s.live_speed / s.live_substeps)
+        _redraw()
+        return {"FINISHED"}
+
+
+class TURBOFIRE_OT_live_render_sun(bpy.types.Operator):
+    bl_idname = "turbo_fire.live_render_sun"
+    bl_label = "Add Render Sun"
+    bl_description = ("Add a Sun lamp along the viewport key light (Light Direction), as strong as the viewport shows it: "
+                      "renders of the bake are then lit like the viewport. Click again after changing the key light")
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        s = context.scene.turbo_fire
+        ob = bpy.data.objects.get("TurboFire Sun")
+        if ob is None or ob.type != "LIGHT":
+            ob = bpy.data.objects.new("TurboFire Sun", bpy.data.lights.new("TurboFire Sun", "SUN"))
+            context.scene.collection.objects.link(ob)
+        d = Vector(s.live_light_dir).normalized()
+        ob.rotation_euler = d.to_track_quat("Z", "Y").to_euler()        # a Sun shines along its -Z: +Z points at the light
+        ob.data.energy = (1.0 - s.live_ambient) / (LIGHT_NORM * max(s.live_scene_gain, 1e-3))   # the viewport stays as it was
+        ob.data.angle = 0.1
+        for dom in (o for o in context.scene.objects if o.get(LIVE_TAG)):
+            ob.location = dom.matrix_world.translation + d * 6.0
+            break
+        self.report({"INFO"}, f"{ob.name}: strength {ob.data.energy:.2f}")
+        _redraw()
         return {"FINISHED"}
 
 
@@ -1250,13 +2213,14 @@ def _edge_fade(n, e):
     return t * t * (3.0 - 2.0 * t)
 
 
-def _write_vdb(path, arr, voxel, fire_light=None, velocity=None):
+def _write_vdb(path, arr, voxel, fire_light=None, velocity=None, dye=None, offset=(0, 0, 0)):
     """arr (nz, ny, nx, 4): density, temperature, fuel, flame -> one .vdb with the grids Principled Volume / the fire material read.
     fire_light (nz, ny, nx): the inner glow, written as the grid 'fire_light'.
     velocity (nz, ny, nx, 3): metres per second in the volume object's space, the grid 'velocity' (motion blur)"""
     import openvdb as vdb
 
-    m = [[voxel.x, 0, 0, 0], [0, voxel.y, 0, 0], [0, 0, voxel.z, 0], [0, 0, 0, 1]]
+    m = [[voxel.x, 0, 0, 0], [0, voxel.y, 0, 0], [0, 0, voxel.z, 0],
+         [offset[0] * voxel.x, offset[1] * voxel.y, offset[2] * voxel.z, 1]]     # follow domain: where the box is this frame
     grids = []
     chans = [("density", arr[..., 0]), ("temperature", arr[..., 1]), ("flame", arr[..., 3])]
     if fire_light is not None:
@@ -1267,6 +2231,16 @@ def _write_vdb(path, arr, voxel, fire_light=None, velocity=None):
         g.name = name
         g.transform = vdb.createLinearTransform(m)
         grids.append(g)
+    if dye is not None:                                 # coloured smoke: 'dye' colour and 'dye_weight' (how much of it)
+        wgt = np.clip(dye[..., 3], 0.0, 1.0)
+        col = dye[..., :3] / np.maximum(dye[..., 3:4], 1e-4)
+        col[wgt < 1e-3] = 0.0
+        for name, a, G, tol in (("dye", col, vdb.Vec3SGrid, (1e-3,) * 3), ("dye_weight", wgt, vdb.FloatGrid, 1e-3)):
+            g = G()
+            g.copyFromArray(np.ascontiguousarray(a.transpose(2, 1, 0, 3) if a.ndim == 4 else a.transpose(2, 1, 0)), (0, 0, 0), tol)
+            g.name = name
+            g.transform = vdb.createLinearTransform(m)
+            grids.append(g)
     if velocity is not None:
         g = vdb.Vec3SGrid()
         g.copyFromArray(np.ascontiguousarray(velocity.transpose(2, 1, 0, 3)), (0, 0, 0), (1e-4, 1e-4, 1e-4))
@@ -1294,20 +2268,26 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
         self.s = scene.turbo_fire
         self.domain = find_live_domain(context)
         _PLAYING.discard(self.domain.name)
-        self.sim = new_sim(self.domain, self.s)
+        self.frame_before = scene.frame_current
+        self.matrix_before = self.domain.matrix_world.copy()   # Follow Emitters moves the box during the bake: put it back after
+        if self.s.live_follow:                     # the box moved with the emitters: put it back around them at the first frame
+            scene.frame_set(scene.frame_start)
+        self.sim = new_sim(self.domain, self.s, refit=self.s.live_follow)
+        self.dom_matrix0 = self.domain.matrix_world.copy() if self.sim else None   # follow domain: the box moves during the bake
         if self.sim is None:
+            scene.frame_set(self.frame_before)
             self.report({"ERROR"}, "The emitters of this fire are gone")
             return {"CANCELLED"}
         self.folder = os.path.join(_cache_dir(self.domain.name), "vdb")
         os.makedirs(self.folder, exist_ok=True)
         for f in os.listdir(self.folder):          # only our own frames
-            if (f.startswith("fire_") and f.endswith(".vdb")) or (f.startswith("sparks_") and f.endswith(".ply")):
+            if (f.startswith("fire_") and f.endswith(".vdb")) or (f.startswith("sparks") and f.endswith(".ply")):
                 os.remove(os.path.join(self.folder, f))
         # new file names for every bake: Blender caches volume / PLY files by path and would keep showing an older bake
         self.tag = f"{int(time.time() * 10) % 10 ** 8:08d}"
+        self.dyed = False
         self.f0, self.f1 = scene.frame_start, scene.frame_end
         self.frame = self.f0
-        self.frame_before = scene.frame_current
         self.dt = self.s.live_speed / (scene.render.fps / scene.render.fps_base)
         wm = context.window_manager
         wm.progress_begin(0, self.f1 - self.f0 + 1)
@@ -1324,6 +2304,14 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
         scene.frame_set(self.frame)                 # animated emitters follow the timeline
         for _ in range(self.s.live_substeps):
             self.sim.step(self.s, self.dt / self.s.live_substeps)
+        path = os.path.join(self.folder, f"fire_{self.tag}_{self.frame:04d}.vdb")
+        if (self.frame - self.f0) % max(1, self.s.live_bake_step) and getattr(self, "last_vdb", None):
+            try:                                    # Frame Step: hold the last written frame (a hard link uses no space)
+                os.link(self.last_vdb, path)
+            except OSError:
+                import shutil
+                shutil.copyfile(self.last_vdb, path)
+            return self._next(context)
         glow = read_fire_light(self.sim, _box(self.domain, self.sim), self.s) if self.s.live_glow else None
         arr = self.sim.read_scalars()
         fade = _edge_fade(self.sim.N, self.s.live_edge_fade)
@@ -1333,9 +2321,17 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
         vs = self.sim.voxel_size()
         vel = self.sim.read_velocity() * np.array((vs.x, vs.y, vs.z), np.float32) * self.s.live_speed   # voxels/sim s -> m/s
         vel[(arr[..., 0] + arr[..., 3]) < 1e-3] = 0.0                    # only where there is smoke or fire: small files
-        _write_vdb(os.path.join(self.folder, f"fire_{self.tag}_{self.frame:04d}.vdb"), arr, vs, glow, vel)
-        if self.s.live_particles != "NONE":
-            _write_ply(os.path.join(self.folder, f"sparks_{self.tag}_{self.frame}.ply"), *self.sim.read_particles())
+        dye = self.sim.read_dye()
+        if dye is not None:
+            self.dyed = True
+            dye = dye * fade[..., None] if fade is not None else dye
+        _write_vdb(path, arr, vs, glow, vel, dye, self.sim.shift)
+        self.last_vdb = path
+        return self._next(context)
+
+    def _next(self, context):
+        for slot, _ps in particle_systems(self.s):
+            _write_ply(os.path.join(self.folder, f"sparks{slot or ''}_{self.tag}_{self.frame}.ply"), *self.sim.read_particles(slot))
         context.window_manager.progress_update(self.frame - self.f0)
         context.area.header_text_set(f"Turbo Fire: baking frame {self.frame} / {self.f1}   (Esc cancels)") if context.area else None
         _redraw()
@@ -1351,14 +2347,22 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
         if context.area:
             context.area.header_text_set(None)
         context.scene.frame_set(self.frame_before)
+        if self.s.live_follow:
+            self.domain.matrix_world = self.matrix_before
+            SIMS.pop(self.domain.name, None)
         done = self.frame - self.f0
         if done <= 0:
             return {"CANCELLED"}
-        vol = _baked_volume(self.domain, self.sim, os.path.join(self.folder, f"fire_{self.tag}_{self.f0:04d}.vdb"), self.f0, done, self.s)
-        if self.s.live_particles != "NONE":
-            _sparks_object(self.domain, self.folder, self.s, self.tag)
+        vol = _baked_volume(self.domain, self.sim, os.path.join(self.folder, f"fire_{self.tag}_{self.f0:04d}.vdb"), self.f0, done, self.s,
+                            self.dyed, self.dom_matrix0)
+        for slot, ps in particle_systems(self.s):
+            _sparks_object(self.domain, self.folder, ps, self.tag, slot)
+        vol[LIVE_TAG + "_hash"] = _sim_hash(context)
         SIMS.pop(self.domain.name, None)            # the baked volume takes over; Play shows the live preview again
         self.domain.hide_set(True)
+        if self.s.live_show_bake:
+            vol.hide_set(True)                      # baked playback draws it with the live renderer
+        _ensure_draw_handler()
         _redraw()
         self.report({"WARNING" if cancelled else "INFO"}, f"{'Cancelled: ' if cancelled else ''}baked {done} frames into {vol.name}")
         return {"FINISHED"}
@@ -1375,9 +2379,11 @@ def _write_ply(path, pos, heat):
         f.write(data.tobytes())
 
 
-def _sparks_object(domain, folder, s, tag):
-    """An object whose Geometry Nodes load sparks_<tag>_<frame>.ply of the current frame: renders in Cycles and EEVEE"""
-    name = domain.name.replace("_LiveFire", "") + "_Sparks"
+def _sparks_object(domain, folder, s, tag, slot=0):
+    """An object whose Geometry Nodes load sparks<slot>_<tag>_<frame>.ply of the current frame: renders in Cycles and EEVEE.
+    s: the particle system's settings (the scene settings for the main one)"""
+    kind = {"SPARKS": "Sparks", "EMBERS": "Embers", "ASH": "Ash", "DEBRIS": "Debris"}.get(s.live_particles, "Sparks")
+    name = domain.name.replace("_LiveFire", "") + "_" + kind + (f" {slot + 1}" if slot else "")
     ob = bpy.data.objects.get(name)
     if ob is None:
         ob = bpy.data.objects.new(name, bpy.data.meshes.new(name))
@@ -1391,7 +2397,7 @@ def _sparks_object(domain, folder, s, tag):
     num = N("FunctionNodeFloatToInt")
     L(t.outputs["Frame"], num.inputs[0])
     fmt = N("FunctionNodeFormatString")          # (String Join drops parts of the path here; Format String works)
-    fmt.inputs["Format"].default_value = os.path.join(bpy.path.abspath(folder), f"sparks_{tag}_" + "{frame}.ply")
+    fmt.inputs["Format"].default_value = os.path.join(bpy.path.abspath(folder), f"sparks{slot or ''}_{tag}_" + "{frame}.ply")
     fmt.format_items.new("INT", "frame")
     L(num.outputs[0], fmt.inputs["frame"])
     imp = N("GeometryNodeImportPLY")
@@ -1426,6 +2432,13 @@ def _sparks_material(name, s):
     nt = mat.node_tree
     nt.nodes.clear()
     N, L = nt.nodes.new, nt.links.new
+    if s.live_particles not in PARTICLE_GLOWS:            # ash / debris: plain dark, rough bits lit by the scene
+        b = N("ShaderNodeBsdfPrincipled"); out = N("ShaderNodeOutputMaterial"); out.location = (300, 0)
+        c = (0.35, 0.33, 0.31) if s.live_particles == "ASH" else (0.04, 0.032, 0.026)
+        b.inputs["Base Color"].default_value = (*(min(1.0, x * s.live_particle_brightness) for x in c), 1.0)
+        b.inputs["Roughness"].default_value = 0.9
+        L(b.outputs[0], out.inputs["Surface"])
+        return mat
     a = N("ShaderNodeAttribute"); a.attribute_type = "GEOMETRY"; a.attribute_name = "tf_heat"
     ramp = N("ShaderNodeValToRGB")
     el = ramp.color_ramp.elements
@@ -1440,7 +2453,7 @@ def _sparks_material(name, s):
     return mat
 
 
-def _live_material(name, s, voxel):
+def _live_material(name, s, voxel, dyed=False):
     """Principled Volume for the baked grids. Colour follows the heat (dark red -> flame colour), brightness is
     heat^3 x flame. Colours are saturated on purpose: Blender's default AgX view turns bright orange into pale peach"""
     mat = bpy.data.materials.new(name)
@@ -1453,6 +2466,8 @@ def _live_material(name, s, voxel):
     vol.name = vol.label = "TF Smoke Density"
     vol.inputs["Density"].default_value = s.live_smoke_density / max(voxel, 1e-6) * 0.6
     vol.inputs["Color"].default_value = (*s.live_smoke_color, 1.0)
+    if s.live_transmit > 0.0:                    # transmitted light: what passes through the smoke takes this colour
+        vol.inputs["Absorption Color"].default_value = (*(1.0 + (c - 1.0) * s.live_transmit for c in s.live_transmit_color), 1.0)
 
     def attr(nm, y):
         a = N("ShaderNodeAttribute"); a.attribute_type = "GEOMETRY"; a.attribute_name = nm; a.location = (-700, y)
@@ -1480,6 +2495,29 @@ def _live_material(name, s, voxel):
         _copy_ramp(rn[1], sr.color_ramp)
         L(heat if s.live_smoke_mode == "TEMPERATURE" else attr("density", 300), sr.inputs["Fac"])
         L(sr.outputs["Color"], vol.inputs["Color"])
+    if s.live_density_contrast > 0.0:            # crisp smoke: density x (d / (d + 0.15))^(3 contrast), as in the viewport
+        d = attr("density", 700)
+        a1 = N("ShaderNodeMath"); a1.operation = "ADD"; a1.location = (-500, 700); L(d, a1.inputs[0]); a1.inputs[1].default_value = 0.15
+        a2 = N("ShaderNodeMath"); a2.operation = "DIVIDE"; a2.location = (-350, 700); L(d, a2.inputs[0]); L(a1.outputs[0], a2.inputs[1])
+        a3 = N("ShaderNodeMath"); a3.operation = "POWER"; a3.location = (-200, 700); L(a2.outputs[0], a3.inputs[0])
+        a3.inputs[1].default_value = s.live_density_contrast * 3.0
+        a4 = N("ShaderNodeMath"); a4.operation = "MULTIPLY"; a4.location = (-50, 700); a4.name = a4.label = "TF Density Contrast"
+        L(a3.outputs[0], a4.inputs[0]); a4.inputs[1].default_value = vol.inputs["Density"].default_value
+        L(a4.outputs[0], vol.inputs["Density"])
+    if dyed:                                                                   # coloured smoke from the emitters
+        mix = N("ShaderNodeMix"); mix.data_type = "RGBA"; mix.location = (150, 300)
+        mix.name = mix.label = "TF Smoke Dye"
+        a_in, b_in = (next(i for i in mix.inputs if i.name == n and i.type == "RGBA") for n in ("A", "B"))
+        fac = next(i for i in mix.inputs if i.name == "Factor" and i.type == "VALUE")
+        res = next(o for o in mix.outputs if o.name == "Result" and o.type == "RGBA")
+        src = vol.inputs["Color"].links[0].from_socket if vol.inputs["Color"].links else None
+        if src is not None:
+            L(src, a_in)
+        else:
+            a_in.default_value = (*s.live_smoke_color, 1.0)
+        da = N("ShaderNodeAttribute"); da.attribute_type = "GEOMETRY"; da.attribute_name = "dye"; da.location = (-50, 450)
+        L(da.outputs["Color"], b_in); L(attr("dye_weight", 500), fac)
+        L(res, vol.inputs["Color"])
     cube = N("ShaderNodeMath"); cube.operation = "POWER"; cube.location = (-450, -300); cube.inputs[1].default_value = 3.0
     L(heat, cube.inputs[0])
     mul = N("ShaderNodeMath"); mul.operation = "MULTIPLY"; mul.location = (-250, -300)
@@ -1488,6 +2526,18 @@ def _live_material(name, s, voxel):
     strength.name = strength.label = "TF Flame Strength"
     L(mul.outputs[0], strength.inputs[0]); strength.inputs[1].default_value = s.live_brightness * 5.0
     L(ramp.outputs["Color"], vol.inputs["Emission Color"])
+    if s.live_emission_mask != "NONE":           # glow only where it is dense / hot / burning
+        src, k = {"DENSITY": ("density", 2.0), "TEMPERATURE": ("temperature", 1.0), "FLAME": ("flame", 1.5)}[s.live_emission_mask]
+        m1 = N("ShaderNodeMath"); m1.operation = "MULTIPLY"; m1.use_clamp = True; m1.location = (-50, -480)
+        L(attr(src, -480), m1.inputs[0]); m1.inputs[1].default_value = k
+        m2 = N("ShaderNodeMix"); m2.data_type = "FLOAT"; m2.location = (100, -480)
+        m2.inputs["Factor"].default_value = s.live_emission_mask_amount
+        m2.inputs["A"].default_value = 1.0
+        L(m1.outputs[0], m2.inputs["B"])
+        m3 = N("ShaderNodeMath"); m3.operation = "MULTIPLY"; m3.location = (250, -300)
+        m3.name = m3.label = "TF Emission Mask"
+        L(strength.outputs[0], m3.inputs[0]); L(m2.outputs["Result"], m3.inputs[1])
+        strength = m3
     L(strength.outputs[0], vol.inputs["Emission Strength"])
     if s.live_glow:     # inner glow: the baked 'fire_light' grid makes the smoke glow, per metre: density x glow
         g1 = N("ShaderNodeMath"); g1.operation = "MULTIPLY"; g1.location = (-50, -600)
@@ -1520,7 +2570,7 @@ def _glow_color(s):
     return tuple(x ** 1.6 for x in s.live_flame_color)
 
 
-def _baked_volume(domain, sim, first_file, frame_start, count, s):
+def _baked_volume(domain, sim, first_file, frame_start, count, s, dyed=False, dom_matrix=None):
     name = domain.name.replace("_LiveFire", "") + "_Baked"
     vol = bpy.data.objects.get(name)
     if vol is None or vol.type != "VOLUME":
@@ -1537,9 +2587,12 @@ def _baked_volume(domain, sim, first_file, frame_start, count, s):
     v.velocity_unit = "SECOND"                        # motion blur: Blender finds the grid 'velocity' (metres per second) itself
     v.velocity_scale = 1.0
     vs = sim.voxel_size()
-    vol.matrix_world = domain.matrix_world @ Matrix.Translation(sim.bmin + vs * 0.5)   # VDB voxel i sits at i * voxel size
+    vol.matrix_world = (dom_matrix or domain.matrix_world) @ Matrix.Translation(sim.bmin + vs * 0.5)   # VDB voxel i sits at i * voxel size
     vol[LIVE_TAG + "_baked"] = domain.name
-    mat = _live_material(name, s, min(vs) * max(domain.matrix_world.to_scale()))
+    vol[LIVE_TAG + "_grid"] = list(sim.N)                 # baked playback reads the VDBs back into textures of this size
+    vol[LIVE_TAG + "_voxel"] = list(vs)
+    BAKED.pop(vol.name, None)
+    mat = _live_material(name, s, min(vs) * max(domain.matrix_world.to_scale()), dyed)
     old = vol.data.materials[:]
     vol.data.materials.clear()
     vol.data.materials.append(mat)
@@ -1550,6 +2603,43 @@ def _baked_volume(domain, sim, first_file, frame_start, count, s):
 
 
 # ---------------------------------------------------------------- colliders
+class TURBOFIRE_OT_live_emitters(bpy.types.Operator):
+    bl_idname = "turbo_fire.live_emitters"
+    bl_label = "Add Selected as Emitters"
+    bl_description = "The selected meshes burn too, in this fire. Select the meshes, then the fire domain last. Restart refits the box"
+    bl_options = {"REGISTER", "UNDO"}
+    remove: bpy.props.StringProperty(default="", options={"SKIP_SAVE"})
+
+    @classmethod
+    def poll(cls, context):
+        return find_live_domain(context) is not None
+
+    def execute(self, context):
+        domain = find_live_domain(context)
+        names = list(domain.get("emitters", []))
+        if self.remove:
+            if len(names) <= 1:
+                self.report({"WARNING"}, "A fire needs at least one emitter")
+                return {"CANCELLED"}
+            names = [n for n in names if n != self.remove]
+            o = bpy.data.objects.get(self.remove)
+            if o is not None and o.get(LIVE_TAG + "_emitter"):
+                del o[LIVE_TAG + "_emitter"]
+        else:
+            skip = set(names) | set(domain.get("colliders", [])) | {domain.name}
+            new = [o for o in context.selected_objects if o.type == "MESH" and o.name not in skip and not o.get(LIVE_TAG)]
+            if not new:
+                self.report({"WARNING"}, "Select the meshes to set on fire, then the fire domain")
+                return {"CANCELLED"}
+            for o in new:
+                o[LIVE_TAG + "_emitter"] = domain.name
+            names += [o.name for o in new]
+        domain["emitters"] = names
+        new_sim(domain, context.scene.turbo_fire, refit=True)
+        _redraw()
+        return {"FINISHED"}
+
+
 class TURBOFIRE_OT_live_colliders(bpy.types.Operator):
     bl_idname = "turbo_fire.live_colliders"
     bl_label = "Use Selected as Colliders"
@@ -1596,7 +2686,8 @@ INFERNO_RAMP = [(0.0, (0.0, 0.0, 0.0, 0.0)), (0.2, (0.35, 0.0, 0.0, 1.0)), (0.45
 CINEMA_RAMP = [(0.0, (0.0, 0.0, 0.0, 0.0)), (0.25, (0.6, 0.08, 0.01, 1.0)), (0.6, (1.0, 0.42, 0.08, 1.0)), (1.0, (1.0, 0.8, 0.45, 1.0))]
 HEAT_SMOKE = [(0.0, (0.09, 0.085, 0.08, 1.0)), (0.55, (0.17, 0.11, 0.08, 1.0)), (1.0, (0.95, 0.38, 0.08, 1.0))]
 LOOK_BASE = dict(live_shadow=1.5, live_ambient=0.12, live_light_intensity=1.0, live_glow=True, live_glow_strength=1.0, live_glow_radius=6.0, live_glow_detail=0.3,
-                 live_flame_mode="COLOR", live_smoke_mode="FLAT", live_ramp_start=0.1, live_ramp_end=1.0, live_toon=0)
+                 live_flame_mode="COLOR", live_smoke_mode="FLAT", live_ramp_start=0.1, live_ramp_end=1.0, live_toon=0,
+                 live_density_contrast=0.0, live_transmit=0.0, live_emission_mask="NONE")
 LOOKS = {  # id: (name, description, settings (the rest from LOOK_BASE), flame ramp, smoke ramp)
     "DEFAULT": ("Default", "Balanced shading and a soft inner glow", {}, None, None),
     "NIGHT": ("Night", "Dark shadows; the fire lights its smoke strongly",
@@ -1609,9 +2700,9 @@ LOOKS = {  # id: (name, description, settings (the rest from LOOK_BASE), flame r
     "DAYLIGHT": ("Daylight", "Bright, open shadows, no glow: smoke and dust in daylight",
                  dict(live_shadow=1.2, live_ambient=0.45, live_glow=False), None, None),
     "CINEMATIC": ("Cinematic", "Film-like orange flames and a strong glow", dict(live_shadow=2.0, live_ambient=0.08, live_light_intensity=0.7, live_glow_strength=1.8,
-                  live_glow_radius=10.0, live_glow_detail=0.5, live_flame_mode="RAMP"), CINEMA_RAMP, None),
+                  live_glow_radius=10.0, live_glow_detail=0.5, live_flame_mode="RAMP", live_transmit=0.5), CINEMA_RAMP, None),
     "TOON": ("Toon", "Flat bands of light, like a cartoon", dict(live_shadow=3.0, live_ambient=0.2, live_glow_radius=4.0,
-             live_glow_detail=1.0, live_toon=3), None, None),
+             live_glow_detail=1.0, live_toon=3, live_density_contrast=0.6), None, None),
     "BLAST": ("Blast", "Hot smoke glows: explosions", dict(live_shadow=1.8, live_ambient=0.1, live_light_intensity=0.8, live_glow_strength=2.0, live_glow_radius=8.0,
               live_glow_detail=0.4, live_smoke_mode="TEMPERATURE"), None, HEAT_SMOKE),
 }
@@ -1751,7 +2842,43 @@ PARTICLE_KINDS = {
                    live_particle_flutter=0.0, live_particle_brightness=1.0, live_particle_streak=0.04, live_particle_size=0.008),
     "EMBERS": dict(live_particle_rate=40.0, live_particle_speed=0.6, live_particle_life=3.0, live_particle_follow=3.0, live_particle_gravity=0.4,
                    live_particle_flutter=3.0, live_particle_brightness=0.8, live_particle_streak=0.01, live_particle_size=0.012),
+    "ASH": dict(live_particle_rate=60.0, live_particle_speed=0.4, live_particle_life=6.0, live_particle_follow=2.5, live_particle_gravity=0.25,
+                live_particle_flutter=4.0, live_particle_brightness=1.0, live_particle_streak=0.0, live_particle_size=0.01,
+                live_particle_bounce=0.05, live_particle_friction=0.9),
+    "DEBRIS": dict(live_particle_rate=400.0, live_particle_speed=9.0, live_particle_life=4.0, live_particle_follow=0.15, live_particle_gravity=9.8,
+                   live_particle_flutter=0.0, live_particle_brightness=1.0, live_particle_streak=0.0, live_particle_size=0.03,
+                   live_particle_bounce=0.3, live_particle_friction=0.5),
 }
+for _k in ("SPARKS", "EMBERS"):
+    PARTICLE_KINDS[_k].update(live_particle_bounce=0.35, live_particle_friction=0.3)
+PARTICLE_GLOWS = ("SPARKS", "EMBERS")      # these glow; ash and debris are dark, lit bits
+
+
+FILTER_PROPS = ("live_filter_sharpen", "live_filter_sharpen_what", "live_filter_dilate", "live_filter_dilate_what",
+                "live_filter_motion_blur", "live_filter_modulation", "live_slice", "live_slice_from", "live_slice_to", "live_slice_soft")
+
+
+def _filter_key(s):
+    return tuple(getattr(s, k) for k in FILTER_PROPS)
+
+
+FILTER_FIELDS = {"ALL": (1.0, 1.0, 1.0, 1.0), "SMOKE": (1.0, 0.0, 0.0, 0.0), "FIRE": (0.0, 1.0, 1.0, 1.0)}
+FILTER_WHAT = [("ALL", "Smoke and Fire", "Both"), ("SMOKE", "Smoke", "Only the smoke density"),
+               ("FIRE", "Fire", "Only the flames and the heat")]
+
+
+def _pkeys(slot):
+    return ("ppos", "pvel") if slot == 0 else (f"ppos{slot}", f"pvel{slot}")
+
+
+def particle_systems(s):
+    """[(slot, settings)] of the particle systems in use: slot 0 = the main settings, 1-3 = the extra systems of the scene"""
+    out = [(0, s)] if s.live_particles != "NONE" else []
+    extra = getattr(bpy.context.scene, "turbo_fire_psystems", ())
+    for i, ps in enumerate(extra[:3]):
+        if ps.live_particles != "NONE":
+            out.append((i + 1, ps))
+    return out
 
 
 def _set_particle_kind(self, context):
@@ -1762,10 +2889,27 @@ def _set_particle_kind(self, context):
 _PRESET_ITEMS = {}   # kept alive here: Blender needs the dynamic enum items to stay referenced
 
 
+_PREVIEWS = {}
+
+
+def _thumb(key):
+    """Icon id of a preset's thumbnail (thumbs/<KEY>.png, made by promo/make_thumbs.py), 0 if there is none"""
+    pc = _PREVIEWS.get("pc")
+    if pc is None:
+        return 0
+    if key not in pc:
+        path = os.path.join(os.path.dirname(__file__), "thumbs", f"{key}.png")
+        if not os.path.isfile(path):
+            return 0
+        pc.load(key, path, "IMAGE")
+    return pc[key].icon_id
+
+
 def _preset_items(self, context):
     cat = self.live_preset_category
     if cat not in _PRESET_ITEMS:
-        _PRESET_ITEMS[cat] = [(k, v[1], v[2]) for k, v in PRESETS.items() if v[0] == cat]
+        items = [(k, v) for k, v in PRESETS.items() if v[0] == cat]     # numbered by place in the category, as files store it
+        _PRESET_ITEMS[cat] = [(k, v[1], v[2], _thumb(k), i) for i, (k, v) in enumerate(items)]
     return _PRESET_ITEMS[cat]
 
 
@@ -1814,7 +2958,11 @@ class TURBOFIRE_PT_live(bpy.types.Panel):
         domain = find_live_domain(context)
         col = layout.column()
         col.prop(s, "live_preset_category")
-        col.prop(s, "live_preset")
+        row = col.row(align=True)
+        row.prop(s, "live_preset")
+        row.operator(TURBOFIRE_OT_live_restore_preset.bl_idname, text="", icon="LOOP_BACK")
+        if _PREVIEWS.get("pc") is not None:
+            layout.template_icon_view(s, "live_preset", show_labels=True, scale=5.0, scale_popup=4.0)
         layout.row().prop(s, "live_quality", expand=True)
         if domain is None:
             col = layout.column()
@@ -1826,11 +2974,18 @@ class TURBOFIRE_PT_live(bpy.types.Panel):
         playing = domain.name in _PLAYING
         row = layout.row(align=True)
         row.operator(TURBOFIRE_OT_live_play.bl_idname, text="Pause" if playing else "Play", icon="PAUSE" if playing else "PLAY")
+        row.operator(TURBOFIRE_OT_live_step.bl_idname, text="", icon="FRAME_NEXT")
         row.operator(TURBOFIRE_OT_live_reset.bl_idname, icon="FILE_REFRESH")
+        row.operator(TURBOFIRE_OT_live_frame.bl_idname, text="", icon="ZOOM_SELECTED")
         if sim:
             layout.label(text=f"Grid {sim.N[0]} x {sim.N[1]} x {sim.N[2]}, step {sim.frame}")
         sc = context.scene
         layout.operator(TURBOFIRE_OT_live_bake.bl_idname, icon="FILE_VOLUME", text=f"Bake to VDB (frames {sc.frame_start}-{sc.frame_end})")
+        vols = [v for v in _baked_volumes(sc) if v.get(LIVE_TAG + "_baked") == domain.name]
+        if vols:
+            layout.prop(s, "live_show_bake", toggle=True, icon="PLAY" if s.live_show_bake else "HIDE_OFF")
+            if vols[0].get(LIVE_TAG + "_hash") not in (None, _sim_hash(context)):
+                layout.label(text="Settings changed since the bake: bake again", icon="ERROR")
         layout.operator(TURBOFIRE_OT_live_remove.bl_idname, icon="TRASH")
 
 
@@ -1857,12 +3012,12 @@ class _LiveSub:
 class TURBOFIRE_PT_live_sim(_LiveSub, bpy.types.Panel):
     bl_label = "Simulation"
     bl_options = set()
-    props = ("live_resolution", "live_width", "live_height", "live_emit_from", "live_fuel", "live_burn_rate", "live_buoyancy", "live_vorticity",
-             "live_flame_vorticity", "live_cooling", "live_smoke_amount", "live_expansion", "live_emit_duration", "live_sharpness")
+    props = ("live_resolution", "live_width", "live_height", "live_follow", "live_follow_object", "live_fit_path", "live_emit_from", "live_fuel", "live_burn_rate", "live_buoyancy", "live_vorticity",
+             "live_flame_vorticity", "live_cooling", "live_smoke_amount", "live_expansion", "live_emit_duration", "live_sharpness", "live_limiter")
 
 
 class TURBOFIRE_PT_live_forces(_LiveSub, bpy.types.Panel):
-    bl_label = "Forces & Colliders"
+    bl_label = "Emitters, Forces & Colliders"
     props = ("live_wind", "live_turbulence", "live_turbulence_size", "live_jet")
 
     def draw(self, context):
@@ -1874,6 +3029,23 @@ class TURBOFIRE_PT_live_forces(_LiveSub, bpy.types.Panel):
                      text=f"Colliders: {len(cols)}" if cols else "Use Selected as Colliders")
         if cols:
             row.operator(TURBOFIRE_OT_live_colliders.bl_idname, text="", icon="X").clear = True
+        box = self.layout.box()
+        box.label(text="Emitters", icon="MOD_PARTICLES")
+        for n in domain.get("emitters", []):
+            row = box.row()
+            row.label(text=n, icon="MESH_DATA" if n in bpy.data.objects else "ERROR")
+            row.operator(TURBOFIRE_OT_live_emitters.bl_idname, text="", icon="X", emboss=False).remove = n
+        box.operator(TURBOFIRE_OT_live_emitters.bl_idname, icon="ADD")
+        self.layout.label(text="Add Force:")
+        row = self.layout.row(align=True)
+        for k, t, i in (("LINE", "Line", "FORCE_FORCE"), ("EDDIES", "Eddies", "FORCE_VORTEX"), ("FIELD", "Field", "FORCE_MAGNETIC")):
+            row.operator(TURBOFIRE_OT_live_add_force.bl_idname, text=t, icon=i).kind = k
+        forces = [o for o in context.scene.objects if o.type == "EMPTY" and o.turbo_fire_force.kind != "NONE"]
+        for o in forces:
+            box = self.layout.box()
+            box.label(text=o.name, icon="FORCE_FORCE")
+            if o == context.active_object or len(forces) <= 2:
+                _draw_force(box, o)
 
 
 class TURBOFIRE_PT_live_look(_LiveSub, bpy.types.Panel):
@@ -1905,10 +3077,30 @@ class TURBOFIRE_PT_live_look(_LiveSub, bpy.types.Panel):
         else:
             col.prop(s, "live_smoke_color")
         col.prop(s, "live_smoke_density")
-        col.separator()
-        col.prop(s, "live_scene_lights")
+        col.prop(s, "live_density_contrast")
+        col.prop(s, "live_transmit")
+        sub = col.column()
+        sub.active = s.live_transmit > 0.0
+        sub.prop(s, "live_transmit_color")
+        col.prop(s, "live_emission_mask")
+        sub = col.column()
+        sub.active = s.live_emission_mask != "NONE"
+        sub.prop(s, "live_emission_mask_amount")
         dom = find_live_domain(context)
         sim = SIMS.get(dom.name) if dom else None
+        names = sim.emitter_names if sim else [n for n in (dom.get("emitters", []) if dom else [])]
+        emitters = [bpy.data.objects[n] for n in names if n in bpy.data.objects]
+        if emitters:
+            box = col.box()
+            box.label(text="Smoke Colour per Emitter", icon="COLOR")
+            for o in emitters:
+                row = box.row(align=True)
+                row.prop(o, "turbo_fire_dye", text=o.name)
+                sub = row.row(align=True)
+                sub.active = o.turbo_fire_dye
+                sub.prop(o, "turbo_fire_dye_color", text="")
+        col.separator()
+        col.prop(s, "live_scene_lights")
         used, dropped = _scene_lamps(s, _box(dom, sim) @ Vector((0.5, 0.5, 0.5))) if sim else ([], [])
         sub = col.column()
         sub.active = s.live_scene_lights
@@ -1916,9 +3108,11 @@ class TURBOFIRE_PT_live_look(_LiveSub, bpy.types.Panel):
         if s.live_scene_lights:
             sub.label(text="Lit by: " + ", ".join(o.name for o in used) if used else "No visible lamp: the key light is used",
                       icon="LIGHT")
-            if dropped:
-                sub.label(text="Not used (only 4): " + ", ".join(dropped), icon="INFO")
-        for p in ("live_light_intensity", "live_shadow", "live_ambient", "live_edge_fade"):
+        if s.live_scene_lights and dropped:
+            sub.label(text="Not used (only 4): " + ", ".join(dropped), icon="INFO")
+        if not used:
+            col.operator(TURBOFIRE_OT_live_render_sun.bl_idname, icon="LIGHT_SUN")
+        for p in ("live_light_intensity", "live_shadow", "live_ambient", "live_edge_fade", "live_ray_quality", "live_pixelate"):
             col.prop(s, p)
         sub = col.column()
         sub.active = not used
@@ -1944,20 +3138,96 @@ class TURBOFIRE_PT_live_glow(_LiveSub, bpy.types.Panel):
             col.prop(s, p)
 
 
-class TURBOFIRE_PT_live_particles(_LiveSub, bpy.types.Panel):
-    bl_label = "Sparks & Embers"
+class TURBOFIRE_PT_live_filters(_LiveSub, bpy.types.Panel):
+    bl_label = "Volume Filters"
+    bl_parent_id = "TURBOFIRE_PT_live_look"
 
     def draw(self, context):
         s = context.scene.turbo_fire
-        self.props = ("live_particles",) + (() if s.live_particles == "NONE" else (
-            "live_particle_rate", "live_particle_speed", "live_particle_life", "live_particle_follow", "live_particle_gravity",
-            "live_particle_flutter", "live_particle_brightness", "live_particle_streak", "live_particle_size"))
+        self.props = ("live_filter_sharpen", "live_filter_sharpen_what", "live_filter_dilate", "live_filter_dilate_what",
+                      "live_filter_motion_blur", "live_filter_modulation", "live_slice") + (
+            ("live_slice_from", "live_slice_to", "live_slice_soft") if s.live_slice != "NONE" else ())
         super().draw(context)
+        self.layout.label(text="Filters change what you see and bake, not the simulation", icon="INFO")
+
+
+class TURBOFIRE_OT_live_frame(bpy.types.Operator):
+    bl_idname = "turbo_fire.live_frame"
+    bl_label = "Frame Fire"
+    bl_description = "Bring the whole fire box into view"
+
+    @classmethod
+    def poll(cls, context):
+        return find_live_domain(context) is not None
+
+    def execute(self, context):
+        dom = find_live_domain(context)
+        pts = [dom.matrix_world @ Vector(c) for c in dom.bound_box]
+        c = sum(pts, Vector()) / 8.0
+        r = max((p - c).length for p in pts)
+        for area in context.screen.areas:
+            if area.type == "VIEW_3D":
+                r3 = area.spaces.active.region_3d
+                r3.view_location = c
+                r3.view_distance = r * 2.4
+                area.tag_redraw()
+        return {"FINISHED"}
+
+
+class TURBOFIRE_OT_live_restore_preset(bpy.types.Operator):
+    bl_idname = "turbo_fire.live_restore_preset"
+    bl_label = "Restore Preset"
+    bl_description = "Set every setting back to the values of the current preset (and restart the fire)"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        s = context.scene.turbo_fire
+        s.live_preset = s.live_preset                  # assigning runs the preset's update again
+        return {"FINISHED"}
+
+
+class TURBOFIRE_OT_live_psystem(bpy.types.Operator):
+    bl_idname = "turbo_fire.live_psystem"
+    bl_label = "Particle System"
+    bl_description = "Add another particle system (up to 4 in all), or remove one"
+    bl_options = {"REGISTER", "UNDO"}
+    remove: bpy.props.IntProperty(default=-1, options={"SKIP_SAVE"})
+
+    def execute(self, context):
+        coll = context.scene.turbo_fire_psystems
+        if self.remove >= 0:
+            coll.remove(self.remove)
+        elif len(coll) < 3:
+            ps = coll.add()
+            ps.live_particles = "ASH" if context.scene.turbo_fire.live_particles != "ASH" else "DEBRIS"
+        _redraw()
+        return {"FINISHED"}
+
+
+class TURBOFIRE_PT_live_particles(_LiveSub, bpy.types.Panel):
+    bl_label = "Particles"
+
+    def draw(self, context):
+        s = context.scene.turbo_fire
+        self.props = ("live_particles",) + (() if s.live_particles == "NONE" else PARTICLE_PROPS[1:])
+        super().draw(context)
+        for i, ps in enumerate(context.scene.turbo_fire_psystems):
+            box = self.layout.box()
+            row = box.row()
+            row.label(text=f"Particle System {i + 2}", icon="PARTICLES")
+            row.operator(TURBOFIRE_OT_live_psystem.bl_idname, text="", icon="X", emboss=False).remove = i
+            col = box.column()
+            col.use_property_split = True
+            col.use_property_decorate = False
+            for p in PARTICLE_PROPS if ps.live_particles != "NONE" else PARTICLE_PROPS[:1]:
+                col.prop(ps, p)
+        if len(context.scene.turbo_fire_psystems) < 3:
+            self.layout.operator(TURBOFIRE_OT_live_psystem.bl_idname, text="Add Particle System", icon="ADD")
 
 
 class TURBOFIRE_PT_live_advanced(_LiveSub, bpy.types.Panel):
     bl_label = "Advanced"
-    props = ("live_speed", "live_substeps", "live_pressure_iterations")
+    props = ("live_speed", "live_substeps", "live_pressure_iterations", "live_bake_step")
 
 
 LIVE_PROPS = dict(
@@ -1994,6 +3264,59 @@ LIVE_PROPS = dict(
                                              default=6.0, min=1.0, soft_max=20.0),
     live_glow_detail=bpy.props.FloatProperty(name="Detail", description="0: a soft glow around the fire. 1: only the hot smoke itself glows",
                                              default=0.3, min=0.0, max=1.0, subtype="FACTOR"),
+    live_fit_path=bpy.props.BoolProperty(
+        name="Fit Domain To Path", default=False,
+        description="Restart sizes the box around the emitters at every frame of the scene, so it covers their whole animated path "
+                    "(instead of moving with them)"),
+    live_follow=bpy.props.BoolProperty(
+        name="Follow Emitters", default=False,
+        description=("The box moves along with its emitters (a meteor, a rocket, a running torch): the smoke stays where it was "
+                     "made and trails behind. Kept in the bake")),
+    live_density_contrast=bpy.props.FloatProperty(
+        name="Density Contrast", default=0.0, min=0.0, max=1.0, subtype="FACTOR",
+        description="Thin smoke fades away and dense smoke stays: crisper, more defined smoke surfaces"),
+    live_emission_mask=bpy.props.EnumProperty(
+        name="Emission Mask", default="NONE",
+        items=[("NONE", "None", "The fire glows everywhere it is"), ("DENSITY", "Density", "Glow only where the smoke is dense"),
+               ("TEMPERATURE", "Temperature", "Glow only where it is hot"), ("FLAME", "Flame", "Glow only where fuel burns")],
+        description="Limit the glow of the fire to parts of the volume"),
+    live_emission_mask_amount=bpy.props.FloatProperty(name="Mask Amount", default=1.0, min=0.0, max=1.0, subtype="FACTOR",
+                                                      description="How strongly the Emission Mask limits the glow"),
+    live_transmit=bpy.props.FloatProperty(
+        name="Transmitted Light", default=0.0, min=0.0, max=1.0, subtype="FACTOR",
+        description="Light that passes through thick smoke takes on the Transmitted Colour (like a sunset through smoke)"),
+    live_transmit_color=bpy.props.FloatVectorProperty(name="Transmitted Colour", subtype="COLOR", size=3, min=0.0, max=1.0,
+                                                      default=(1.0, 0.45, 0.15), description="The colour light takes on deep in the smoke"),
+    live_filter_sharpen=bpy.props.FloatProperty(name="Sharpen", default=0.0, soft_min=-1.0, soft_max=1.0,
+                                                description="Crisper detail. Negative values blur. A filter: the simulation itself doesn't change"),
+    live_filter_dilate=bpy.props.IntProperty(name="Dilate", default=0, min=-4, max=4,
+                                             description="Grow the smoke and fire by this many voxels. Negative values erode (thin) them"),
+    live_filter_sharpen_what=bpy.props.EnumProperty(name="Sharpen What", items=FILTER_WHAT, default="ALL",
+                                                    description="The fields Sharpen acts on"),
+    live_filter_dilate_what=bpy.props.EnumProperty(name="Dilate What", items=FILTER_WHAT, default="ALL",
+                                                   description="The fields Dilate acts on"),
+    live_filter_motion_blur=bpy.props.FloatProperty(name="Motion Blur", default=0.0, min=0.0, max=4.0,
+                                                    description="Smear smoke and fire along their motion over this many frames of shutter "
+                                                                "(shown live and baked; for renders the velocity grid gives real motion blur too)"),
+    live_filter_modulation=bpy.props.FloatProperty(name="Hot Smoke Thins", default=0.0, min=0.0, max=1.0, subtype="FACTOR",
+                                                   description="Post modulation: smoke thins out where it is hot, so flames show through"),
+    live_slice=bpy.props.EnumProperty(name="Slice", default="NONE",
+                                      items=[("NONE", "None", "Show the whole volume"), ("X", "X", "Keep a band along X"),
+                                             ("Y", "Y", "Keep a band along Y"), ("Z", "Z", "Keep a band along Z")],
+                                      description="Keep only a band of the volume: a cut-away look"),
+    live_slice_from=bpy.props.FloatProperty(name="From", default=0.4, min=0.0, max=1.0, subtype="FACTOR"),
+    live_slice_to=bpy.props.FloatProperty(name="To", default=0.6, min=0.0, max=1.0, subtype="FACTOR"),
+    live_slice_soft=bpy.props.FloatProperty(name="Softness", default=0.02, min=0.0, max=0.5, subtype="FACTOR"),
+    live_show_bake=bpy.props.BoolProperty(name="Baked Playback", default=True, update=_set_show_bake,
+                                          description="Play the bake in the viewport with the live renderer: look changes show at once, "
+                                                      "scrub the timeline both ways. Off: Blender's own volume display"),
+    live_bake_step=bpy.props.IntProperty(name="Frame Step", default=1, min=1, soft_max=8,
+                                         description="Write a VDB only every this many frames; the frames between hold the last one "
+                                                     "(saves disk space for slow smoke). The simulation still runs every frame"),
+    live_pixelate=bpy.props.IntProperty(name="Pixelate", default=0, min=0, max=32,
+                                        description="Draw the fire in blocks of this many pixels: a retro, pixel-art look (viewport and sprites). 0 = off"),
+    live_ray_quality=bpy.props.FloatProperty(name="Ray Quality", default=1.0, min=0.25, max=4.0,
+                                             description="Samples along each ray through the fire: higher is smoother and slower (viewport and sprites)"),
     live_edge_fade=bpy.props.FloatProperty(
         name="Edge Fade", default=0.0, min=0.0, max=0.5, subtype="FACTOR",
         description="Smoke and fire fade out near the sides and the top of the domain, so they never end in a hard straight edge "
@@ -2027,7 +3350,9 @@ LIVE_PROPS = dict(
     live_jet=bpy.props.FloatVectorProperty(name="Jet", description="Fuel leaves the emitter with this velocity (metres per second): a burner, rocket or flamethrower. 0 = rises by itself",
                                            subtype="VELOCITY", size=3, default=(0.0, 0.0, 0.0), soft_min=-40.0, soft_max=40.0),
     live_particles=bpy.props.EnumProperty(name="Particles", items=[("NONE", "None", "No particles"), ("SPARKS", "Sparks", "Fast sparks that fall with gravity"),
-                                          ("EMBERS", "Embers", "Glowing bits that drift with the hot air and flutter")], default="NONE",
+                                          ("EMBERS", "Embers", "Glowing bits that drift with the hot air and flutter"),
+                                          ("ASH", "Ash", "Grey flakes that float up with the smoke and drift down slowly"),
+                                          ("DEBRIS", "Debris", "Dark chunks thrown out fast that fall and bounce (explosions)")], default="NONE",
                                           update=_set_particle_kind, description="Sparks or embers thrown off by the fire (picking one sets the values below)"),
     live_particle_rate=bpy.props.FloatProperty(name="Rate", description="New particles per second (a burst: also only while Emit For lasts)", default=150.0, min=0.0, soft_max=10000.0),
     live_particle_speed=bpy.props.FloatProperty(name="Speed", description="Launch speed, metres per second", default=4.0, min=0.0, soft_max=30.0),
@@ -2035,7 +3360,20 @@ LIVE_PROPS = dict(
     live_particle_follow=bpy.props.FloatProperty(name="Follow Flow", description="How strongly the hot air carries the particles", default=0.8, min=0.0, soft_max=10.0),
     live_particle_gravity=bpy.props.FloatProperty(name="Gravity", description="Pull down, metres per second squared", default=9.8, soft_min=-5.0, soft_max=20.0),
     live_particle_flutter=bpy.props.FloatProperty(name="Flutter", description="Random wobble (embers)", default=0.0, min=0.0, soft_max=10.0),
-    live_particle_brightness=bpy.props.FloatProperty(name="Glow", default=1.0, min=0.0, soft_max=5.0),
+    live_particle_brightness=bpy.props.FloatProperty(name="Glow", default=1.0, min=0.0, soft_max=5.0,
+                                                     description="How bright sparks and embers glow (ash and debris: how light they are)"),
+    live_particle_trail=bpy.props.EnumProperty(
+        name="Trail", default="NONE",
+        items=[("NONE", "None", "The particles don't change the simulation"), ("SMOKE", "Smoke", "Each particle leaves a thin line of smoke"),
+               ("FIRE", "Fire", "Each particle burns: fire and smoke along its path (burning debris)"),
+               ("HEAT", "Heat", "Each particle heats the air: it rises and glows a little")],
+        description="What the particles leave behind in the simulation (costs a little speed)"),
+    live_particle_trail_amount=bpy.props.FloatProperty(name="Trail Amount", default=1.0, min=0.0, soft_max=4.0,
+                                                       description="How much smoke, fire or heat a particle leaves"),
+    live_particle_bounce=bpy.props.FloatProperty(name="Bounce", default=0.35, min=0.0, max=1.0, subtype="FACTOR",
+                                                 description="How much speed a particle keeps when it bounces off the ground or a collider"),
+    live_particle_friction=bpy.props.FloatProperty(name="Friction", default=0.3, min=0.0, max=1.0, subtype="FACTOR",
+                                                   description="How much sliding speed a particle loses on the ground or a collider"),
     live_particle_streak=bpy.props.FloatProperty(name="Streak", description="Viewport: length of the trail, in seconds of motion", default=0.04, min=0.0, soft_max=0.2),
     live_particle_size=bpy.props.FloatProperty(name="Render Size", description="Radius of the baked particles, in metres", default=0.008, min=0.0005, soft_max=0.05,
                                                subtype="DISTANCE", unit="LENGTH"),
@@ -2043,6 +3381,13 @@ LIVE_PROPS = dict(
                                        default=1.5, min=0.2, soft_max=6.0),
     live_height=bpy.props.FloatProperty(name="Domain Height", description="Room above the emitters, in emitter sizes. Restart to apply",
                                         default=4.0, min=0.5, soft_max=12.0),
+    live_follow_object=bpy.props.PointerProperty(name="Follow Object", type=bpy.types.Object,
+                                                 description="With Follow Emitters: the box follows this object (animated, parented or "
+                                                             "constrained) instead of the emitters. Empty: the emitters"),
+    live_limiter=bpy.props.EnumProperty(name="Limiter", items=[
+        ("CLAMP", "Clamp", "Cut the sharpening where it would make new highs or lows: crisp detail"),
+        ("REVERT", "Revert", "Where the sharpening overshoots, keep the plain value there: smoother, fewer specks")],
+        default="CLAMP", description="How the Sharpness correction is kept in bounds"),
     live_sharpness=bpy.props.FloatProperty(name="Sharpness", description="Keeps small detail in flames and smoke (MacCormack advection). 0 = softer, cheaper",
                                            default=1.0, min=0.0, max=1.0, subtype="FACTOR"),
     live_quality=bpy.props.EnumProperty(name="Quality", items=[("DRAFT", "Draft", "64 voxels"), ("MID", "Mid", "128 voxels"),
@@ -2053,18 +3398,51 @@ LIVE_PROPS = dict(
     live_pressure_iterations=bpy.props.IntProperty(name="Pressure Iterations", description="More keeps the flow tighter, costs speed", default=30, min=4, max=200),
 )
 
-classes = (TURBOFIRE_OT_live_start, TURBOFIRE_OT_live_play, TURBOFIRE_OT_live_reset, TURBOFIRE_OT_live_remove, TURBOFIRE_OT_live_bake,
+PARTICLE_PROPS = ("live_particles", "live_particle_rate", "live_particle_speed", "live_particle_life", "live_particle_follow",
+                  "live_particle_gravity", "live_particle_flutter", "live_particle_bounce", "live_particle_friction", "live_particle_trail",
+                  "live_particle_trail_amount", "live_particle_brightness", "live_particle_streak", "live_particle_size")
+# an extra particle system: the same settings (and names) as the main one, so one code path serves both
+TurboFireParticles = type("TurboFireParticles", (bpy.types.PropertyGroup,), {"__annotations__": {k: LIVE_PROPS[k] for k in PARTICLE_PROPS}})
+
+classes = (TurboFireForce, TURBOFIRE_OT_live_add_force, TURBOFIRE_PT_force, TURBOFIRE_OT_live_start, TURBOFIRE_OT_live_play, TURBOFIRE_OT_live_step, TURBOFIRE_OT_live_render_sun, TURBOFIRE_OT_live_reset, TURBOFIRE_OT_live_remove, TURBOFIRE_OT_live_bake, TURBOFIRE_OT_live_emitters,
            TURBOFIRE_OT_live_colliders, TURBOFIRE_PT_live, TURBOFIRE_PT_live_sim, TURBOFIRE_PT_live_forces, TURBOFIRE_PT_live_look, TURBOFIRE_PT_live_glow,
-           TURBOFIRE_PT_live_particles, TURBOFIRE_PT_live_advanced)
+           TURBOFIRE_PT_live_filters, TURBOFIRE_OT_live_psystem, TURBOFIRE_OT_live_restore_preset, TURBOFIRE_OT_live_frame, TURBOFIRE_PT_live_particles, TURBOFIRE_PT_live_advanced)
 
 
 def register():
     for c in classes:
         bpy.utils.register_class(c)
+    _PREVIEWS["pc"] = bpy.utils.previews.new()
+    _PRESET_ITEMS.clear()
+    bpy.types.Object.turbo_fire_force = bpy.props.PointerProperty(type=TurboFireForce)
+    bpy.utils.register_class(TurboFireParticles)
+    bpy.types.Scene.turbo_fire_psystems = bpy.props.CollectionProperty(type=TurboFireParticles)
+    bpy.types.Object.turbo_fire_dye = bpy.props.BoolProperty(
+        name="Own Smoke Colour", description="This emitter gives its smoke its own colour (Turbo Fire live). Colours mix where the smoke meets")
+    bpy.types.Object.turbo_fire_dye_color = bpy.props.FloatVectorProperty(
+        name="Smoke Colour", subtype="COLOR", size=3, min=0.0, max=1.0, default=(0.9, 0.2, 0.6),
+        description="The colour of this emitter's smoke")
+    if _geom_update not in bpy.app.handlers.depsgraph_update_post:
+        bpy.app.handlers.depsgraph_update_post.append(_geom_update)
+    if _load_post not in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.append(_load_post)
+    bpy.app.timers.register(lambda: _load_post(None) and None, first_interval=0.5)   # enabled in an open file
 
 
 def unregister():
     global _DRAW_HANDLE
+    if _geom_update in bpy.app.handlers.depsgraph_update_post:
+        bpy.app.handlers.depsgraph_update_post.remove(_geom_update)
+    if _load_post in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.remove(_load_post)
+    del bpy.types.Object.turbo_fire_dye, bpy.types.Object.turbo_fire_dye_color, bpy.types.Object.turbo_fire_force
+    del bpy.types.Scene.turbo_fire_psystems
+    if _PREVIEWS.get("pc") is not None:
+        bpy.utils.previews.remove(_PREVIEWS.pop("pc"))
+    _PRESET_ITEMS.clear()
+    bpy.utils.unregister_class(TurboFireParticles)
+    _FIELDS.clear()
+    _DUMMY.clear()
     _PLAYING.clear()
     if bpy.app.timers.is_registered(_tick):
         bpy.app.timers.unregister(_tick)
