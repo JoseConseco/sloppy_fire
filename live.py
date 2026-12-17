@@ -603,6 +603,7 @@ struct TFLights {
                    // w: what to draw (0 all, 1 motion vectors, 2 flames only, 3 smoke only, 4 white smoke lit only: six-way maps)
   vec4 fx;         // x: density contrast, y: emission mask (0 off, 1 density, 2 temperature, 3 flame), z: mask amount, w: transmitted light
   vec4 tcol;       // transmitted light colour, w: seconds per frame (motion vectors)
+  vec4 disp;       // x: pixelate (pixels per block, 0 off), y: ray quality (steps per voxel / 1.67)
 };
 """
 DRAW_FRAG = """
@@ -640,6 +641,12 @@ vec3 glowc() { return rmp.w > 0.5 ? texture(ramps, vec2(mix(rmp.x, rmp.y, 0.75),
 void main(){
   vec3 ro = cam.xyz;
   vec3 rd = normalize(lpos - ro);
+  vec2 fc = gl_FragCoord.xy;
+  if (U.disp.x > 1.0) {                       // pixelate: one ray per block of pixels
+    fc = (floor((fc - vp.xy) / U.disp.x) + 0.5) * U.disp.x + vp.xy;
+    vec4 pf = imvp * vec4((fc - vp.xy) / vp.zw * 2.0 - 1.0, 1.0, 1.0);
+    rd = normalize(pf.xyz / pf.w - ro);
+  }
   vec3 inv = 1.0 / rd;
   vec3 t0 = (vec3(0.0) - ro) * inv, t1 = (vec3(1.0) - ro) * inv;
   vec3 tn3 = min(t0, t1), tf3 = max(t0, t1);
@@ -652,12 +659,13 @@ void main(){
     vec4 hp = imvp * vec4(ndc, look.z > 0.5 ? d : d * 2.0 - 1.0, 1.0);
     tf = min(tf, dot(hp.xyz / hp.w - ro, rd));
   }
-  float st = 0.6 / N.w;                       // step in box space (0.6 voxel of the longest side)
-  float sv = 0.6;                             // the same step in voxels
+  float q = max(U.disp.y, 0.1);
+  float st = 0.6 / N.w / q;                   // step in box space (0.6 voxel of the longest side at quality 1)
+  float sv = 0.6 / q;                         // the same step in voxels
   vec3 col = vec3(0.0), glow = vec3(0.0), mv = vec3(0.0);
   float T = 1.0;
-  float t = tn + st * fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);  // jitter: no banding
-  for (int i = 0; i < 1024 && t < tf && T > 0.01; i++) {
+  float t = tn + st * fract(sin(dot(fc, vec2(12.9898, 78.233))) * 43758.5453);  // jitter: no banding
+  for (int i = 0; i < 4096 && t < tf && T > 0.01; i++) {
     vec4 s = texture(scal, ro + rd * t) * edge(ro + rd * t);
     float sigma = s.x * look.y;
     if (U.fx.x > 0.0) sigma *= pow(s.x / (s.x + 0.15), U.fx.x * 3.0);           // density contrast: thin smoke fades, crisp surfaces
@@ -1479,7 +1487,7 @@ _UBOS = {}   # one uniform buffer per fire, kept alive: freeing it while the GPU
 
 
 def _lights_ubo(key, box, lights, s, dye=False, mode=0.0, fdt=0.0):
-    d = np.zeros(16 + 16 * 3 + 12, np.float32)
+    d = np.zeros(16 + 16 * 3 + 16, np.float32)
     d[:16] = [box[r][c] for c in range(4) for r in range(4)]                  # column-major mat4
     for i, (kind, v, col, axis, cone) in enumerate(lights):
         d[16 + i * 4:20 + i * 4] = (*v, 2.0 if kind == "SUN" else 1.0)
@@ -1492,6 +1500,7 @@ def _lights_ubo(key, box, lights, s, dye=False, mode=0.0, fdt=0.0):
     d[68:72] = (s.live_density_contrast, float(MASK_MODES.index(s.live_emission_mask)), s.live_emission_mask_amount, s.live_transmit)
     d[72:75] = s.live_transmit_color
     d[75] = fdt
+    d[76:78] = (float(s.live_pixelate), s.live_ray_quality)
     ubo = _UBOS.get(key)
     if ubo is None:
         ubo = _UBOS[key] = gpu.types.GPUUniformBuf(d)
@@ -2794,7 +2803,7 @@ class TURBOFIRE_PT_live_look(_LiveSub, bpy.types.Panel):
             col.operator(TURBOFIRE_OT_live_render_sun.bl_idname, icon="LIGHT_SUN")
             if dropped:
                 sub.label(text="Not used (only 4): " + ", ".join(dropped), icon="INFO")
-        for p in ("live_light_intensity", "live_shadow", "live_ambient", "live_edge_fade"):
+        for p in ("live_light_intensity", "live_shadow", "live_ambient", "live_edge_fade", "live_ray_quality", "live_pixelate"):
             col.prop(s, p)
         sub = col.column()
         sub.active = not used
@@ -2949,6 +2958,10 @@ LIVE_PROPS = dict(
     live_bake_step=bpy.props.IntProperty(name="Frame Step", default=1, min=1, soft_max=8,
                                          description="Write a VDB only every this many frames; the frames between hold the last one "
                                                      "(saves disk space for slow smoke). The simulation still runs every frame"),
+    live_pixelate=bpy.props.IntProperty(name="Pixelate", default=0, min=0, max=32,
+                                        description="Draw the fire in blocks of this many pixels: a retro, pixel-art look (viewport and sprites). 0 = off"),
+    live_ray_quality=bpy.props.FloatProperty(name="Ray Quality", default=1.0, min=0.25, max=4.0,
+                                             description="Samples along each ray through the fire: higher is smoother and slower (viewport and sprites)"),
     live_edge_fade=bpy.props.FloatProperty(
         name="Edge Fade", default=0.0, min=0.0, max=0.5, subtype="FACTOR",
         description="Smoke and fire fade out near the sides and the top of the domain, so they never end in a hard straight edge "
