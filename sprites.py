@@ -43,6 +43,14 @@ SPRITE_PROPS = dict(
     sprite_loop=bpy.props.IntProperty(name="Seamless Loop", default=0, min=0, max=64,
                                       description="Crossfade the end into the start over this many frames, so the sheet loops. 0 = off. "
                                                   "Start the loop after the fire filled the frame (First Frame 40 or later)"),
+    sprite_source=bpy.props.EnumProperty(name="Source", default="SIMULATE",
+                                         items=[("SIMULATE", "Simulate", "Run the live fire again from the start"),
+                                                ("BAKED", "Baked", "Read the baked frames (First Frame counts from the bake's first frame)")]),
+    sprite_bloom=bpy.props.FloatProperty(name="Bloom", default=0.0, min=0.0, max=2.0, description="Soft glow around bright fire (colour passes)"),
+    sprite_vignette=bpy.props.FloatProperty(name="Vignette", default=0.0, min=0.0, max=1.0,
+                                            description="Fade towards the cell's edges, so nothing ends in a hard line (colour passes and alpha)"),
+    sprite_posterize=bpy.props.IntProperty(name="Posterize", default=0, min=0, max=32,
+                                           description="Only this many levels per colour channel: a stylised, flat look. 0 = off"),
     sprite_folder=bpy.props.StringProperty(name="Folder", default="//sprites/", subtype="DIR_PATH"),
     sprite_format=bpy.props.EnumProperty(name="Format", default="PNG",
                                          items=[("PNG", "PNG", "8 bit, with the scene's view transform (colour passes)"),
@@ -102,6 +110,111 @@ def _render(name, sim, dom, s, persp, cam_world, w, h, mode=0.0, fdt=0.0, partic
     return px
 
 
+def _blur(img, r):
+    """Cheap wide blur: box blur (summed area) along both axes, twice"""
+    if r < 1:
+        return img
+    out = img
+    for _ in range(2):
+        for ax in (0, 1):
+            pad = [(0, 0)] * out.ndim
+            pad[ax] = (r + 1, r)
+            c = np.cumsum(np.pad(out, pad, mode="edge"), axis=ax)
+            n = out.shape[ax]
+            hi = np.take(c, np.arange(2 * r + 1, 2 * r + 1 + n), axis=ax)
+            lo = np.take(c, np.arange(0, n), axis=ax)
+            out = (hi - lo) / (2 * r + 1)
+    return out
+
+
+def _finish(px, s, colour):
+    """Bloom, vignette, posterize on one frame (h, w, 4) premultiplied"""
+    h, w = px.shape[:2]
+    if colour and s.sprite_bloom > 0.0:
+        bright = np.clip(px[..., :3] - 0.6, 0.0, None)
+        px = px.copy()
+        px[..., :3] += _blur(bright, max(1, w // 24)) * s.sprite_bloom * 2.0
+    if s.sprite_vignette > 0.0:
+        y, x = np.mgrid[0:h, 0:w]
+        d = np.maximum(np.abs((x + 0.5) / w - 0.5), np.abs((y + 0.5) / h - 0.5)) * 2.0      # 0 centre, 1 edge
+        v = np.clip((1.0 - d) / max(s.sprite_vignette * 0.5, 1e-3), 0.0, 1.0)[..., None]
+        v = v * v * (3.0 - 2.0 * v)
+        if colour:
+            px = px * v                                        # premultiplied: colour and alpha together
+        else:                                                  # data passes: fade the channel that holds coverage
+            px = px.copy()
+            if px[..., 3].min() >= 1.0:                        # alpha pass (greyscale rgb, alpha 1)
+                px[..., :3] *= v
+            else:                                              # six-way: alpha in a
+                px[..., 3:4] *= v
+    if colour and s.sprite_posterize > 1:
+        n = s.sprite_posterize - 1
+        a = np.maximum(px[..., 3:4], 1e-4)
+        st = np.round(np.clip(px[..., :3] / a, 0.0, 1.0) * n) / n
+        px = np.concatenate([st * px[..., 3:4], np.round(px[..., 3:4] * n) / n], axis=-1)
+    return px
+
+
+def _flipbook_plane(context, path, cols, rows, count, w, h, fps_div, name, straight=False):
+    """A plane that plays the sheet: its material picks the cell of the current frame (a driver on #frame)"""
+    img = bpy.data.images.load(path, check_existing=True)
+    img.alpha_mode = "STRAIGHT" if straight else "PREMUL"
+    img.reload()
+    mesh = bpy.data.meshes.get(name) or bpy.data.meshes.new(name)
+    mesh.clear_geometry()
+    hw, hh = (1.0, h / w) if w >= h else (w / h, 1.0)
+    mesh.from_pydata([(-hw, 0, 0), (hw, 0, 0), (hw, 0, 2 * hh), (-hw, 0, 2 * hh)], [], [(0, 1, 2, 3)])
+    uv = mesh.uv_layers.new(name="UVMap") if not mesh.uv_layers else mesh.uv_layers[0]
+    for li, co in zip(range(4), ((0, 0), (1, 0), (1, 1), (0, 1))):
+        uv.data[li].uv = co
+    ob = bpy.data.objects.get(name) or bpy.data.objects.new(name, mesh)
+    if ob.name not in context.scene.collection.all_objects:
+        context.scene.collection.objects.link(ob)
+    ob.location = context.scene.cursor.location
+    mat = bpy.data.materials.get(name) or bpy.data.materials.new(name)
+    mat.use_nodes = True
+    mat.surface_render_method = "BLENDED"
+    nt = mat.node_tree
+    nt.nodes.clear()
+    N = nt.nodes.new
+    out = N("ShaderNodeOutputMaterial")
+    frame = N("ShaderNodeValue")
+    frame.label = "Sprite Frame"
+    fc = frame.outputs[0].driver_add("default_value")
+    fc.driver.expression = f"floor(max(frame - {context.scene.frame_start}, 0) / {fps_div}) % {count}"
+    col = N("ShaderNodeMath"); col.operation = "MODULO"; col.inputs[1].default_value = cols
+    row = N("ShaderNodeMath"); row.operation = "DIVIDE"; row.inputs[1].default_value = cols
+    rowf = N("ShaderNodeMath"); rowf.operation = "FLOOR"
+    flip = N("ShaderNodeMath"); flip.operation = "SUBTRACT"; flip.inputs[0].default_value = rows - 1
+    comb = N("ShaderNodeCombineXYZ")
+    tc = N("ShaderNodeTexCoord")
+    add = N("ShaderNodeVectorMath"); add.operation = "ADD"
+    div = N("ShaderNodeVectorMath"); div.operation = "DIVIDE"; div.inputs[1].default_value = (cols, rows, 1.0)
+    tex = N("ShaderNodeTexImage"); tex.image = img; tex.interpolation = "Linear"
+    emis = N("ShaderNodeEmission")
+    transp = N("ShaderNodeBsdfTransparent")
+    addsh = N("ShaderNodeAddShader")
+    mixs = N("ShaderNodeMixShader")
+    L = nt.links.new
+    L(frame.outputs[0], col.inputs[0]); L(frame.outputs[0], row.inputs[0]); L(row.outputs[0], rowf.inputs[0])
+    L(rowf.outputs[0], flip.inputs[1]); L(col.outputs[0], comb.inputs[0]); L(flip.outputs[0], comb.inputs[1])
+    L(tc.outputs["UV"], add.inputs[0]); L(comb.outputs[0], add.inputs[1]); L(add.outputs[0], div.inputs[0])
+    L(div.outputs[0], tex.inputs[0])
+    # premultiplied sheet: colour adds light, alpha hides what is behind
+    pre = N("ShaderNodeVectorMath"); pre.operation = "SCALE"        # the texture node gives straight colour: x alpha = light added
+    L(tex.outputs["Color"], pre.inputs[0]); L(tex.outputs["Alpha"], pre.inputs["Scale"])
+    L(pre.outputs[0], emis.inputs["Color"])
+    L(tex.outputs["Alpha"], mixs.inputs[0]); L(transp.outputs[0], mixs.inputs[1])
+    black = N("ShaderNodeBsdfDiffuse"); black.inputs["Color"].default_value = (0, 0, 0, 1)
+    L(black.outputs[0], mixs.inputs[2])
+    L(mixs.outputs[0], addsh.inputs[0]); L(emis.outputs[0], addsh.inputs[1]); L(addsh.outputs[0], out.inputs["Surface"])
+    for i, n in enumerate(nt.nodes):
+        n.location = (i % 6 * 200, -(i // 6) * 250)
+    mesh.materials.clear()
+    mesh.materials.append(mat)
+    return ob
+
+
 def _lum(px):
     return px[..., 0] * 0.2126 + px[..., 1] * 0.7152 + px[..., 2] * 0.0722
 
@@ -144,6 +257,12 @@ class TURBOFIRE_OT_sprite_export(bpy.types.Operator):
         s = scene.turbo_fire
         dom = live.find_live_domain(context)
         live._PLAYING.discard(dom.name)
+        vol = None
+        if s.sprite_source == "BAKED":
+            vol = next((o for o in live._baked_volumes(scene) if o.get(live.LIVE_TAG + "_baked") == dom.name), None)
+            if vol is None:
+                self.report({"ERROR"}, "Bake this fire first, or set Source to Simulate")
+                return {"CANCELLED"}
         passes = [k for k, _n, _d in PASSES if getattr(s, k)]
         if not passes:
             self.report({"ERROR"}, "Pick at least one pass")
@@ -164,7 +283,13 @@ class TURBOFIRE_OT_sprite_export(bpy.types.Operator):
         wm = context.window_manager
 
         def frames():
-            """Run the fire from the start; yield (index, sim) at every exported frame"""
+            """Run the fire from the start (or read the bake); yield (index, sim, box object) at every exported frame"""
+            if vol is not None:
+                bv = live._BakedView(vol)
+                for k in range(total):
+                    bv.load(vol, vol.data.frame_start + s.sprite_first + k * s.sprite_step, s)
+                    yield k, bv, vol
+                return
             if s.live_follow:
                 scene.frame_set(scene.frame_start)
             sim = live.new_sim(dom, s, refit=s.live_follow)
@@ -174,7 +299,7 @@ class TURBOFIRE_OT_sprite_export(bpy.types.Operator):
                 for _ in range(s.live_substeps):
                     sim.step(s, fdt / s.live_substeps)
                 if i >= s.sprite_first and (i - s.sprite_first) % s.sprite_step == 0:
-                    yield k, sim
+                    yield k, sim, dom
                     k += 1
 
         frame_before = scene.frame_current
@@ -183,7 +308,7 @@ class TURBOFIRE_OT_sprite_export(bpy.types.Operator):
             # 1. framing
             if s.sprite_view == "AUTO":
                 bounds = None
-                for k, sim in frames():
+                for k, sim, _box_ob in frames():
                     wm.progress_update(k)
                     b = _content_bounds(sim, s)
                     if b is not None:
@@ -196,10 +321,10 @@ class TURBOFIRE_OT_sprite_export(bpy.types.Operator):
             if "sprite_sixway" in passes:
                 out["sixway_b"] = []
             mrange = 0.0
-            for k, sim in frames():
+            for k, sim, ob in frames():
                 wm.progress_update(total + k)
                 if s.sprite_view == "AUTO":
-                    persp, eye, right, up, fwd = _front_view(dom, sim, bounds, w / h)
+                    persp, eye, right, up, fwd = _front_view(ob, sim, bounds, w / h)
                 else:
                     cam = scene.camera
                     depsgraph = context.evaluated_depsgraph_get()
@@ -207,22 +332,22 @@ class TURBOFIRE_OT_sprite_export(bpy.types.Operator):
                     rot = cam.matrix_world.to_3x3().normalized()
                     right, up, fwd = rot @ Vector((1, 0, 0)), rot @ Vector((0, 1, 0)), rot @ Vector((0, 0, -1))
                     eye = cam.matrix_world.translation
-                name = dom.name
-                full = _render(name, sim, dom, s, persp, eye, w, h) if {"sprite_full", "sprite_alpha"} & set(passes) else None
+                name = ob.name
+                full = _render(name, sim, ob, s, persp, eye, w, h) if {"sprite_full", "sprite_alpha"} & set(passes) else None
                 if "sprite_full" in passes:
                     out["sprite_full"].append(full)
                 if "sprite_alpha" in passes:
                     a = full[..., 3:4]
                     out["sprite_alpha"].append(np.concatenate([a, a, a, np.ones_like(a)], axis=-1))
                 if "sprite_smoke" in passes:
-                    out["sprite_smoke"].append(_render(name, sim, dom, s, persp, eye, w, h, mode=3.0, particles=False))
+                    out["sprite_smoke"].append(_render(name, sim, ob, s, persp, eye, w, h, mode=3.0, particles=False))
                 flames = None
                 if "sprite_flames" in passes or "sprite_sixway" in passes:
-                    flames = _render(name, sim, dom, s, persp, eye, w, h, mode=2.0)
+                    flames = _render(name, sim, ob, s, persp, eye, w, h, mode=2.0)
                     if "sprite_flames" in passes:
                         out["sprite_flames"].append(flames)
                 if "sprite_motion" in passes:
-                    m = _render(name, sim, dom, s, persp, eye, w, h, mode=1.0, fdt=fdt * s.sprite_step, particles=False)
+                    m = _render(name, sim, ob, s, persp, eye, w, h, mode=1.0, fdt=fdt * s.sprite_step, particles=False)
                     seen = m[..., 3] > 0.05
                     if seen.any():
                         mrange = max(mrange, float(np.abs(m[..., :2][seen]).max()))
@@ -231,12 +356,12 @@ class TURBOFIRE_OT_sprite_export(bpy.types.Operator):
                     maps = []
                     for d in (right, up, fwd, -right, -up, -fwd):        # light towards each side (where the light comes from)
                         live._LIGHT_OVERRIDE[:] = [("SUN", d.normalized(), Vector((1.0, 1.0, 1.0)), Vector(), (-2.0, 0.0))]
-                        live._update_light(sim, live._box(dom, sim), s, force=True)
-                        lit = _render(name, sim, dom, s, persp, eye, w, h, mode=4.0, particles=False)
+                        live._update_light(sim, live._box(ob, sim), s, force=True)
+                        lit = _render(name, sim, ob, s, persp, eye, w, h, mode=4.0, particles=False)
                         maps.append(np.clip(_lum(lit) / np.maximum(lit[..., 3], 1e-3), 0.0, 1.0))   # straight: light, not coverage
                     live._LIGHT_OVERRIDE.clear()
-                    live._update_light(sim, live._box(dom, sim), s, force=True)
-                    alpha = full[..., 3] if full is not None else _render(name, sim, dom, s, persp, eye, w, h)[..., 3]
+                    live._update_light(sim, live._box(ob, sim), s, force=True)
+                    alpha = full[..., 3] if full is not None else _render(name, sim, ob, s, persp, eye, w, h)[..., 3]
                     out["sprite_sixway"].append(np.stack([maps[0], maps[1], maps[2], alpha], axis=-1))
                     out["sixway_b"].append(np.stack([maps[3], maps[4], maps[5], np.clip(_lum(flames), 0.0, 1.0)], axis=-1))
         finally:
@@ -255,7 +380,11 @@ class TURBOFIRE_OT_sprite_export(bpy.types.Operator):
                 t = i / loop
                 seq[i] = seq[count + i] * (1.0 - t) + seq[i] * t
             del seq[count:]
-            if s.sprite_straight and key in ("sprite_full", "sprite_smoke", "sprite_flames"):
+            colour = key in ("sprite_full", "sprite_smoke", "sprite_flames")
+            if s.sprite_bloom > 0.0 or s.sprite_vignette > 0.0 or s.sprite_posterize > 1:
+                if colour or key in ("sprite_alpha", "sprite_sixway"):
+                    seq[:] = [_finish(f, s, colour) for f in seq]
+            if s.sprite_straight and colour:
                 for f in seq:
                     f[..., :3] /= np.maximum(f[..., 3:4], 1e-4)
 
@@ -291,6 +420,8 @@ class TURBOFIRE_OT_sprite_export(bpy.types.Operator):
         with open(os.path.join(folder, f"{base}_sprites.json"), "w") as fh:
             json.dump(meta, fh, indent=2)
         s["sprite_last_folder"] = folder
+        s["sprite_last_sheet"] = os.path.join(folder, f"{base}_full{ext}") if sheet and "sprite_full" in out else ""
+        s["sprite_last_meta"] = [s.sprite_columns, s.sprite_rows, count, w, h, s.sprite_step]
         self.report({"INFO"}, f"Saved {len(written)} {'sheets' if sheet else 'sequences'} to {folder}")
         live._redraw()
         return {"FINISHED"}
@@ -310,6 +441,27 @@ class TURBOFIRE_OT_sprite_folder(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class TURBOFIRE_OT_sprite_plane(bpy.types.Operator):
+    bl_idname = "turbo_fire.sprite_plane"
+    bl_label = "Flipbook Plane"
+    bl_description = "Add a plane at the 3D cursor that plays the last exported sheet (Full Image) with the timeline"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        s = context.scene.turbo_fire
+        path = s.get("sprite_last_sheet", "")
+        if not path or not os.path.isfile(path):
+            self.report({"ERROR"}, "Export a sheet with the Full Image pass first")
+            return {"CANCELLED"}
+        cols, rows, count, w, h, _step = s["sprite_last_meta"]
+        ob = _flipbook_plane(context, path, cols, rows, count, w, h, 1, "TF Sprite Flipbook", s.sprite_straight)
+        for o in context.selected_objects:
+            o.select_set(False)
+        ob.select_set(True)
+        context.view_layer.objects.active = ob
+        return {"FINISHED"}
+
+
 class TURBOFIRE_PT_live_sprites(live._LiveSub, bpy.types.Panel):
     bl_label = "Sprite Export"
 
@@ -319,6 +471,7 @@ class TURBOFIRE_PT_live_sprites(live._LiveSub, bpy.types.Panel):
         layout.use_property_split = True
         layout.use_property_decorate = False
         col = layout.column()
+        col.prop(s, "sprite_source")
         col.prop(s, "sprite_layout")
         if s.sprite_layout == "SHEET":
             row = col.row(align=True)
@@ -334,6 +487,9 @@ class TURBOFIRE_PT_live_sprites(live._LiveSub, bpy.types.Panel):
         col.prop(s, "sprite_folder")
         col.prop(s, "sprite_format")
         col.prop(s, "sprite_straight")
+        col.prop(s, "sprite_bloom")
+        col.prop(s, "sprite_vignette")
+        col.prop(s, "sprite_posterize")
         col.label(text="Passes:")
         grid = col.grid_flow(columns=2, align=True)
         for k, _n, _d in PASSES:
@@ -344,9 +500,10 @@ class TURBOFIRE_PT_live_sprites(live._LiveSub, bpy.types.Panel):
         row = layout.row(align=True)
         row.operator(TURBOFIRE_OT_sprite_export.bl_idname, icon="RENDER_ANIMATION")
         row.operator(TURBOFIRE_OT_sprite_folder.bl_idname, text="", icon="FILE_FOLDER")
+        row.operator(TURBOFIRE_OT_sprite_plane.bl_idname, text="", icon="MESH_PLANE")
 
 
-classes = (TURBOFIRE_OT_sprite_export, TURBOFIRE_OT_sprite_folder, TURBOFIRE_PT_live_sprites)
+classes = (TURBOFIRE_OT_sprite_export, TURBOFIRE_OT_sprite_folder, TURBOFIRE_OT_sprite_plane, TURBOFIRE_PT_live_sprites)
 
 
 def register():
