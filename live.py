@@ -1656,7 +1656,30 @@ def fit_domain(domain, s):
     if not emitters:
         return
     bpy.context.view_layer.update()
-    lo, hi = _world_bounds(emitters)
+    if s.live_fit_path and not s.live_follow:             # one box around the emitters at every frame of the animation
+        sc = bpy.context.scene
+        keep = sc.frame_current
+        n = sc.frame_end - sc.frame_start
+        boxes = []
+        for f in range(sc.frame_start, sc.frame_end + 1, max(1, n // 24)):
+            sc.frame_set(f)
+            boxes.append(_fit_box(*_world_bounds(emitters), s))
+        sc.frame_set(keep)
+        b0 = Vector(tuple(min(b[0][i] for b in boxes) for i in range(3)))
+        b1 = Vector(tuple(max(b[1][i] for b in boxes) for i in range(3)))
+    else:
+        b0, b1 = _fit_box(*_world_bounds(emitters), s)
+    c = (b0 + b1) * 0.5
+    mesh = domain.data
+    mesh.clear_geometry()
+    mesh.from_pydata([(x, y, z) for z in (b0.z - c.z, b1.z - c.z) for y in (b0.y - c.y, b1.y - c.y) for x in (b0.x - c.x, b1.x - c.x)],
+                     [(0, 1), (1, 3), (3, 2), (2, 0), (4, 5), (5, 7), (7, 6), (6, 4), (0, 4), (1, 5), (2, 6), (3, 7)], [])
+    domain.matrix_world = Matrix.Translation(c)
+    bpy.context.view_layer.update()
+
+
+def _fit_box(lo, hi, s):
+    """World corners of the box around emitters with these bounds: Width x their size around, Height x above"""
     span = max(*(hi - lo), 0.1)
     c = (lo + hi) / 2
     half = span * s.live_width * 0.5 + span * 0.5
@@ -1670,12 +1693,7 @@ def fit_domain(domain, s):
         if horiz.length > 0.3:                                    # sideways: a longer box on that side
             half *= 1.4
             c = c + horiz * half * 0.75                           # the emitter near the upwind wall
-    mesh = domain.data
-    mesh.clear_geometry()
-    mesh.from_pydata([(x, y, z) for z in (z0 - c.z, z1 - c.z) for y in (-half, half) for x in (-half, half)],
-                     [(0, 1), (1, 3), (3, 2), (2, 0), (4, 5), (5, 7), (7, 6), (6, 4), (0, 4), (1, 5), (2, 6), (3, 7)], [])
-    domain.matrix_world = Matrix.Translation(c)
-    bpy.context.view_layer.update()
+    return Vector((c.x - half, c.y - half, z0)), Vector((c.x + half, c.y + half, z1))
 
 
 def new_sim(domain, s, refit=False):
@@ -2652,7 +2670,7 @@ class _LiveSub:
 class TURBOFIRE_PT_live_sim(_LiveSub, bpy.types.Panel):
     bl_label = "Simulation"
     bl_options = set()
-    props = ("live_resolution", "live_width", "live_height", "live_follow", "live_emit_from", "live_fuel", "live_burn_rate", "live_buoyancy", "live_vorticity",
+    props = ("live_resolution", "live_width", "live_height", "live_follow", "live_fit_path", "live_emit_from", "live_fuel", "live_burn_rate", "live_buoyancy", "live_vorticity",
              "live_flame_vorticity", "live_cooling", "live_smoke_amount", "live_expansion", "live_emit_duration", "live_sharpness")
 
 
@@ -2834,6 +2852,10 @@ LIVE_PROPS = dict(
                                              default=6.0, min=1.0, soft_max=20.0),
     live_glow_detail=bpy.props.FloatProperty(name="Detail", description="0: a soft glow around the fire. 1: only the hot smoke itself glows",
                                              default=0.3, min=0.0, max=1.0, subtype="FACTOR"),
+    live_fit_path=bpy.props.BoolProperty(
+        name="Fit Domain To Path", default=False,
+        description="Restart sizes the box around the emitters at every frame of the scene, so it covers their whole animated path "
+                    "(instead of moving with them)"),
     live_follow=bpy.props.BoolProperty(
         name="Follow Emitters", default=False,
         description=("The box moves along with its emitters (a meteor, a rocket, a running torch): the smoke stays where it was "
