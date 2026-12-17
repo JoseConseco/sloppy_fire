@@ -2913,6 +2913,7 @@ class TURBOFIRE_PT_live(bpy.types.Panel):
         row.operator(TURBOFIRE_OT_live_play.bl_idname, text="Pause" if playing else "Play", icon="PAUSE" if playing else "PLAY")
         row.operator(TURBOFIRE_OT_live_step.bl_idname, text="", icon="FRAME_NEXT")
         row.operator(TURBOFIRE_OT_live_reset.bl_idname, icon="FILE_REFRESH")
+        row.operator(TURBOFIRE_OT_live_frame.bl_idname, text="", icon="ZOOM_SELECTED")
         if sim:
             layout.label(text=f"Grid {sim.N[0]} x {sim.N[1]} x {sim.N[2]}, step {sim.frame}")
         sc = context.scene
@@ -3085,6 +3086,29 @@ class TURBOFIRE_PT_live_filters(_LiveSub, bpy.types.Panel):
             ("live_slice_from", "live_slice_to", "live_slice_soft") if s.live_slice != "NONE" else ())
         super().draw(context)
         self.layout.label(text="Filters change what you see and bake, not the simulation", icon="INFO")
+
+
+class TURBOFIRE_OT_live_frame(bpy.types.Operator):
+    bl_idname = "turbo_fire.live_frame"
+    bl_label = "Frame Fire"
+    bl_description = "Bring the whole fire box into view"
+
+    @classmethod
+    def poll(cls, context):
+        return find_live_domain(context) is not None
+
+    def execute(self, context):
+        dom = find_live_domain(context)
+        pts = [dom.matrix_world @ Vector(c) for c in dom.bound_box]
+        c = sum(pts, Vector()) / 8.0
+        r = max((p - c).length for p in pts)
+        for area in context.screen.areas:
+            if area.type == "VIEW_3D":
+                r3 = area.spaces.active.region_3d
+                r3.view_location = c
+                r3.view_distance = r * 2.4
+                area.tag_redraw()
+        return {"FINISHED"}
 
 
 class TURBOFIRE_OT_live_restore_preset(bpy.types.Operator):
@@ -3319,7 +3343,7 @@ TurboFireParticles = type("TurboFireParticles", (bpy.types.PropertyGroup,), {"__
 
 classes = (TurboFireForce, TURBOFIRE_OT_live_add_force, TURBOFIRE_PT_force, TURBOFIRE_OT_live_start, TURBOFIRE_OT_live_play, TURBOFIRE_OT_live_step, TURBOFIRE_OT_live_render_sun, TURBOFIRE_OT_live_reset, TURBOFIRE_OT_live_remove, TURBOFIRE_OT_live_bake, TURBOFIRE_OT_live_emitters,
            TURBOFIRE_OT_live_colliders, TURBOFIRE_PT_live, TURBOFIRE_PT_live_sim, TURBOFIRE_PT_live_forces, TURBOFIRE_PT_live_look, TURBOFIRE_PT_live_glow,
-           TURBOFIRE_PT_live_filters, TURBOFIRE_OT_live_psystem, TURBOFIRE_OT_live_restore_preset, TURBOFIRE_PT_live_particles, TURBOFIRE_PT_live_advanced)
+           TURBOFIRE_PT_live_filters, TURBOFIRE_OT_live_psystem, TURBOFIRE_OT_live_restore_preset, TURBOFIRE_OT_live_frame, TURBOFIRE_PT_live_particles, TURBOFIRE_PT_live_advanced)
 
 
 def register():

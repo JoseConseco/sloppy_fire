@@ -57,6 +57,7 @@ SPRITE_PROPS = dict(
     sprite_folder=bpy.props.StringProperty(name="Folder", default="//sprites/", subtype="DIR_PATH"),
     sprite_format=bpy.props.EnumProperty(name="Format", default="PNG",
                                          items=[("PNG", "PNG", "8 bit, with the scene's view transform (colour passes)"),
+                                                ("TARGA", "TGA", "8 bit, with the scene's view transform (colour passes)"),
                                                 ("OPEN_EXR", "EXR", "Linear float")]),
     sprite_straight=bpy.props.BoolProperty(name="Straight Alpha", default=False,
                                            description="Colours not multiplied by alpha (off: premultiplied, best for additive / premultiplied blending)"),
@@ -225,16 +226,18 @@ def _lum(px):
 def _save(path, px, fmt, colour, scene):
     """px (h, w, 4) linear, bottom row first. colour: apply the scene's view transform (PNG colour passes)"""
     h, w = px.shape[:2]
-    data_png = fmt == "PNG" and not colour        # data: bytes as they are (a float image would be un-premultiplied on save)
+    data_png = fmt in ("PNG", "TARGA") and not colour        # data: bytes as they are (a float image would be un-premultiplied on save)
     img = bpy.data.images.new("TF Sprite Tmp", w, h, alpha=True, float_buffer=not data_png)
     try:
-        if not (fmt == "PNG" and colour):
+        if not (fmt in ("PNG", "TARGA") and colour):
             img.colorspace_settings.name = "Non-Color"     # before the pixels: changing it resets a generated image
         img.pixels.foreach_set(np.ascontiguousarray(np.clip(px, 0.0, 1.0) if data_png else px, np.float32).ravel())
-        if fmt == "PNG" and colour:
+        if fmt in ("PNG", "TARGA") and colour:
             st = scene.render.image_settings
             old = (st.file_format, st.color_mode, st.color_depth)
-            st.file_format, st.color_mode, st.color_depth = "PNG", "RGBA", "8"
+            st.file_format, st.color_mode = fmt, "RGBA"
+            if fmt == "PNG":
+                st.color_depth = "8"
             img.save_render(path, scene=scene)
             st.file_format, st.color_mode, st.color_depth = old
         else:
@@ -420,7 +423,7 @@ class TURBOFIRE_OT_sprite_export(bpy.types.Operator):
         folder = bpy.path.abspath(s.sprite_folder) or os.path.join(bpy.app.tempdir, "sprites")
         os.makedirs(folder, exist_ok=True)
         base = bpy.path.clean_name(dom.name.replace("_LiveFire", ""))
-        ext = ".png" if s.sprite_format == "PNG" else ".exr"
+        ext = {"PNG": ".png", "TARGA": ".tga"}.get(s.sprite_format, ".exr")
         names = {"sprite_full": "full", "sprite_smoke": "smoke", "sprite_flames": "flames", "sprite_alpha": "alpha",
                  "sprite_motion": "motion", "sprite_masks": "masks", "sprite_depth": "depth", "sprite_normal": "normal", "sprite_sixway": "sixway_RTBA", "sixway_b": "sixway_LBFE"}
         written = []
