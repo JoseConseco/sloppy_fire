@@ -1764,6 +1764,23 @@ class _BakedView(LiveSim):
         self.light_key = None
 
 
+def _sim_hash(context):
+    """A fingerprint of everything that changes the simulation (not the look): stored with the bake, compared in the panel"""
+    s = context.scene.turbo_fire
+    keys = (TURBOFIRE_PT_live_sim.props + TURBOFIRE_PT_live_forces.props + PARTICLE_PROPS
+            + ("live_speed", "live_substeps", "live_pressure_iterations", "live_quality"))
+    vals = [repr(getattr(s, k, None)) for k in keys]
+    vals += [repr([tuple(getattr(ps, k) for k in PARTICLE_PROPS) for ps in context.scene.turbo_fire_psystems])]
+    for o in context.scene.objects:
+        f = getattr(o, "turbo_fire_force", None)
+        if f is not None and getattr(f, "kind", "NONE") != "NONE":
+            vals.append(repr((o.name, tuple(getattr(f, k) for k in f.bl_rna.properties.keys() if k not in ("rna_type", "name")))))
+        if o.get(LIVE_TAG + "_emitter") or getattr(o, "turbo_fire_dye", False):
+            vals.append(repr((o.name, getattr(o, "turbo_fire_dye", False), tuple(getattr(o, "turbo_fire_dye_color", ())))))
+    import hashlib
+    return hashlib.md5("|".join(vals).encode()).hexdigest()[:12]
+
+
 def _baked_volumes(scene):
     return [o for o in scene.objects if o.type == "VOLUME" and o.get(LIVE_TAG + "_baked") and o.get(LIVE_TAG + "_grid")]
 
@@ -2285,6 +2302,7 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
                             self.dyed, self.dom_matrix0)
         for slot, ps in particle_systems(self.s):
             _sparks_object(self.domain, self.folder, ps, self.tag, slot)
+        vol[LIVE_TAG + "_hash"] = _sim_hash(context)
         SIMS.pop(self.domain.name, None)            # the baked volume takes over; Play shows the live preview again
         self.domain.hide_set(True)
         if self.s.live_show_bake:
@@ -2899,8 +2917,11 @@ class TURBOFIRE_PT_live(bpy.types.Panel):
             layout.label(text=f"Grid {sim.N[0]} x {sim.N[1]} x {sim.N[2]}, step {sim.frame}")
         sc = context.scene
         layout.operator(TURBOFIRE_OT_live_bake.bl_idname, icon="FILE_VOLUME", text=f"Bake to VDB (frames {sc.frame_start}-{sc.frame_end})")
-        if _baked_volumes(sc):
+        vols = [v for v in _baked_volumes(sc) if v.get(LIVE_TAG + "_baked") == domain.name]
+        if vols:
             layout.prop(s, "live_show_bake", toggle=True, icon="PLAY" if s.live_show_bake else "HIDE_OFF")
+            if vols[0].get(LIVE_TAG + "_hash") not in (None, _sim_hash(context)):
+                layout.label(text="Settings changed since the bake: bake again", icon="ERROR")
         layout.operator(TURBOFIRE_OT_live_remove.bl_idname, icon="TRASH")
 
 
