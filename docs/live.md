@@ -104,6 +104,22 @@ The fire lights its own smoke from inside: the smoke near the flames turns warm 
 | Radius | How far the fire's light reaches, in voxels at `Mid` quality. |
 | Detail | 0 gives a soft glow around the fire. 1 makes only the hot smoke itself glow. |
 
+#### EEVEE Preview
+
+In `Solid` shading the fire is drawn by Turbo Fire's own fast GPU shader. It uses the direction of one lamp, but not the lamp's colour or strength.
+
+To see the running fire lit by Blender's lights, switch the 3D View to `Material Preview` or `Rendered` shading. With `EEVEE Preview` on (the default), Turbo Fire copies the fire into a Volume object a few times a second. It has the same material as the bake, so EEVEE (or Cycles) lights it with all the lamps of your scene: their colour, their strength and their shadows.
+
+| Setting | What it does |
+| --- | --- |
+| EEVEE Preview | Show the running fire as a Volume in `Material Preview` and `Rendered` shading. |
+| Preview Rate | Updates per second. Each update copies the fire from the GPU and costs about 20 ms at `Mid` quality, 55 ms at `High`. |
+
+!!! tip
+    - In `Material Preview`, turn on `Scene Lights` in the shading popover, or only the studio light lights the smoke.
+    - EEVEE draws volumes at a low resolution by default. For a sharper preview, lower `Resolution` under Render Properties > Volumes.
+    - The preview object (`…_Preview`) is temporary. It is not rendered with `F12` and it is removed when you bake or remove the fire. Bake the fire to render it.
+
 #### What the bake keeps
 
 `Light Intensity`, `Shadow`, `Ambient`, `Light Direction` and `Toon Steps` change only the viewport. In a render, the lights of your scene light the smoke.
