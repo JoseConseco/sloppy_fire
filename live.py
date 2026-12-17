@@ -8,6 +8,7 @@ Everything stays on the GPU; the viewport ray-marches the scalar texture inside 
 """
 
 
+import math
 import os
 import time
 
@@ -259,39 +260,39 @@ void main(){
   imageStore(dst, c, vec4(v, 0.0));
 }""",
     ),
-    # lighting at half resolution (soft, 8x cheaper). r: light reaching the voxel = exp(-smoke towards the light), like
-    # Blender's own smoke display; g: inner glow = heat around the voxel (the fire lighting its smoke from inside).
-    # lsrc: a lamp position in voxels (w = 1: Point / Spot / Area) or a unit direction towards the light (w = 0: Sun);
+    # lighting at half resolution (soft, 8x cheaper). shad: light reaching the voxel from each of up to 4 lamps,
+    # exp(-smoke towards the lamp), like Blender's own smoke display; dst.g: inner glow = heat around the voxel.
+    # l0..l3: a lamp position in voxels (w = 1: Point / Spot / Area) or a unit direction towards it (w = 2: Sun), w = 0: none;
     # k.x: smoke density x shadow strength; gl: glow on, glow radius (voxels), glow detail, shadow on
     "light": dict(
         samplers=[("scal", "FLOAT_3D")],
-        images=[("dst", "RGBA32F", "WRITE")],
-        consts=[("VEC3", "N"), ("VEC4", "lsrc"), ("VEC4", "k"), ("VEC4", "gl")],
+        images=[("dst", "RGBA32F", "WRITE"), ("shad", "RGBA32F", "WRITE")],
+        consts=[("VEC3", "N"), ("VEC4", "k"), ("VEC4", "gl"), ("VEC4", "l0"), ("VEC4", "l1"), ("VEC4", "l2"), ("VEC4", "l3")],
         src="""
 const vec3 DIRS[14] = vec3[14](vec3(1, 0, 0), vec3(-1, 0, 0), vec3(0, 1, 0), vec3(0, -1, 0), vec3(0, 0, 1), vec3(0, 0, -1),
   vec3(0.577, 0.577, 0.577), vec3(-0.577, 0.577, 0.577), vec3(0.577, -0.577, 0.577), vec3(-0.577, -0.577, 0.577),
   vec3(0.577, 0.577, -0.577), vec3(-0.577, 0.577, -0.577), vec3(0.577, -0.577, -0.577), vec3(-0.577, -0.577, -0.577));
 float heat(vec4 s) { return min(s.w + 0.3 * s.y * s.y, 1.0); }   // flames, and the hottest smoke
+float march(vec4 L, vec3 p0) {
+  if (L.w < 0.5 || gl.w < 0.5) return 1.0;
+  vec3 to = L.w < 1.5 ? L.xyz - p0 : L.xyz;
+  float far = L.w < 1.5 ? length(to) : 1e9;            // a lamp inside the box: stop at the lamp
+  vec3 d = normalize(to) * 2.0;
+  vec3 p = p0 + d * 0.5;
+  float tau = 0.0, done = 1.0;
+  for (int i = 0; i < 128; i++) {
+    if (done > far || any(lessThan(p, vec3(0.0))) || any(greaterThan(p, N))) break;
+    tau += texture(scal, p / N).x;
+    p += d;
+    done += 2.0;
+  }
+  tau *= 2.0 * k.x;
+  return 0.6 * exp(-tau) + 0.4 * exp(-tau * 0.15);      // + a soft term: light scattered deeper into the smoke
+}
 void main(){
   ivec3 c = cell();
   if (outside(c, ceil(N * 0.5))) return;
   vec3 p0 = vec3(c) * 2.0 + 1.0;
-  float T = 1.0;
-  if (gl.w > 0.5) {
-    vec3 to = lsrc.w > 0.5 ? lsrc.xyz - p0 : lsrc.xyz;
-    float far = lsrc.w > 0.5 ? length(to) : 1e9;        // a lamp inside the box: stop at the lamp
-    vec3 d = normalize(to) * 2.0;
-    vec3 p = p0 + d * 0.5;
-    float tau = 0.0, done = 1.0;
-    for (int i = 0; i < 128; i++) {
-      if (done > far || any(lessThan(p, vec3(0.0))) || any(greaterThan(p, N))) break;
-      tau += texture(scal, p / N).x;
-      p += d;
-      done += 2.0;
-    }
-    tau *= 2.0 * k.x;
-    T = 0.6 * exp(-tau) + 0.4 * exp(-tau * 0.15);       // + a soft term: light scattered deeper into the smoke
-  }
   float glow = 0.0;
   if (gl.x > 0.5) {
     float acc = 0.0, wsum = 0.0;
@@ -305,7 +306,8 @@ void main(){
     }
     glow = mix(acc / wsum, heat(texture(scal, p0 / N)), gl.z);
   }
-  imageStore(dst, c, vec4(T, glow, 0.0, 0.0));
+  imageStore(dst, c, vec4(1.0, glow, 0.0, 0.0));
+  imageStore(shad, c, vec4(march(l0, p0), march(l1, p0), march(l2, p0), march(l3, p0)));
 }""",
     ),
     # sparks and embers: one invocation per particle; ppos = (position in voxels, life left), pvel = (velocity, full life)
@@ -379,6 +381,15 @@ void main(){
   gl_Position = mvp * vec4(pos, 1.0);
 }"""
 
+LIGHTS_STRUCT = """
+struct TFLights {
+  mat4 model;      // box [0,1] space -> world
+  vec4 pos[4];     // world position (w = 1) or direction towards the lamp (w = 2: Sun / key light)
+  vec4 dir[4];     // Spot / Area axis (where it shines), w: cos of the cone edge, -2 = no cone
+  vec4 col[4];     // colour x strength x gain (Point: / 4 pi, divided by distance^2 in the shader), w: spot blend
+  vec4 misc;       // x: number of lamps
+};
+"""
 DRAW_FRAG = """
 // ray-march the scalar grid; cam = camera position in the box's [0,1] space
 vec3 fire(float f) {
@@ -386,6 +397,24 @@ vec3 fire(float f) {
   return f < 0.5 ? mix(a, b, f * 2.0) : mix(b, c, min(f * 2.0 - 1.0, 1.0));
 }
 float p_up(float t, vec3 ro, vec3 rd) { return (ro + rd * t).z; }   // smoke is lit a little more at the top
+// light from up to 4 lamps at a point p of the box ([0,1] space); T: the light left after the smoke towards each lamp
+vec3 lamps(vec3 p, vec4 T) {
+  vec3 wp = (U.model * vec4(p, 1.0)).xyz, sum = vec3(0.0);
+  for (int i = 0; i < 4; i++) {
+    if (float(i) >= U.misc.x) break;
+    vec3 c = U.col[i].rgb * T[i];
+    if (U.pos[i].w > 1.5) { sum += c; continue; }                // Sun (or the key light): no falloff
+    vec3 d = U.pos[i].xyz - wp;
+    float d2 = max(dot(d, d), 0.04);
+    float spot = 1.0;
+    if (U.dir[i].w > -1.5) {                                     // Spot cone / Area: lights one side only
+      float ca = dot(normalize(-d), U.dir[i].xyz);
+      spot = smoothstep(U.dir[i].w, U.dir[i].w + max(U.col[i].w, 1e-3) * (1.0 - U.dir[i].w), ca);
+    }
+    sum += c * spot / d2;
+  }
+  return sum;
+}
 vec3 glowc() { return rmp.w > 0.5 ? texture(ramps, vec2(mix(rmp.x, rmp.y, 0.75), 0.25)).rgb * 1.6 : fire(0.75); }
 void main(){
   vec3 ro = cam.xyz;
@@ -411,9 +440,9 @@ void main(){
     vec4 s = texture(scal, ro + rd * t);
     float sigma = s.x * look.y;
     float a = 1.0 - exp(-sigma * sv);
-    vec4 L = texture(lit, ro + rd * t);
-    float sh = lgt.x > 0.5 ? mix(smk.a, 1.0, L.r)                               // shadowed by the smoke towards the light
-                           : mix(0.3, 1.0, smoothstep(0.0, 1.0, p_up(t, ro, rd)));  // no shadows: a little lighter at the top
+    vec3 P = ro + rd * t;
+    vec4 L = texture(lit, P);
+    vec3 sh = vec3(smk.a) + lamps(P, texture(shad, P));                         // ambient + the lamps, shadowed by the smoke
     if (lgt.y > 0.5) sh = floor(sh * lgt.y + 0.5) / lgt.y;                      // toon: a few flat bands
     sh *= look.w;                                                               // light intensity
     vec3 base = smk.rgb;
@@ -474,10 +503,13 @@ def shaders():
         info.sampler(1, "FLOAT_2D", "depth")
         info.sampler(2, "FLOAT_3D", "lit")
         info.sampler(3, "FLOAT_2D", "ramps")
+        info.sampler(4, "FLOAT_3D", "shad")
+        info.typedef_source(LIGHTS_STRUCT)
+        info.uniform_buf(0, "TFLights", "U")
         info.push_constant("MAT4", "mvp")
         info.push_constant("MAT4", "imvp")
         info.push_constant("VEC4", "smk")   # smoke colour, ambient
-        info.push_constant("VEC4", "lgt")   # shadow on, toon steps, glow strength, glow on
+        info.push_constant("VEC4", "lgt")   # -, toon steps, glow strength, glow on
         info.push_constant("VEC4", "rmp")   # flame ramp start, end, smoke colouring (0 flat, 1 temperature, 2 density), flame ramp on
         info.push_constant("VEC4", "vp")
         info.push_constant("VEC4", "cam")
@@ -599,8 +631,8 @@ class LiveSim:
         n = self.N
         for k, fmt in (("vel", "RGBA32F"), ("vel2", "RGBA32F"), ("scal", "RGBA32F"), ("scal2", "RGBA32F"), ("hat", "RGBA32F"),
                        ("crl", "RGBA32F"), ("mask", "R32F"), ("solid", "R32F"), ("div", "R32F"), ("p", "R32F"), ("p2", "R32F"),
-                       ("light", "RGBA32F")):
-            t = gpu.types.GPUTexture(tuple((v + 1) // 2 for v in n) if k == "light" else n, format=fmt)
+                       ("light", "RGBA32F"), ("shad", "RGBA32F")):
+            t = gpu.types.GPUTexture(tuple((v + 1) // 2 for v in n) if k in ("light", "shad") else n, format=fmt)
             t.clear(format="FLOAT", value=(0.0, 0.0, 0.0, 0.0) if fmt.startswith("RGBA") else (0.0,))
             t.filter_mode(True)
             self.tex[k] = t
@@ -804,17 +836,60 @@ def _ramp_texture():
     return _RAMP_TEX["tex"]
 
 
-def _light_source(s):
-    """Like Blender's smoke display: the view layer's first Point lamp, else its first lamp of any kind.
-    -> ("POINT", world position) for Point / Spot / Area, ("SUN", world direction towards the light) for a Sun,
-    or the Light Direction setting when the scene has no lamp"""
-    lamps = [o for o in bpy.context.view_layer.objects if o.type == "LIGHT" and o.visible_get()]
-    lamp = next((o for o in lamps if o.data.type == "POINT"), lamps[0] if lamps else None)
-    if lamp is None:
-        return "SUN", Vector(s.live_light_dir).normalized()
-    if lamp.data.type == "SUN":
-        return "SUN", (lamp.matrix_world.to_3x3() @ Vector((0.0, 0.0, 1.0))).normalized()
-    return "POINT", lamp.matrix_world.translation.copy()
+def _scene_lamps(s, center):
+    """-> (used, dropped): the up to 4 visible lamps that light the smoke most at the fire's centre, strongest first"""
+    if not s.live_scene_lights:
+        return [], []
+    lamps = []
+    for o in bpy.context.view_layer.objects:
+        if o.type != "LIGHT" or not o.visible_get() or o.data.energy <= 0.0:
+            continue
+        L = o.data
+        e = L.energy if L.type == "SUN" else L.energy / (4.0 * math.pi * max((o.matrix_world.translation - center).length_squared, 1e-4))
+        lamps.append((e, o))
+    lamps.sort(key=lambda x: -x[0])
+    return [o for _e, o in lamps[:4]], [o.name for _e, o in lamps[4:]]
+
+
+LIGHT_NORM = 0.5    # irradiance 2 W/m^2 (a Sun of strength 2, a 1000 W Point 6 m away) lights the smoke fully
+
+
+def _lights(box, s):
+    """The lamps that light the smoke: [(kind, world position or direction towards it, colour x strength, cone axis, cone)].
+    kind "POINT" (Point / Spot / Area) or "SUN". With no usable lamp: the Light Direction key light"""
+    used, _dropped = _scene_lamps(s, box @ Vector((0.5, 0.5, 0.5)))
+    out = []
+    for o in used:
+        L, m = o.data, o.matrix_world
+        c = Vector(L.color) * (L.energy * s.live_scene_gain * LIGHT_NORM)
+        if L.type == "SUN":
+            out.append(("SUN", (m.to_3x3() @ Vector((0.0, 0.0, 1.0))).normalized(), c, Vector(), (-2.0, 0.0)))
+            continue
+        axis = (m.to_3x3() @ Vector((0.0, 0.0, -1.0))).normalized()
+        cone = (math.cos(L.spot_size * 0.5), L.spot_blend) if L.type == "SPOT" else (0.0, 1.0) if L.type == "AREA" else (-2.0, 0.0)
+        out.append(("POINT", m.translation.copy(), c / (4.0 * math.pi), axis, cone))
+    if not out:
+        out.append(("SUN", Vector(s.live_light_dir).normalized(), Vector((1.0, 1.0, 1.0)) * (1.0 - s.live_ambient), Vector(), (-2.0, 0.0)))
+    return out
+
+
+_UBOS = {}   # one uniform buffer per fire, kept alive: freeing it while the GPU still reads it crashes Blender
+
+
+def _lights_ubo(key, box, lights):
+    d = np.zeros(16 + 16 * 3 + 4, np.float32)
+    d[:16] = [box[r][c] for c in range(4) for r in range(4)]                  # column-major mat4
+    for i, (kind, v, col, axis, cone) in enumerate(lights):
+        d[16 + i * 4:20 + i * 4] = (*v, 2.0 if kind == "SUN" else 1.0)
+        d[32 + i * 4:36 + i * 4] = (*axis, cone[0])
+        d[48 + i * 4:52 + i * 4] = (*col, cone[1])
+    d[64] = len(lights)
+    ubo = _UBOS.get(key)
+    if ubo is None:
+        ubo = _UBOS[key] = gpu.types.GPUUniformBuf(d)
+    else:
+        ubo.update(d)
+    return ubo
 
 
 def _box(dom, sim):
@@ -824,28 +899,27 @@ def _box(dom, sim):
 
 def _update_light(sim, box, s, force=False):
     """Recompute the light texture (shadow + inner glow) when the smoke, the light or the look changed"""
-    kind, v = _light_source(s)
     vox = Vector(sim.Nf)
-    if kind == "POINT":
-        q = box.inverted() @ v                                         # world -> box [0,1] -> voxels
-        src = (q.x * vox.x, q.y * vox.y, q.z * vox.z, 1.0)
-    else:
-        q = box.to_3x3().inverted() @ v
-        q = Vector((q.x * vox.x, q.y * vox.y, q.z * vox.z))
-        if q.length < 1e-9:
-            return
-        q.normalize()
-        src = (*q, 0.0)
+    srcs = []
+    for kind, v, *_rest in _lights(box, s):
+        if kind == "POINT":
+            q = box.inverted() @ v                                     # world -> box [0,1] -> voxels
+            srcs.append((q.x * vox.x, q.y * vox.y, q.z * vox.z, 1.0))
+        else:
+            q = box.to_3x3().inverted() @ v
+            q = Vector((q.x * vox.x, q.y * vox.y, q.z * vox.z))
+            srcs.append((*q.normalized(), 2.0) if q.length > 1e-9 else (0.0, 0.0, 1.0, 0.0))
+    srcs += [(0.0, 0.0, 0.0, 0.0)] * (4 - len(srcs))
     k = s.live_smoke_density * s.live_shadow
     radius = s.live_glow_radius * max(sim.Nf) / 128.0          # the radius is set in voxels at Mid quality
     gl = (1.0 if s.live_glow else 0.0, radius, s.live_glow_detail, 1.0 if s.live_shadow > 0.0 else 0.0)
-    key = (sim.frame, *(round(x, 3) for x in src), round(k, 4), *(round(x, 3) for x in gl))
+    key = (sim.frame, *(round(x, 3) for src in srcs for x in src), round(k, 4), *(round(x, 3) for x in gl))
     if key == getattr(sim, "light_key", None) and not force:
         return
     sim.light_key = key
     g = [((n + 1) // 2 + GROUP - 1) // GROUP for n in sim.N]
-    gpu.compute.dispatch(sim._run("light", samplers=[("scal", "scal")], images=[("dst", "light")], N=sim.Nf, lsrc=src,
-                                  k=(k, 0.0, 0.0, 0.0), gl=gl), *g)
+    gpu.compute.dispatch(sim._run("light", samplers=[("scal", "scal")], images=[("dst", "light"), ("shad", "shad")], N=sim.Nf,
+                                  k=(k, 0.0, 0.0, 0.0), gl=gl, l0=srcs[0], l1=srcs[1], l2=srcs[2], l3=srcs[3]), *g)
 
 
 def read_fire_light(sim, box, s):
@@ -885,16 +959,16 @@ def draw():
         sh.uniform_float("N", (*sim.Nf, max(sim.Nf)))
         sh.uniform_float("look", (s.live_brightness, s.live_smoke_density, DEPTH_ZERO_TO_ONE, s.live_light_intensity))
         sh.uniform_float("tint", (*s.live_flame_color, 1.0))
-        shadow = s.live_shadow > 0.0
-        if shadow or s.live_glow:
-            _update_light(sim, box, s)
+        _update_light(sim, box, s)
         ramps = _ramp_nodes() is not None
         smoke_mode = {"FLAT": 0.0, "TEMPERATURE": 1.0, "DENSITY": 2.0}[s.live_smoke_mode] if ramps else 0.0
         sh.uniform_float("smk", (*s.live_smoke_color, s.live_ambient))
-        sh.uniform_float("lgt", (1.0 if shadow else 0.0, float(s.live_toon), s.live_glow_strength, 1.0 if s.live_glow else 0.0))
+        sh.uniform_float("lgt", (0.0, float(s.live_toon), s.live_glow_strength, 1.0 if s.live_glow else 0.0))
         sh.uniform_float("rmp", (s.live_ramp_start, s.live_ramp_end, smoke_mode, 1.0 if ramps and s.live_flame_mode == "RAMP" else 0.0))
         sh.uniform_sampler("ramps", _ramp_texture())
         sh.uniform_sampler("lit", sim.tex["light"])
+        sh.uniform_sampler("shad", sim.tex["shad"])
+        sh.uniform_block("U", _lights_ubo(name, box, _lights(box, s)))
         sh.uniform_sampler("scal", sim.tex["scal"])
         gpu.state.face_culling_set("FRONT")  # back faces: the ray starts at the camera even inside the box
         gpu.state.blend_set("ALPHA_PREMULT")
@@ -1780,8 +1854,24 @@ class TURBOFIRE_PT_live_look(_LiveSub, bpy.types.Panel):
             col.prop(s, "live_smoke_color")
         col.prop(s, "live_smoke_density")
         col.separator()
-        for p in ("live_light_intensity", "live_shadow", "live_ambient", "live_light_dir", "live_toon"):
+        col.prop(s, "live_scene_lights")
+        dom = find_live_domain(context)
+        sim = SIMS.get(dom.name) if dom else None
+        used, dropped = _scene_lamps(s, _box(dom, sim) @ Vector((0.5, 0.5, 0.5))) if sim else ([], [])
+        sub = col.column()
+        sub.active = s.live_scene_lights
+        sub.prop(s, "live_scene_gain")
+        if s.live_scene_lights:
+            sub.label(text="Lit by: " + ", ".join(o.name for o in used) if used else "No visible lamp: the key light is used",
+                      icon="LIGHT")
+            if dropped:
+                sub.label(text="Not used (only 4): " + ", ".join(dropped), icon="INFO")
+        for p in ("live_light_intensity", "live_shadow", "live_ambient"):
             col.prop(s, p)
+        sub = col.column()
+        sub.active = not used
+        sub.prop(s, "live_light_dir")
+        col.prop(s, "live_toon")
 
 
 class TURBOFIRE_PT_live_glow(_LiveSub, bpy.types.Panel):
@@ -1852,12 +1942,18 @@ LIVE_PROPS = dict(
                                              default=6.0, min=1.0, soft_max=20.0),
     live_glow_detail=bpy.props.FloatProperty(name="Detail", description="0: a soft glow around the fire. 1: only the hot smoke itself glows",
                                              default=0.3, min=0.0, max=1.0, subtype="FACTOR"),
+    live_scene_lights=bpy.props.BoolProperty(
+        name="Scene Lights", default=True,
+        description=("The up to 4 strongest visible lamps of the scene light the smoke in the viewport: their colour, strength, "
+                     "distance, spot cone and shadows. Off, or with no lamp: the Light Direction key light")),
+    live_scene_gain=bpy.props.FloatProperty(name="Scene Light Gain", description="Strength of the scene's lamps on the smoke (viewport)",
+                                            default=1.0, min=0.0, soft_max=10.0),
     live_light_intensity=bpy.props.FloatProperty(name="Light Intensity", description="How bright the light on the smoke is (viewport)",
                                                  default=1.0, min=0.0, soft_max=3.0),
     live_toon=bpy.props.IntProperty(name="Toon Steps", description="Light in a few flat bands, like a cartoon (viewport). 0 = off",
                                     default=0, min=0, max=8),
     live_light_dir=bpy.props.FloatVectorProperty(name="Light Direction", subtype="DIRECTION", size=3, default=(0.45, -0.55, 0.7),
-                                                 description="Where the light comes from (viewport) when the scene has no lamp. With lamps, the first Point lamp lights the smoke (else the first lamp), like Blender's own smoke display"),
+                                                 description="Where the key light comes from (viewport) when no scene lamp lights the smoke"),
     live_expansion=bpy.props.FloatProperty(name="Expansion", description="Burning gas pushes outwards: a fireball. 0 for normal fire", default=0.0, min=0.0, soft_max=12.0),
     live_emit_duration=bpy.props.FloatProperty(name="Emit For", description="Seconds the emitter gives off fuel. 0 = all the time; short for an explosion", default=0.0, min=0.0, soft_max=5.0, subtype="TIME_ABSOLUTE", unit="TIME_ABSOLUTE"),
     live_flame_color=bpy.props.FloatVectorProperty(name="Flame Color", subtype="COLOR", size=3, default=(1.0, 0.38, 0.05), min=0.0, max=1.0),

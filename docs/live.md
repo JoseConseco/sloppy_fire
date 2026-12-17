@@ -86,13 +86,27 @@ A look changes only the settings below. It does not change the simulation, and t
 | Smoke Coloring | `Flat`: one smoke colour. `Temperature` or `Density`: the smoke is coloured by its heat or its thickness with a colour ramp. |
 | Smoke Color | The colour of the smoke (with `Flat`). |
 | Smoke Density | How thick the smoke looks. |
-| Light Intensity | How bright the light on the smoke is. |
+| Scene Lights | The lamps of your scene light the smoke. See [Scene Lights](#scene-lights). |
+| Scene Light Gain | How strongly the scene's lamps light the smoke. |
+| Light Intensity | How bright all the light on the smoke is. |
 | Shadow | The smoke shades itself from the light, so its billows look round. 0 means flat smoke with no shadows. |
 | Ambient | How much light there is inside the shadows. |
-| Light Direction | Where the light comes from when the scene has no lamp. |
+| Light Direction | Where the key light comes from. It is used when no lamp of the scene lights the smoke. |
 | Toon Steps | The light comes in this many flat bands. 0 is off. |
 
-The smoke is lit by a lamp of your scene, like Blender's own smoke: the first Point lamp, or else the first lamp of any kind. Move the lamp and the shadows move with it. A Sun lamp lights the smoke from its direction.
+#### Scene Lights
+
+With `Scene Lights` on (the default), the lamps of your scene light the smoke in the viewport. Turbo Fire uses the 4 lamps that light the fire most: a strong lamp far away can beat a weak lamp nearby. The panel lists the lamps it uses, and the ones it leaves out.
+
+- **Point** lamps light the smoke from their position. The light gets weaker with distance, as in a render.
+- **Spot** lamps also have their cone and its blend.
+- **Area** lamps light only the side they face.
+- **Sun** lamps light the smoke from their direction, with no falloff.
+- Every lamp has its own colour, strength and shadows in the smoke. Move a lamp or change its colour, and the smoke changes at once.
+
+When the scene has no visible lamp, or `Scene Lights` is off, a white key light from `Light Direction` lights the smoke.
+
+The direction, the falloff and the colours match a render. The brightness is close, but not the same: use `Scene Light Gain` to match it by eye. This works in every shading mode, at the full speed of the simulation.
 
 #### Inner Glow
 
@@ -106,7 +120,7 @@ The fire lights its own smoke from inside: the smoke near the flames turns warm 
 
 #### What the bake keeps
 
-`Light Intensity`, `Shadow`, `Ambient`, `Light Direction` and `Toon Steps` change only the viewport. In a render, the lights of your scene light the smoke.
+`Scene Light Gain`, `Light Intensity`, `Shadow`, `Ambient`, `Light Direction` and `Toon Steps` change only the viewport. In a render, the lights of your scene light the smoke.
 
 The colours and the inner glow go into the baked fire:
 
