@@ -314,7 +314,8 @@ void main(){
         samplers=[("vel", "FLOAT_3D"), ("scal", "FLOAT_3D"), ("mask", "FLOAT_3D"), ("hat", "FLOAT_3D"), ("solid", "FLOAT_3D"),
                   ("trail", "FLOAT_3D")],
         images=[("dst", "RGBA32F", "WRITE")],
-        consts=[("VEC3", "N"), ("FLOAT", "dt"), ("VEC4", "emit"), ("VEC4", "burn"), ("FLOAT", "sharp"), ("VEC4", "trl"), ("FLOAT", "revert"), ("FLOAT", "diss")],
+        consts=[("VEC3", "N"), ("FLOAT", "dt"), ("VEC4", "emit"), ("VEC4", "burn"), ("FLOAT", "sharp"), ("VEC4", "trl"), ("FLOAT", "revert"), ("FLOAT", "diss"),
+                ("FLOAT", "fl_life")],
         src="""
 // emit = (fuel amount, emit temperature, smoke amount at emitter, time)
 // burn = (burn rate, heat released, smoke from burning, cooling)
@@ -341,7 +342,8 @@ void main(){
   }
   float m = texelFetch(mask, c, 0).r;
   // flickering emission: the emitter gives off fuel in moving patches
-  float n = noise(p * 0.35 + vec3(0.0, 0.0, -emit.w * 3.0)) * 0.7 + noise(p * 0.9 - vec3(0.0, 0.0, emit.w * 5.0)) * 0.3;
+  vec3 pn = p * (64.0 / max(N.x, max(N.y, N.z)));   // patch size follows the box, not the voxels: the same flicker at any resolution
+  float n = noise(pn * 0.35 + vec3(0.0, 0.0, -emit.w * 3.0)) * 0.7 + noise(pn * 0.9 - vec3(0.0, 0.0, emit.w * 5.0)) * 0.3;
   float e = m * smoothstep(0.25, 0.75, n);
   s.z = max(s.z, e * emit.x);                       // fuel
   s.y = max(s.y, e * emit.y);                       // hot: ignites
@@ -358,7 +360,7 @@ void main(){
   s.y *= exp(-burn.w * dt);                         // cooling
   s.x = (s.x + b * burn.z) * exp(-diss * dt);       // smoke fades: low keeps billows, high leaves thin wisps
   float f = smoothstep(0.0, 0.25, s.z) * smoothstep(0.25, 0.8, s.y);  // flames: where fuel burns
-  s.w = max(s.w * exp(-10.0 * dt), f);
+  s.w = max(s.w * exp(-dt / fl_life), f);             // the flame keeps glowing a moment after its fuel is gone
   if (texelFetch(solid, c, 0).r > 0.5) s = vec4(0.0);   // nothing inside colliders
   imageStore(dst, c, max(s, vec4(0.0)));
 }""",
@@ -638,9 +640,10 @@ struct TFView {
   vec4 N;          // grid size, w: its longest side
   vec4 look;       // brightness, smoke density, depth range 0..1, light intensity
   vec4 tint;       // flame colour
+  vec4 flm;        // x: flame colour from (0 flame, 1 temperature), y: flame opacity per voxel
 };
 """
-VIEW_FIELDS = ("smk", "lgt", "rmp", "vp", "cam", "N", "look", "tint")
+VIEW_FIELDS = ("smk", "lgt", "rmp", "vp", "cam", "N", "look", "tint", "flm")
 DRAW_FRAG = """
 // ray-march the scalar grid; cam = camera position in the box's [0,1] space
 vec3 fire(float f) {
@@ -729,13 +732,16 @@ void main(){
       float g = lgt.y > 0.5 ? floor(L.g * lgt.y * 2.0 + 0.5) / (lgt.y * 2.0) : L.g;
       smoke += glowc() * g * lgt.z * a;
     }
-    float f = min(s.w * 0.8 + s.y * 0.3, 1.0);
+    // colour: from the temperature (gas that cooled on its way up turns red) or from the flame amount (classic)
+    float f = flm.x > 0.5 ? clamp((s.y - 0.3) * 1.3, 0.0, 1.0) : min(s.w * 0.8 + s.y * 0.3, 1.0);
     vec3 fc = fire(f);
     if (rmp.w > 0.5) {
       vec4 rc = texture(ramps, vec2(clamp((f - rmp.x) / max(rmp.y - rmp.x, 1e-3), 0.0, 1.0), 0.25));
       fc = rc.rgb * rc.a * 1.6;
     }
-    vec3 emit = fc * (s.w * s.w + 0.15 * s.y * s.y) * look.x * sv;
+    // temperature mode: flames glow and hide what is behind them (you see the front tongues, not all of them added up)
+    float af = flm.x > 0.5 ? 1.0 - exp(-s.w * flm.y * sv) : 0.0;
+    vec3 emit = flm.x > 0.5 ? fc * af * look.x * 2.0 : fc * (s.w * s.w + 0.15 * s.y * s.y) * look.x * sv;
     if (U.misc.w > 2.5) emit = vec3(0.0);
     if (U.fx.y > 0.5) {                                                         // emission mask: glow only where it is dense / hot / burning
       float m = U.fx.y < 1.5 ? s.x * 2.0 : (U.fx.y < 2.5 ? s.y : s.w * 1.5);
@@ -748,7 +754,7 @@ void main(){
     }
     col += T * smoke;
     glow += T * emit;
-    T *= 1.0 - a;
+    T *= (1.0 - a) * (1.0 - af);
     t += st;
   }
   if (U.misc.w > 4.5 && U.misc.w < 5.5) { FragColor = vec4(dat.x, 1.0 - exp(-dat.y), dat.z / max(dat.x, 1e-4), 1.0); return; }
@@ -760,7 +766,10 @@ void main(){
                                 texture(scal, hitP + vec3(0, 0, d.z)).x - texture(scal, hitP - vec3(0, 0, d.z)).x);
     FragColor = vec4(g, hitP.x < -0.5 ? 0.0 : 1.0); return;
   }
-  glow = 1.0 - exp(-glow);                     // soft tone curve: bright flames stay orange instead of clipping to white
+  // soft tone curve on the brightest channel: bright flames keep their colour; lgt.x (White Core) blends in the
+  // per-channel curve, which turns the brightest parts white
+  float gm = max(glow.r, max(glow.g, glow.b));
+  glow = mix(glow * ((1.0 - exp(-gm)) / max(gm, 1e-5)), 1.0 - exp(-glow), lgt.x);
   if (U.misc.w > 0.5 && U.misc.w < 1.5) { FragColor = vec4(mv.xy / max(mv.z, 1e-5), 0.0, 1.0 - T); return; }
   FragColor = vec4(col + glow, 1.0 - T);
 }"""
@@ -1322,7 +1331,7 @@ class LiveSim:
         trl = (1.0 if trail else 0.0, 0.0, 0.0, 0.0)
         D(self._run("advect_scal", samplers=[("vel", "vel2"), ("scal", "scal"), ("mask", "mask"), ("hat", "hat"), ("solid", "solid"),
                                               ("trail", "trail" if trail else "mask")],
-                    images=[("dst", "scal2")], N=N, dt=dt, sharp=s.live_sharpness, trl=trl, revert=1.0 if s.live_limiter == "REVERT" else 0.0, diss=s.live_dissipation, emit=(s.live_fuel * on, on, 0.08 * s.live_smoke_amount * on, self.time), burn=(s.live_burn_rate, 0.6, 0.25 * s.live_smoke_amount, s.live_cooling)), *g)
+                    images=[("dst", "scal2")], N=N, dt=dt, sharp=s.live_sharpness, trl=trl, revert=1.0 if s.live_limiter == "REVERT" else 0.0, diss=s.live_dissipation, fl_life=max(s.live_flame_life, 0.01), emit=(s.live_fuel * on, on, 0.08 * s.live_smoke_amount * on, self.time), burn=(s.live_burn_rate, 0.6, 0.25 * s.live_smoke_amount, s.live_cooling)), *g)
         D(self._run("curl", samplers=[("vel", "vel2")], images=[("dst", "crl")], N=N), *g)
         D(self._run("forces", samplers=[("vel", "vel2"), ("scal", "scal2"), ("crl", "crl"), ("mask", "mask")], images=[("dst", "vel")],
                     N=N, dt=dt, frc=(s.live_buoyancy * scale, s.live_smoke_weight * scale, s.live_vorticity * scale, s.live_flame_vorticity * scale),
@@ -1682,7 +1691,8 @@ def _draw_sim(name, sim, dom, s, persp, cam_world, vp, dtex, mode=0.0, fdt=0.0, 
         sh.uniform_sampler("depth", dtex)
         view = dict(vp=tuple(float(v) for v in vp), cam=(*cam, 1.0), N=(*sim.Nf, max(sim.Nf)),
                     look=(s.live_brightness, s.live_smoke_density, DEPTH_ZERO_TO_ONE, 1.0 if mode > 3.5 else s.live_light_intensity),
-                    tint=(*s.live_flame_color, 1.0))
+                    tint=(*s.live_flame_color, 1.0),
+                    flm=(1.0 if s.live_flame_source == "TEMPERATURE" else 0.0, 0.3 * max(sim.Nf) / 256.0, 0.0, 0.0))
         fkey = (sim.frame, _filter_key(s))
         if getattr(sim, "filter_key", None) != fkey:         # filters changed while paused, or a new baked frame
             sim._filters(s)
@@ -1690,7 +1700,7 @@ def _draw_sim(name, sim, dom, s, persp, cam_world, vp, dtex, mode=0.0, fdt=0.0, 
         ramps = _ramp_nodes() is not None
         smoke_mode = {"FLAT": 0.0, "TEMPERATURE": 1.0, "DENSITY": 2.0}[s.live_smoke_mode] if ramps else 0.0
         view["smk"] = (*s.live_smoke_color, 0.0 if mode > 3.5 else s.live_ambient)   # six-way maps: only the one light
-        view["lgt"] = (0.0, float(s.live_toon), s.live_glow_strength, 1.0 if s.live_glow else 0.0)
+        view["lgt"] = (s.live_white_core, float(s.live_toon), s.live_glow_strength, 1.0 if s.live_glow else 0.0)
         view["rmp"] = (s.live_ramp_start, s.live_ramp_end, smoke_mode, 1.0 if ramps and s.live_flame_mode == "RAMP" else 0.0)
         vd = np.array([view[k] for k in VIEW_FIELDS], np.float32).ravel()
         vubo = _UBOS.get(("view", name))
@@ -2950,7 +2960,7 @@ class TURBOFIRE_OT_live_colliders(bpy.types.Operator):
 QUALITY = {"DRAFT": 64, "MID": 128, "HIGH": 192, "ULTRA": 256}
 
 # every preset starts from BASE (so no setting is left over from the previous one) and changes what makes it different
-BASE = dict(live_fuel=1.0, live_burn_rate=1.6, live_buoyancy=12.0, live_vorticity=2.0, live_flame_vorticity=8.0, live_cooling=1.2,
+BASE = dict(live_flame_life=0.3, live_fuel=1.0, live_burn_rate=1.6, live_buoyancy=12.0, live_vorticity=2.0, live_flame_vorticity=8.0, live_cooling=1.2,
             live_smoke_amount=1.0, live_brightness=0.6, live_smoke_density=0.5, live_expansion=0.0, live_emit_duration=0.0,
             live_flame_color=(1.0, 0.38, 0.05), live_width=1.5, live_height=4.0, live_wind=(0.0, 0.0, 0.0), live_turbulence=0.0,
             live_turbulence_size=8.0, live_jet=(0.0, 0.0, 0.0), live_emit_from="SURFACE", live_particles="NONE",
@@ -2970,7 +2980,7 @@ INFERNO_RAMP = [(0.0, (0.0, 0.0, 0.0, 0.0)), (0.2, (0.35, 0.0, 0.0, 1.0)), (0.45
                 (0.7, (1.0, 0.45, 0.02, 1.0)), (1.0, (1.0, 0.85, 0.4, 1.0))]
 CINEMA_RAMP = [(0.0, (0.0, 0.0, 0.0, 0.0)), (0.25, (0.6, 0.08, 0.01, 1.0)), (0.6, (1.0, 0.42, 0.08, 1.0)), (1.0, (1.0, 0.8, 0.45, 1.0))]
 HEAT_SMOKE = [(0.0, (0.09, 0.085, 0.08, 1.0)), (0.55, (0.17, 0.11, 0.08, 1.0)), (1.0, (0.95, 0.38, 0.08, 1.0))]
-LOOK_BASE = dict(live_shadow=1.5, live_ambient=0.12, live_light_intensity=1.0, live_glow=True, live_glow_strength=1.0, live_glow_radius=6.0, live_glow_detail=0.3,
+LOOK_BASE = dict(live_flame_source="TEMPERATURE", live_white_core=0.3, live_shadow=1.5, live_ambient=0.12, live_light_intensity=1.0, live_glow=True, live_glow_strength=1.0, live_glow_radius=6.0, live_glow_detail=0.3,
                  live_flame_mode="COLOR", live_smoke_mode="FLAT", live_ramp_start=0.1, live_ramp_end=1.0, live_toon=0,
                  live_density_contrast=0.0, live_transmit=0.0, live_emission_mask="NONE")
 LOOKS = {  # id: (name, description, settings (the rest from LOOK_BASE), flame ramp, smoke ramp)
@@ -3369,7 +3379,7 @@ class TURBOFIRE_PT_live_sim(_LiveSub, bpy.types.Panel):
             layout.active = False
         layout.prop(s, p)
     props = ("live_resolution", "live_width", "live_height", "live_follow", "live_follow_object", "live_fit_path", "live_emit_from", "live_fuel", "live_burn_rate", "live_buoyancy", "live_smoke_weight", "live_drag", "live_dissipation", "live_vorticity",
-             "live_flame_vorticity", "live_cooling", "live_smoke_amount", "live_expansion", "live_emit_duration", "live_sharpness", "live_limiter")
+             "live_flame_vorticity", "live_cooling", "live_flame_life", "live_smoke_amount", "live_expansion", "live_emit_duration", "live_sharpness", "live_limiter")
 
 
 class TURBOFIRE_PT_live_forces(_LiveSub, bpy.types.Panel):
@@ -3425,7 +3435,9 @@ class TURBOFIRE_PT_live_look(_LiveSub, bpy.types.Panel):
             col.prop(s, "live_ramp_end")
         else:
             col.prop(s, "live_flame_color")
+        col.prop(s, "live_flame_source")
         col.prop(s, "live_brightness")
+        col.prop(s, "live_white_core")
         col.separator()
         col.prop(s, "live_smoke_mode")
         if s.live_smoke_mode != "FLAT" and rn:
@@ -3607,6 +3619,13 @@ LIVE_PROPS = dict(
     live_cooling=bpy.props.FloatProperty(name="Cooling", description="How fast the gas cools: shorter flames", default=1.2, min=0.0, soft_max=6.0),
     live_smoke_amount=bpy.props.FloatProperty(name="Smoke Amount", description="How much smoke the fire makes", default=1.0, min=0.0, soft_max=4.0),
     live_brightness=bpy.props.FloatProperty(name="Brightness", default=0.6, min=0.0, soft_max=10.0),
+    live_flame_source=bpy.props.EnumProperty(name="Flame Colour From", default="TEMPERATURE", items=(
+        ("TEMPERATURE", "Temperature", "Hot gas at the base takes the top of the colour ramp, cooler gas higher up its red part. Flames hide what is behind them: separate tongues"),
+        ("FLAME", "Flame", "Classic: colour from the flame amount, every flame along the view adds up (a brighter, solid sheet)"))),
+    live_flame_life=bpy.props.FloatProperty(name="Flame Life", default=0.3, min=0.02, soft_max=2.0, unit="TIME_ABSOLUTE",
+                                            description="How long a flame keeps glowing after its fuel has burnt: longer gives taller tongues"),
+    live_white_core=bpy.props.FloatProperty(name="White Core", default=0.3, min=0.0, max=1.0,
+                                            description="How white the brightest flames turn. 0 keeps the flame colour even in the hottest parts, 1 burns them out to white"),
     live_smoke_density=bpy.props.FloatProperty(name="Smoke Density", default=0.5, min=0.0, soft_max=5.0),
     live_smoke_color=bpy.props.FloatVectorProperty(name="Smoke Color", subtype="COLOR", size=3, min=0.0, max=1.0, default=(0.42, 0.41, 0.4)),
     live_shadow=bpy.props.FloatProperty(name="Shadow", description="Smoke shades itself from the light (viewport). 0 = flat, no shadows",
