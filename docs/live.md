@@ -365,7 +365,7 @@ Keyframes and modifiers also work on force objects (`Strength`, `Flow`) and on B
 | Setting | What it does |
 | --- | --- |
 | Speed | Simulation time per step. 1 is real time at 24 frames per second. |
-| Play With Timeline | Playing the timeline plays the fire, one step per frame, and `Play` in the panel plays the timeline. Back at the first frame the fire starts again. On by default. Turn it off to let the fire play by itself, as fast as your graphics card allows. |
+| Play With Timeline | Playing the timeline plays the fire, one step per frame, and `Play` in the panel plays the timeline. Back at the first frame the fire starts again, also when you jump there by hand (`Shift` + `Left`) while the timeline is stopped. On by default. Turn it off to let the fire play by itself, as fast as your graphics card allows. |
 | Move Timeline | With `Play With Timeline` off: while the fire plays by itself, the timeline moves along with it, so animated emitters, Geometry Nodes simulation zones and `Scene Time` follow the fire. `Restart` goes back to the first frame. |
 | Substeps | Steps per update. More gives finer, livelier detail and is slower. New scenes start with 4. |
 | Pressure Iterations | More keeps the flow tighter. It costs speed. |

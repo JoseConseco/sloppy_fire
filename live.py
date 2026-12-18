@@ -2348,7 +2348,7 @@ def _advance_timeline(scene, s, dt):
     if n:
         _TIMELINE_T[0] -= n / fps
         f = scene.frame_current + n
-        scene.frame_set(scene.frame_start if f > scene.frame_end else f)
+        _own_frame_set(scene, scene.frame_start if f > scene.frame_end else f)
 
 
 _TL_DRIVE = {"on": False, "frame": 0}   # Play With Timeline: the timeline plays, each new frame steps the fire
@@ -2388,9 +2388,30 @@ def _playback_post(scene, *_args):
         _redraw()
 
 
+_OWN_FRAME = [False]     # True while Turbo Fire moves the timeline itself (Move Timeline, the bake): no restart then
+_LAST_FRAME = [None]
+
+
+def _own_frame_set(scene, f):
+    """Set the frame for Turbo Fire's own needs: going to the first frame does not restart the fires"""
+    keep = _OWN_FRAME[0]
+    _OWN_FRAME[0] = True
+    try:
+        scene.frame_set(f)
+    finally:
+        _OWN_FRAME[0] = keep
+
+
 @bpy.app.handlers.persistent
 def _frame_change(scene, *_args):
+    last, _LAST_FRAME[0] = _LAST_FRAME[0], scene.frame_current
     if not _TL_DRIVE["on"]:
+        # back to the first frame by hand (Jump to Start, a click in the timeline): the fires start again, as when playback loops
+        if (not _OWN_FRAME[0] and scene.frame_current == scene.frame_start and last is not None and last != scene.frame_start):
+            for o in scene.objects:
+                if o.get(LIVE_TAG) and isinstance(SIMS.get(o.name), LiveSim):
+                    new_sim(o, scene.turbo_fire)
+            _redraw()
         return
     f = scene.frame_current
     n, _TL_DRIVE["frame"] = f - _TL_DRIVE["frame"], f
@@ -2520,9 +2541,9 @@ def fit_domain(domain, s):
         n = sc.frame_end - sc.frame_start
         boxes = []
         for f in sorted(set(range(sc.frame_start, sc.frame_end + 1, max(1, n // 24))) | {sc.frame_end}):
-            sc.frame_set(f)
+            _own_frame_set(sc, f)
             boxes.append(_fit_box(*_world_bounds(emitters), s, _jet(s, [o.name for o in emitters])))
-        sc.frame_set(keep)
+        _own_frame_set(sc, keep)
         b0 = Vector(tuple(min(b[0][i] for b in boxes) for i in range(3)))
         b1 = Vector(tuple(max(b[1][i] for b in boxes) for i in range(3)))
     else:
@@ -3282,7 +3303,7 @@ class TURBOFIRE_OT_live_reset(bpy.types.Operator):
         domain = find_live_domain(context)
         if context.scene.turbo_fire.live_play_timeline:    # simulation zones start again with the fire
             _TIMELINE_T[0] = 0.0
-            context.scene.frame_set(context.scene.frame_start)
+            _own_frame_set(context.scene, context.scene.frame_start)
         new_sim(domain, context.scene.turbo_fire, refit=True)
         _ensure_draw_handler()
         _redraw()
@@ -3390,11 +3411,11 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
         self.frame_before = scene.frame_current
         self.matrix_before = self.domain.matrix_world.copy()   # Follow Emitters moves the box during the bake: put it back after
         if self.s.live_follow:                     # the box moved with the emitters: put it back around them at the first frame
-            scene.frame_set(scene.frame_start)
+            _own_frame_set(scene, scene.frame_start)
         self.sim = new_sim(self.domain, self.s, refit=self.s.live_follow)
         self.dom_matrix0 = self.domain.matrix_world.copy() if self.sim else None   # follow domain: the box moves during the bake
         if self.sim is None:
-            scene.frame_set(self.frame_before)
+            _own_frame_set(scene, self.frame_before)
             self.report({"ERROR"}, "The emitters of this fire are gone")
             return {"CANCELLED"}
         self.folder = os.path.join(_cache_dir(self.domain.name), "vdb")
@@ -3425,7 +3446,7 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
         scene = context.scene
         extra = self.frame - self.f1 - 1               # >= 0: Seamless Loop, the frames past the end
         out = self.f0 + extra if extra >= 0 else self.frame   # the frame this one is written as
-        scene.frame_set(out)                        # animated emitters follow the timeline (past the end: from the start again)
+        _own_frame_set(scene, out)                  # animated emitters follow the timeline (past the end: from the start again)
         for _ in range(self.s.live_substeps):
             self.sim.step(self.s, self.dt / self.s.live_substeps)
         path = os.path.join(self.folder, f"fire_{self.tag}_{out:04d}.vdb")
@@ -3489,7 +3510,7 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
         wm.progress_end()
         if context.area:
             context.area.header_text_set(None)
-        context.scene.frame_set(self.frame_before)
+        _own_frame_set(context.scene, self.frame_before)
         if self.s.live_follow:
             self.domain.matrix_world = self.matrix_before
             SIMS.pop(self.domain.name, None)
