@@ -937,6 +937,8 @@ class _Surface:
 
 
 _GEOM_STAMP = {}   # object name -> count of geometry updates seen (edits, posing an armature)
+_BOX_EDIT_T = [0.0]   # when a live domain's geometry last changed: the grid is rebuilt once dragging stops
+_BOX_GIZMO_USED = [False]   # the box handles moved a side: one undo step when the drag ends
 
 
 @bpy.app.handlers.persistent
@@ -944,8 +946,10 @@ def _geom_update(scene, depsgraph):
     for u in depsgraph.updates:
         if u.is_updated_geometry and isinstance(u.id, bpy.types.Object):
             _GEOM_STAMP[u.id.name] = _GEOM_STAMP.get(u.id.name, 0) + 1
-            if u.id.name in SIMS and not bpy.app.timers.is_registered(_box_check):
-                bpy.app.timers.register(_box_check, first_interval=0.05)
+            if u.id.name in SIMS:
+                _BOX_EDIT_T[0] = time.monotonic()
+                if not bpy.app.timers.is_registered(_box_check):
+                    bpy.app.timers.register(_box_check, first_interval=0.05)
 
 
 def _box_key(domain):
@@ -953,7 +957,9 @@ def _box_key(domain):
 
 
 def _box_check():
-    """The user edited a live domain's box (Edit Mode): rebuild the grid for the new box and keep that box from now on"""
+    """The user edited a live domain's box (Edit Mode, the box gizmo): rebuild the grid for the new box and keep that box from now on"""
+    if time.monotonic() - _BOX_EDIT_T[0] < 0.25:                 # still dragging: wait (a new grid on every mouse move is slow)
+        return 0.1
     try:
         s = bpy.context.scene.turbo_fire
         for name, sim in list(SIMS.items()):
@@ -965,6 +971,12 @@ def _box_check():
                 new_sim(dom, s)
                 _ensure_draw_handler()
                 _redraw()
+        if _BOX_GIZMO_USED[0]:                                       # a handle drag ended: make it undoable
+            _BOX_GIZMO_USED[0] = False
+            win = bpy.context.window_manager.windows[0] if bpy.context.window_manager.windows else None
+            if win:
+                with bpy.context.temp_override(window=win):
+                    bpy.ops.ed.undo_push(message="Move Fire Box Side")
     except Exception as e:                                       # never let a timer raise
         print("Turbo Fire box check:", e)
     return None
@@ -2296,6 +2308,84 @@ class TURBOFIRE_OT_live_render_sun(bpy.types.Operator):
         return {"FINISHED"}
 
 
+_BOX_GIZMO_COLORS = ((1.0, 0.2, 0.1), (1.0, 0.2, 0.1), (0.2, 1.0, 0.1), (0.2, 1.0, 0.1), (0.2, 0.1, 1.0), (0.2, 0.1, 1.0))
+
+
+class TURBOFIRE_GGT_domain_box(bpy.types.GizmoGroup):
+    """Six handles on the faces of the selected live domain's box: drag one to move that side"""
+    bl_idname = "TURBOFIRE_GGT_domain_box"
+    bl_label = "Turbo Fire Domain Box"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "WINDOW"
+    bl_options = {"3D", "PERSISTENT", "SCALE"}
+
+    @classmethod
+    def poll(cls, context):
+        ob = context.active_object
+        return (ob is not None and ob.get(LIVE_TAG) and ob.type == "MESH" and ob.mode == "OBJECT" and ob.select_get()
+                and context.scene.turbo_fire.live_box_gizmo and len(ob.data.vertices) > 0)
+
+    def setup(self, context):
+        self.handles = []
+        for i, col in enumerate(_BOX_GIZMO_COLORS):
+            gz = self.gizmos.new("GIZMO_GT_arrow_3d")
+            gz.target_set_handler("offset", get=lambda: 0.0, set=lambda v, i=i: self._drag(i, v))
+            gz.draw_style = "CROSS"
+            gz.use_draw_value = True
+            gz.color, gz.alpha = col, 0.9
+            gz.color_highlight, gz.alpha_highlight = (1.0, 1.0, 1.0), 1.0
+            gz.scale_basis = 0.8
+            self.handles.append(gz)
+        self.start = None
+
+    def invoke_prepare(self, context, gizmo):
+        ob = context.active_object
+        co = np.empty(len(ob.data.vertices) * 3, np.float32)
+        ob.data.vertices.foreach_get("co", co)
+        self.start = (ob.name, co.reshape(-1, 3))
+
+    def _drag(self, i, value):
+        """Move the box side i (-x, +x, -y, +y, -z, +z) out by value (world units) from where the drag started"""
+        ob = bpy.context.active_object
+        if ob is None or self.start is None or self.start[0] != ob.name:
+            return
+        co = self.start[1].copy()
+        axis, sign = i // 2, (-1.0 if i % 2 == 0 else 1.0)
+        lo, hi = co[:, axis].min(), co[:, axis].max()
+        span = max(hi - lo, 1e-6)
+        d = value / max(ob.matrix_world.to_scale()[axis], 1e-6)       # world -> the mesh's units
+        side = (co[:, axis] < lo + span * 1e-3) if sign < 0 else (co[:, axis] > hi - span * 1e-3)
+        if sign < 0:
+            co[side, axis] = min(lo - d, hi - span * 0.05)          # keep at least a sliver of the box
+        else:
+            co[side, axis] = max(hi + d, lo + span * 0.05)
+        ob.data.vertices.foreach_set("co", co.ravel())
+        ob.data.update()
+        _BOX_GIZMO_USED[0] = True
+
+    def draw_prepare(self, context):
+        ob = context.active_object
+        if ob is None or not self.handles:
+            return
+        bb = [Vector(c) for c in ob.bound_box]
+        lo = Vector((min(c.x for c in bb), min(c.y for c in bb), min(c.z for c in bb)))
+        hi = Vector((max(c.x for c in bb), max(c.y for c in bb), max(c.z for c in bb)))
+        mid = (lo + hi) * 0.5
+        mw = ob.matrix_world
+        rot = mw.to_quaternion().to_matrix()
+        for i, gz in enumerate(self.handles):
+            axis, sign = i // 2, (-1.0 if i % 2 == 0 else 1.0)
+            p = mid.copy()
+            p[axis] = lo[axis] if sign < 0 else hi[axis]
+            n = Vector((0.0, 0.0, 0.0))
+            n[axis] = sign
+            z = (rot @ n).normalized()                              # the arrow points out of the face
+            y = z.orthogonal().normalized()
+            m = Matrix.Identity(4)
+            m.col[0].xyz, m.col[1].xyz, m.col[2].xyz, m.col[3].xyz = z.cross(y) * -1.0, y, z, mw @ p
+            gz.matrix_basis = m
+
+
 class TURBOFIRE_OT_live_fit_box(bpy.types.Operator):
     bl_idname = "turbo_fire.live_fit_box"
     bl_label = "Fit Box To Emitters"
@@ -3600,7 +3690,7 @@ class TURBOFIRE_PT_live_particles(_LiveSub, bpy.types.Panel):
 
 class TURBOFIRE_PT_live_advanced(_LiveSub, bpy.types.Panel):
     bl_label = "Advanced"
-    props = ("live_speed", "live_substeps", "live_pressure_iterations", "live_bake_step", "live_show_status")
+    props = ("live_speed", "live_substeps", "live_pressure_iterations", "live_bake_step", "live_show_status", "live_box_gizmo")
 
 
 LIVE_PROPS = dict(
@@ -3693,6 +3783,8 @@ LIVE_PROPS = dict(
     live_slice_from=bpy.props.FloatProperty(name="From", default=0.4, min=0.0, max=1.0, subtype="FACTOR"),
     live_slice_to=bpy.props.FloatProperty(name="To", default=0.6, min=0.0, max=1.0, subtype="FACTOR"),
     live_slice_soft=bpy.props.FloatProperty(name="Softness", default=0.02, min=0.0, max=0.5, subtype="FACTOR"),
+    live_box_gizmo=bpy.props.BoolProperty(name="Box Handles", default=True, update=lambda self, context: _redraw(),
+                                          description="Handles on the faces of the selected fire's box: drag one to move that side of the box"),
     live_show_status=bpy.props.BoolProperty(name="Status Line", default=True, update=lambda self, context: _redraw(),
                                             description="Show at the bottom left of the 3D View whether the live fire plays (Esc pauses it)"),
     live_show_bake=bpy.props.BoolProperty(name="Baked Playback", default=True, update=_set_show_bake,
@@ -3798,7 +3890,7 @@ PARTICLE_PROPS = ("live_particles", "live_particle_rate", "live_particle_speed",
 # an extra particle system: the same settings (and names) as the main one, so one code path serves both
 TurboFireParticles = type("TurboFireParticles", (bpy.types.PropertyGroup,), {"__annotations__": {k: LIVE_PROPS[k] for k in PARTICLE_PROPS}})
 
-classes = (TurboFireForce, TURBOFIRE_OT_live_add_force, TURBOFIRE_PT_force, TURBOFIRE_OT_live_start, TURBOFIRE_OT_live_play, TURBOFIRE_OT_live_step, TURBOFIRE_OT_live_render_sun, TURBOFIRE_OT_live_fit_box, TURBOFIRE_OT_live_pause_all, TURBOFIRE_OT_live_reset, TURBOFIRE_OT_live_remove, TURBOFIRE_OT_live_bake, TURBOFIRE_OT_live_emitters,
+classes = (TurboFireForce, TURBOFIRE_GGT_domain_box, TURBOFIRE_OT_live_add_force, TURBOFIRE_PT_force, TURBOFIRE_OT_live_start, TURBOFIRE_OT_live_play, TURBOFIRE_OT_live_step, TURBOFIRE_OT_live_render_sun, TURBOFIRE_OT_live_fit_box, TURBOFIRE_OT_live_pause_all, TURBOFIRE_OT_live_reset, TURBOFIRE_OT_live_remove, TURBOFIRE_OT_live_bake, TURBOFIRE_OT_live_emitters,
            TURBOFIRE_OT_live_colliders, TURBOFIRE_PT_live, TURBOFIRE_PT_live_sim, TURBOFIRE_PT_live_forces, TURBOFIRE_PT_live_look, TURBOFIRE_PT_live_glow,
            TURBOFIRE_PT_live_filters, TURBOFIRE_OT_live_psystem, TURBOFIRE_OT_live_restore_preset, TURBOFIRE_OT_live_frame, TURBOFIRE_PT_live_particles, TURBOFIRE_PT_live_advanced)
 
