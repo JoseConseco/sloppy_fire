@@ -82,13 +82,6 @@ def tf_picker():
     save(im, "tf_picker", 928)
 
 
-def tf_particles():
-    """the same fire on a dark viewport background (Shading > Background > Viewport), 72 steps, one kind each"""
-    keys = [("SPARKS", "Sparks"), ("EMBERS", "Embers"), ("ASH", "Ash"), ("DEBRIS", "Debris")]
-    tiles = [label(fit(raw("part_" + k, (600, 180, 1050, 790)), 300), n) for k, n in keys]
-    save(grid(tiles, 4), "tf_particles", 1218)
-
-
 def tf_handles():
     """the dye fire's box selected: the handles on its faces"""
     save(raw("handles", (380, 130, 1260, 820)), "tf_handles", 880)
@@ -137,7 +130,7 @@ def tf_sprites():
     save(grid(tiles, 5), "tf_sprites")
 
 
-ALL = [tf_start, tf_picker, tf_particles, tf_handles, tf_filters, tf_lights,
+ALL = [tf_start, tf_picker, tf_handles, tf_filters, tf_lights,
        tf_panels, tf_sprites]
 
 if __name__ == "__main__":

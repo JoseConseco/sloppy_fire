@@ -308,7 +308,7 @@ The material uses deeper colours than the viewport, because Blender's default Ag
 
 Particles keep flying after they leave the box, until their life ends.
 
-![The four kinds of particles on the same fire](./img/tf_particles.jpg)
+<video style="width:100%;max-width:1218px" autoplay muted loop playsinline preload="metadata" poster="video/tf_particles_poster.jpg" src="video/tf_particles.mp4"></video>
 *`Sparks`, `Embers`, `Ash` and `Debris` on the same fire. The viewport background is dark here, so the small particles show.*
 
 **More particle systems.** Click `Add Particle System` for a second, third or fourth kind of particle in the same fire, for example sparks and ash and debris from one explosion. Each system has all the settings above. The `X` removes it.
