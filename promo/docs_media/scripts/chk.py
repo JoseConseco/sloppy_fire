@@ -1,0 +1,5 @@
+import bpy, sys
+s = bpy.context.scene.turbo_fire
+print("CK", s.live_preset, s.live_jet[:], s.live_jet_rotate, s.sprite_cell, type(s).__name__)
+print("CK panels", sorted(c.bl_label for c in bpy.types.Panel.__subclasses__() if getattr(c, "bl_category", "") == "Turbo Fire"))
+print("CK ops", hasattr(bpy.ops.turbo_fire, "make_fire"), [k for k in sys.modules if k.startswith("bl_ext.user_default.turbo_fire")])

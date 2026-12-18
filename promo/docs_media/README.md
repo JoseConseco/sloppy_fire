@@ -1,0 +1,22 @@
+# Docs media: scenes and recording scripts
+
+The scenes and scripts used for the docs and landing page videos (December 2026), so they can be re-recorded or reused
+(for example for a YouTube introduction). This folder is not part of the extension zip (`/promo/` is excluded in the manifest).
+
+All recordings were made in a private nested Blender session (blender-headless skill, `scripts/ns_hd.sh start`, port 9881),
+window 1920 x 1052. The scripts still contain absolute paths of the temporary folder they were written in: adjust them.
+Frames are taken one simulation step at a time (1/24 s), so the fire plays at real speed whatever the GPU speed.
+Loops: record 0.5 s more than needed and cross-fade the last 0.5 s into the first.
+
+| Media | Scene | How |
+|---|---|---|
+| `docs/video/tf_overview.mp4` (Overview, 10 s loop) | `scenes/nice_suzanne.blend` (Rocket Engine, Jet Follows Rotation) | 150 steps warm-up, view shifted so the flame fills the viewport: `scripts/suz_warm.py`, `scripts/suz_view.py` (DX 2.4, DY 0.3, DIST 16.5), frames with `scripts/rec_loop.py` |
+| `landing/media/live_fire.*` (Live GPU Fire top, 7.5 s loop) | `scenes/live_fire_suzanne.blend` (nice_fire with Suzanne instead of the cube, Fuel 1.0) | one unrecorded lap, then two circles of radius 0.7 m in 180 frames: `scripts/rec_circ.py` |
+| `docs/video/getting_started.mp4` (narrated) | `scenes/getting_started.blend` | `scripts/voiceover/gs_setup.py`, `view.py`, `reset.py`, then `rec_gs.py` (qwen3_tts, voice `bartosz`, lines in `script.txt`) |
+| `docs/video/tf_looks.mp4` (Look presets, 23 s) | `scenes/nice_suzanne.blend` | viewport maximised, sidebar widened to 482 px, Simulation and Emitters panels collapsed, `use_mouse_continuous = False`, tooltips off: `scripts/rec_looks.py` (clicks every look, then Flame Color hue and Brightness drags) |
+| `docs/video/tf_dye.mp4` (Smoke colour per emitter, 3 s loop) | `scenes/dye_spheres.blend` (three spheres under `Pivot`, Smoke Plume, smoke density 1.2, vorticity 1) | `Pivot` turns 2 times in 72 frames (set by the script, not keyed): `scripts/rec_dye.py` |
+| `docs/video/tf_fields.mp4` (4-up loop) | `scenes/nice_fire.blend` | one Blender field at a time near the fire (Wind 1.5 from -X, Vortex 1.5, Turbulence 4 size 0.5), `shot.sh` view `(80, 28)`, dist 2.2; frames with `scripts/rec_plain.py`, composed with `site/make_doc_images.py` helpers |
+| `docs/video/tf_particles.mp4` (4-up loop) | `scenes/nice_fire.blend` | dark viewport background, one particle kind each (rate 300, debris 120), view `(82, 28)` dist 2.3; `scripts/rec_plain.py` |
+| `landing/media/live_flamethrower.*`, `live_clouds.*`, `inferno.*` | `scenes/flamethrower.blend`, `scenes/nice_clouds.blend`, `scenes/inferno_wall.blend` | the maintainer's own files, recorded from their camera / viewport |
+
+Screenshots for the remaining docs pictures: `site/make_doc_images.py RAW_DIR` (raw window screenshots, see each function's docstring).
