@@ -2668,7 +2668,7 @@ def _reshape_auto_emitter(context, s, domain):
         return
     cur = context.scene.cursor.location.copy()
     lift = {"CLOUD": 2.0, "LIQUID": 1.5, "EXPLOSION": 0.4, "JET": 0.15, "MAGIC": 0.25, "FIRE": 0.1, "SMOKE": 0.1,
-            "RING": 0.1, "DISC": 0.03, "CLUSTER": 0.35, "PUFFS": 2.0, "SHEET": 2.0}               # how high _new_emitter puts each shape
+            "RING": 0.1, "DISC": 0.03, "CLUSTER": 0.35, "PUFFS": 2.0, "SHEET": 2.0, "GROUND_SHEET": 0.1}               # how high _new_emitter puts each shape
     old = lift.get(ob[AUTO_EMITTER], 0.0) * ob.scale.x
     context.scene.cursor.location = ob.location - Vector((0.0, 0.0, old))   # where it was made
     try:
@@ -2756,8 +2756,8 @@ def _shaped_emitter(context, shape):
             floor = -rr[1] * 0.35
             for v in bm.verts:                                     # a flat base, like real cumulus
                 v.co.z = max(v.co.z, floor)
-    elif shape == "SHEET":                                   # a long, thin sheet across the wind: wispy cirrus streaks
-        name, lift = "Cloud Sheet", 2.0
+    elif shape in ("SHEET", "GROUND_SHEET"):                 # a long, thin sheet across the wind: cirrus streaks, a fog bank
+        name, lift = ("Cloud Sheet", 2.0) if shape == "SHEET" else ("Fog Sheet", 0.1)
         bmesh.ops.create_cube(bm, size=1.0)
         bmesh.ops.scale(bm, vec=(2.0, 6.2, 0.19), verts=bm.verts)
     else:
@@ -4245,7 +4245,7 @@ PRESETS = {  # id: (category, name, description, overrides)
     "CIRRUS": ("CLOUD", "Cirrus Cloud", "Thin wisps stretched by the wind", dict(CLOUDY, emitter="SHEET", live_buoyancy=2.0, live_emit_duration=0.0, live_smoke_amount=1.2,
                                                                                live_smoke_density=0.5, live_wind=(2.5, 0.0, 0.0), live_turbulence=3.0, live_turbulence_size=6.0,
                                                                                live_width=3.0, live_height=4.0)),
-    "FOG_BANK": ("CLOUD", "Fog Bank", "A thick wall of fog rolling in", dict(CLOUDY, live_buoyancy=0.5, live_emit_duration=0.0, live_smoke_weight=3.0,
+    "FOG_BANK": ("CLOUD", "Fog Bank", "A thick wall of fog rolling in", dict(CLOUDY, emitter="GROUND_SHEET", live_buoyancy=0.5, live_emit_duration=0.0, live_smoke_weight=3.0,
                                                                           live_wind=(0.8, 0.0, 0.0), live_smoke_amount=3.0, live_width=3.0, live_height=1.0)),
     "STORM_FRONT": ("CLOUD", "Storm Front", "Dark clouds driven by a strong wind", dict(CLOUDY, live_smoke_color=(0.35, 0.37, 0.4), live_emit_duration=0.0,
                                                                                      live_buoyancy=4.0, live_wind=(2.0, 0.0, 0.0), live_turbulence=3.0, live_smoke_density=2.0,
