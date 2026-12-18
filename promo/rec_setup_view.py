@@ -3,7 +3,6 @@
 
 import bpy
 
-import agent_lib as agent
 
 sc = bpy.context.scene
 view3d = next(a for a in bpy.context.window.screen.areas if a.type == "VIEW_3D")

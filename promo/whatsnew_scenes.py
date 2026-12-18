@@ -6,7 +6,7 @@ import math
 import sys
 
 import bpy
-from mathutils import Euler, Vector
+from mathutils import Euler
 
 import agent_lib as agent
 

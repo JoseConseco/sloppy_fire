@@ -29,7 +29,7 @@ CHAPTERS = [
     ("tips", "tips.md", "Tips"),
 ]
 PAGE_TO_CHAPTER = {src: cid for cid, src, _t in CHAPTERS if src}
-CATEGORY_NAMES = {"FIRE": "Fire", "EXPLOSION": "Explosions", "SMOKE": "Smoke & Steam", "JET": "Jets", "MAGIC": "Magic"}
+CATEGORY_NAMES = {"FIRE": "Fire", "EXPLOSION": "Explosions", "SMOKE": "Smoke & Steam", "JET": "Jets", "MAGIC": "Magic", "CLOUD": "Clouds", "LIQUID": "Liquids"}
 
 
 def version():

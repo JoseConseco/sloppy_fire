@@ -16,7 +16,7 @@ The live mode simulates fire, smoke and sparks on your graphics card, right in t
 
 1. Select the mesh that should burn. You can also select nothing: Turbo Fire then makes a new emitter at the 3D cursor that suits the preset.
 2. Open the sidebar with `N` and click the `Turbo Fire` tab. The `Live GPU Fire` panel is at the top.
-3. Pick a `Category` and a `Preset`. Click the picture under them to see all the presets of the category as pictures. There are 50 presets in five categories: Fire, Explosions, Smoke & Steam, Jets and Magic.
+3. Pick a `Category` and a `Preset`. Click the picture under them to see all the presets of the category as pictures. There are 75 presets in seven categories: Fire, Explosions, Smoke & Steam, Jets, Magic, Clouds and Liquids. With nothing selected, `Live GPU Fire` makes an emitter at the 3D cursor that suits the category: a bed for fire, a ball for explosions, a flat blob in the air for clouds, a small spout for liquids.
 4. Pick the `Quality`. `Mid` is a good start. `High` and `Ultra` need a strong graphics card.
 5. Click `Live GPU Fire`. The fire starts burning at once.
 6. Change the settings in the panels below. Most settings act while the fire burns. Settings that say "Restart to apply" start the fire again.
@@ -33,7 +33,7 @@ The live mode simulates fire, smoke and sparks on your graphics card, right in t
 | Button | What it does |
 | --- | --- |
 | Restore Preset (the arrow next to `Preset`) | Sets every setting back to the values of the preset. |
-| `Pause` / `Play` | Stops or continues the simulation. |
+| `Pause` / `Play` | Stops or continues the simulation. `Esc` in the 3D View also pauses it. A line at the bottom left of the 3D View tells you whether it plays (turn it off with `Status Line` under `Advanced`). |
 | Step (the arrow next to `Play`) | Runs one frame of the simulation, so you can look at it frame by frame. |
 | `Restart` | Starts the fire again from the first step. It also fits the box around the emitters again. |
 | Frame Fire (the magnifier) | Brings the whole fire box into view. |
@@ -57,6 +57,8 @@ The line under the buttons shows the grid size and the step count.
 | Fuel | How much fuel the emitter gives off. |
 | Burn Rate | How fast the fuel burns. |
 | Buoyancy | How fast hot gas rises. |
+| Weight | How fast thick smoke sinks. A high `Weight` with no `Buoyancy` makes a heavy fluid that falls and pools on the floor of the box: ink in water, pours, lava. The Liquids presets work this way. |
+| Drag | Slows every motion down, for thick fluids like honey or mud. |
 | Vorticity | Small swirls in the smoke. |
 | Flame Swirl | Extra swirls inside the flames. |
 | Cooling | How fast the gas cools. More cooling gives shorter flames. |
@@ -245,6 +247,7 @@ Particles keep flying after they leave the box, until their life ends.
 | Substeps | Steps per update. More is more stable and slower. |
 | Pressure Iterations | More keeps the flow tighter. It costs speed. |
 | Frame Step | The bake writes a VDB file only every this many frames. The frames between show the last written frame, and use no extra disk space. The simulation still runs every frame. |
+| Status Line | The line at the bottom left of the 3D View: playing or paused, the step and how long one step takes. |
 
 ## Baking
 
