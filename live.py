@@ -3972,6 +3972,12 @@ PRESETS = {  # id: (category, name, description, overrides)
                                                            live_flame_color=BLUE, live_width=1.0, live_height=2.5)),
     "FIRE_PIT": ("FIRE", "Fire Pit", "Wide, low fire", dict(FIRE_RAMP, live_fuel=1.3, live_buoyancy=16.0, live_flame_vorticity=9.0, live_cooling=1.6, live_width=2.0, live_height=3.0, live_particles="EMBERS", live_particle_rate=50.0)),
     # ---- explosions
+    "SPARKLER": ("FIRE", "Sparkler", "A tiny flame that throws bright sparks every way",
+                 dict(live_fuel=0.5, live_buoyancy=10.0, live_smoke_amount=0.2, live_brightness=1.2, live_flame_color=YELLOW, live_width=2.5, live_height=3.0,
+                      live_particles="SPARKS", live_particle_rate=900.0, live_particle_speed=3.0, live_particle_life=0.5, live_particle_spread=1.0,
+                      live_particle_gravity=4.0, live_particle_follow=0.2, live_particle_color_mode="CUSTOM", live_particle_color=(1.0, 0.95, 0.8),
+                      live_particle_color_end=(1.0, 0.35, 0.05), live_particle_brightness=1.6, live_particle_streak=0.03, live_particle_size=0.004,
+                      live_particle_size_random=0.5)),
     "FIRE_RING": ("FIRE", "Ring of Fire", "Flames rise from a ring on the ground and lean in", dict(emitter="RING", emitter_scale=2.0, live_fuel=1.3, live_buoyancy=18.0, live_flame_vorticity=8.0,
                   live_smoke_amount=0.8, live_width=2.2, live_height=3.5, forces=[dict(kind="RING", size=1.0, reach=0.7, strength=2.0)])),
     "FIRE_TORNADO": ("FIRE", "Fire Tornado", "A spinning column of fire", dict(emitter="DISC", live_fuel=1.6, live_burn_rate=1.0, live_buoyancy=26.0, live_flame_vorticity=6.0,
@@ -3988,6 +3994,11 @@ PRESETS = {  # id: (category, name, description, overrides)
     "FUEL_TANK": ("EXPLOSION", "Fuel Tank", "Long burn, black smoke", dict(EXPLODE, live_emit_duration=1.2, live_smoke_amount=4.0, live_smoke_density=0.9, live_smoke_color=(0.04, 0.04, 0.04), live_dissipation=0.6, live_flame_color=DEEP, live_particles="EMBERS", live_particle_rate=150.0, live_particle_speed=1.5)),
     "DUST_BLAST": ("EXPLOSION", "Dust Explosion", "A cloud of dust", dict(EXPLODE, look="DAYLIGHT", live_smoke_color=(0.5, 0.42, 0.32), live_brightness=0.0, live_smoke_amount=3.5, live_cooling=3.0, live_buoyancy=4.0, live_dissipation=0.4)),
     "NAPALM": ("EXPLOSION", "Napalm", "Wide, low burst of fire", dict(EXPLODE, live_buoyancy=10.0, live_emit_duration=1.0, live_flame_vorticity=12.0, live_width=6.0, live_height=4.0, live_particles="EMBERS", live_particle_rate=200.0, live_particle_speed=1.5)),
+    "BURNING_DEBRIS": ("EXPLOSION", "Burning Debris", "A blast that throws burning chunks: each one trails fire and smoke",
+                       dict(EXPLODE, live_emit_duration=0.2, live_expansion=1.6, live_width=5.0, live_height=5.0, live_particles="DEBRIS",
+                            live_particle_rate=180.0, live_particle_speed=7.0, live_particle_life=3.5, live_particle_spread=0.7,
+                            live_particle_trail_fuel=1.0, live_particle_trail_smoke=0.6, live_particle_bounce=0.1, live_particle_friction=0.9, live_particle_size=0.04,
+                            live_particle_size_random=0.6)),
     "SPARK_BURST": ("EXPLOSION", "Flash Burst", "A brief flash of fire", dict(EXPLODE, live_emit_duration=0.25, live_expansion=2.4, live_smoke_amount=0.2, live_cooling=1.2, live_burn_rate=1.5, live_brightness=4.0, live_particles="SPARKS", live_particle_rate=600.0, live_particle_speed=5.0, live_particle_size=0.004)),
     # ---- smoke and steam
     "SMOKE": ("SMOKE", "Smoke Plume", "Smoke without visible flames", dict(live_fuel=0.6, live_burn_rate=0.4, live_buoyancy=22.0, live_dissipation=1.0, live_vorticity=3.0, live_flame_vorticity=0.0,
@@ -4054,6 +4065,13 @@ PRESETS = {  # id: (category, name, description, overrides)
     "ICE_FIRE": ("MAGIC", "Ice Fire", "Pale blue-white flames", dict(live_buoyancy=30.0, live_flame_color=(0.6, 0.85, 1.0), live_smoke_amount=0.0, live_brightness=1.2, live_cooling=1.6)),
     "GOLD": ("MAGIC", "Golden Fire", "Bright yellow, calm", dict(live_flame_color=YELLOW, live_flame_vorticity=4.0, live_smoke_amount=0.2, live_brightness=1.0, live_particles="SPARKS", live_particle_rate=40.0, live_particle_speed=1.5, live_particle_gravity=1.0)),
     # ---- clouds: a thermal of white smoke that rises, cools and billows
+    "FAIRY_DUST": ("MAGIC", "Fairy Dust", "A soft glow that sheds floating, colour-changing motes",
+                   dict(live_fuel=0.4, live_buoyancy=6.0, live_smoke_amount=0.0, live_brightness=0.8, live_flame_color=CYAN, live_flame_vorticity=3.0,
+                        live_width=3.0, live_height=4.0,
+                        live_particles="EMBERS", live_particle_rate=300.0, live_particle_speed=0.8, live_particle_life=3.0, live_particle_spread=1.0,
+                        live_particle_gravity=-0.2, live_particle_flutter=4.0, live_particle_style="DOT", live_particle_color_mode="CUSTOM",
+                        live_particle_color=(0.4, 0.95, 1.0), live_particle_color_end=(1.0, 0.3, 0.9), live_particle_brightness=0.6,
+                        live_particle_size=0.012, live_particle_size_random=0.7, live_particle_size_end=0.1)),
     "PORTAL": ("MAGIC", "Magic Portal", "A ring of purple fire swirling around its middle", dict(emitter="RING", live_fuel=1.2, live_burn_rate=1.0, live_buoyancy=14.0,
                live_flame_vorticity=6.0, live_smoke_amount=0.6, live_smoke_color=(0.3, 0.2, 0.4), live_flame_color=PURPLE, live_brightness=1.6, live_width=2.2, live_height=2.5,
                forces=[dict(kind="RING", size=1.0, reach=0.8, strength=4.0, flow=10.0)])),
@@ -4123,6 +4141,11 @@ PARTICLE_KINDS = {
 }
 for _k in ("SPARKS", "EMBERS"):
     PARTICLE_KINDS[_k].update(live_particle_bounce=0.35, live_particle_friction=0.3)
+for _k in PARTICLE_KINDS:                   # picking a kind also resets the newer settings (a preset may change them after)
+    PARTICLE_KINDS[_k] = dict(dict(live_particle_spread=0.5, live_particle_start_flow=1.0, live_particle_ground="BOX", live_particle_collide=True,
+                                   live_particle_die=False, live_particle_trail_smoke=0.0, live_particle_trail_heat=0.0, live_particle_trail_fuel=0.0,
+                                   live_particle_style="STREAK", live_particle_color_mode="KIND", live_particle_size_random=0.0,
+                                   live_particle_size_end=1.0), **PARTICLE_KINDS[_k])
 PARTICLE_GLOWS = ("SPARKS", "EMBERS")      # these glow; ash and debris are dark, lit bits
 
 

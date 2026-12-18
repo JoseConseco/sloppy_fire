@@ -9,7 +9,7 @@ The live mode simulates fire, smoke and sparks on your graphics card, right in t
 
 1. Select the mesh that should burn. You can also select nothing: Turbo Fire then makes a new emitter at the 3D cursor that suits the preset.
 2. Open the sidebar with `N` and click the `Turbo Fire` tab. The `Live GPU Fire` panel is at the top.
-3. Pick a `Category` and a `Preset`. Click the picture under them to see all the presets of the category as pictures. There are 75 presets in seven categories: Fire, Explosions, Smoke & Steam, Jets, Magic, Clouds and Liquids. With nothing selected, `Live GPU Fire` makes an emitter at the 3D cursor that suits the category: a bed for fire, a ball for explosions, a flat blob in the air for clouds, a small spout for liquids.
+3. Pick a `Category` and a `Preset`. Click the picture under them to see all the presets of the category as pictures. There are 80 presets in seven categories: Fire, Explosions, Smoke & Steam, Jets, Magic, Clouds and Liquids. With nothing selected, `Live GPU Fire` makes an emitter at the 3D cursor that suits the category: a bed for fire, a ball for explosions, a flat blob in the air for clouds, a small spout for liquids.
 4. Pick the `Quality`. `Mid` is a good start. `High` and `Ultra` need a strong graphics card.
 5. Click `Live GPU Fire`. The fire starts burning at once.
 6. Change the settings in the panels below. Most settings act while the fire burns. Settings that say "Restart to apply" start the fire again.
@@ -132,11 +132,12 @@ An emitter can be a mesh, a curve, a text or a point cloud. A curve without a be
 <video style="width:100%;max-width:1280px" controls muted loop playsinline preload="metadata" poster="../media/live_flamethrower_poster.jpg" src="../media/live_flamethrower.mp4"></video>
 *The `Flamethrower` preset: a sideways `Jet`, with sparks.*
 
-**Force objects.** Click `Line`, `Eddies` or `Field` under `Add Force`. Turbo Fire adds an empty at the 3D cursor. Move, turn and scale it like any object. The panel shows the settings of the forces, and so does the `Turbo Fire Force` panel in the `Object` properties.
+**Force objects.** Click `Line`, `Eddies`, `Ring` or `Field` under `Add Force`. Turbo Fire adds an empty at the 3D cursor. Move, turn and scale it like any object. The panel shows the settings of the forces, and so does the `Turbo Fire Force` panel in the `Object` properties.
 
 | Force | What it does |
 | --- | --- |
 | Line Force | Pushes the flow away from a line. A negative `Strength` pulls it in. `Flow` carries the flow along the line, in the direction of the arrow. `Radius` is how far from the line it reaches. |
+| Ring Force | Rolls the flow around a ring, like a smoke ring: up through the middle and down on the outside, or the other way with a negative `Roll`. `Spin` turns the flow around the ring's axis (a portal, a tornado). The ring is the empty's circle: scale the empty to make it bigger. `Reach` is how far from the ring it works. |
 | Eddies | Short swirls that appear, drift and fade inside the empty's box. `Most At Once` is how many there are at the same time, and `Life` is how long one lasts. |
 | Vector Field | Moves the flow with the velocities of an `.fga` file, inside the empty's box. `Steer` turns the flow towards the field and never makes it faster than the field. `Push` keeps speeding the flow up along the field. If the field looks scrambled, try `Z Fastest`. |
 
@@ -156,6 +157,8 @@ Every field in the scene moves the fire. To choose which ones, put them in a col
 
 <video style="width:100%;max-width:1218px" autoplay muted loop playsinline preload="metadata" poster="video/tf_fields_poster.jpg" src="video/tf_fields.mp4"></video>
 *The same fire with no field, and with a `Wind`, a `Vortex` and a `Turbulence` field.*
+
+**Presets with their own forces.** Some presets bring forces with them: `Magic Portal` and `Ring of Fire` a `Ring Force`, `Fire Tornado`, `Tornado` and `Dust Devil` a `Vortex` field and a `Ring Force` that lifts the column. They are made at the first emitter and are parented to it, so they move with it. Another preset replaces them, and `Remove` deletes them with the fire. With nothing selected, these presets also make an emitter of the right shape (a ring for the portal and the ring of fire, a flat disc for the tornadoes).
 
 **Colliders.** Select the meshes that should block the fire and click `Use Selected as Colliders`. Fire and smoke flow around them. Particles bounce off them. Click `X` to remove all colliders.
 
@@ -289,22 +292,41 @@ The material uses deeper colours than the viewport, because Blender's default Ag
 
 ### Particles
 
+The settings are in groups. Settings that do nothing with the current choices are grey.
+
 | Setting | What it does |
 | --- | --- |
 | Particles | `None`, `Sparks` (fast, they fall down), `Embers` (slow, they float up with the hot air), `Ash` (grey flakes that drift and settle) or `Debris` (heavy dark bits thrown out by a blast). Picking one sets the values below. |
+| **Spawn** | |
 | Rate | New particles per second. |
 | Speed | Launch speed, in metres per second. |
 | Life | Seconds a particle lives. |
+| Spread | The directions the particles start in: 0 is straight up, 1 is every way. |
+| Start With Flow | How much of the speed of the gas around it a new particle takes. |
+| **Motion** | |
 | Follow Flow | How strongly the hot air carries the particles. |
 | Gravity | Pull down, in metres per second squared. |
 | Flutter | Random wobble. Embers and ash use it. |
-| Bounce | How much speed a particle keeps when it bounces off the ground or a collider. |
+| **Collision** | |
+| Ground | Where the particles hit the ground: the floor of the box, a ground at `Ground Height` (world Z), or no ground. |
+| Collide | The particles bounce off colliders. |
+| Bounce | How much speed a particle keeps when it bounces. |
 | Friction | How much sliding speed a particle loses on the ground or a collider. |
-| Trail | What the particles leave behind in the simulation: `Smoke`, `Fire` or `Heat`. It costs a little speed. |
-| Trail Amount | How much smoke, fire or heat a particle leaves. |
+| Die On Hit | A particle dies when it hits the ground or a collider, instead of bouncing. |
+| **Trail** | |
+| Smoke Trail | Each particle leaves a thin line of smoke. |
+| Heat Trail | Each particle heats the air it passes: the air rises and glows a little. |
+| Fuel Trail | Each particle leaves burning fuel: fire and smoke along its path, like burning debris. |
+| **Look** | |
+| Style | `Streaks` (short lines along the motion) or `Dots` (round dots, as big as `Render Size`). |
+| Colour | `Kind`: the colour of the particle kind. `Over Life`: from `Start Colour` to `End Colour` as the particle ages. |
 | Glow | How bright the particles are. |
-| Streak | The length of the trail in the viewport. |
-| Render Size | The radius of a baked particle, in metres. |
+| Streak | The length of a streak in the viewport. |
+| Render Size | The radius of a particle, in metres. |
+| Size Random | Some particles are smaller, down to (1 - this) x `Render Size`. |
+| Size At End | The size when the particle dies, x `Render Size`. The size changes over its life. |
+
+The three trails can be mixed, and each costs a little speed. The bake keeps the colours and the sizes.
 
 Particles keep flying after they leave the box, until their life ends.
 
@@ -312,6 +334,10 @@ Particles keep flying after they leave the box, until their life ends.
 *`Sparks`, `Embers`, `Ash` and `Debris` on the same fire. The viewport background is dark here, so the small particles show.*
 
 **More particle systems.** Click `Add Particle System` for a second, third or fourth kind of particle in the same fire, for example sparks and ash and debris from one explosion. Each system has all the settings above. The `X` removes it.
+
+### Animate the settings
+
+Every setting in the panel can be keyframed: hover over it and press `I`. The fire follows the keyframes while it plays with the timeline, and the bake keeps them. For example, key `Fuel` from 0 to 2 to light a fire slowly, or key the `Flame Colour` to change the colour of the flames. Force objects and Blender force fields can be keyframed too.
 
 ### Advanced
 
