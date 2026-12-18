@@ -164,6 +164,24 @@ The fire lights its own smoke from inside: the smoke near the flames turns warm 
 | Radius | How far the fire's light reaches, in voxels at `Mid` quality. |
 | Detail | 0 gives a soft glow around the fire. 1 makes only the hot smoke itself glow. |
 
+#### EEVEE Preview
+
+Turbo Fire's own renderer draws the running fire in every shading mode, lit by up to 4 lamps (see `Scene Lights`). It is fast, but it is not EEVEE.
+
+To see the running fire close to how the render will look, turn on `EEVEE Preview` (it is off by default) and switch the 3D View to `Material Preview` or `Rendered` shading. Turbo Fire then copies the fire into a Volume object a few times a second. It has the same material as the bake, so EEVEE (or Cycles) lights it with all the lamps of your scene and it casts real shadows. In `Solid` shading nothing changes and it costs nothing.
+
+It is slower: each copy takes about 20 ms at `Mid` quality and 55 ms at `High`. Lower `Preview Rate` if the viewport gets slow.
+
+| Setting | What it does |
+| --- | --- |
+| EEVEE Preview | Show the running fire as a Volume in `Material Preview` and `Rendered` shading. |
+| Preview Rate | Copies per second. Fewer copies: a faster viewport, a less smooth preview. |
+
+!!! tip
+    - In `Material Preview`, turn on `Scene Lights` in the shading popover, or only the studio light lights the smoke.
+    - EEVEE draws volumes at a low resolution by default. For a sharper preview, lower `Resolution` under Render Properties > Volumes.
+    - The preview object (`…_Preview`) is temporary. It is not rendered with `F12` and it is removed when you bake or remove the fire. Bake the fire to render it.
+
 #### Volume Filters
 
 Filters change what you see and what you bake. They don't change the simulation, so you can turn them off again at any time.

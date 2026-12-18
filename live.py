@@ -10,6 +10,7 @@ Everything stays on the GPU; the viewport ray-marches the scalar texture inside 
 
 import math
 import os
+import tempfile
 import time
 
 import bpy
@@ -1423,12 +1424,17 @@ def _ramp_nodes():
     return ng.nodes["flame"].color_ramp, ng.nodes["smoke"].color_ramp
 
 
+def _ramp_sig():
+    rn = _ramp_nodes()
+    return None if rn is None else tuple((r.interpolation, r.color_mode, r.hue_interpolation,
+                                          tuple((round(e.position, 5), tuple(round(c, 5) for c in e.color)) for e in r.elements))
+                                         for r in rn)
+
+
 def _ramp_texture():
     """256 x 2 texture: row 0 the flame ramp, row 1 the smoke ramp; rebuilt only when a ramp changed"""
     rn = _ramp_nodes()
-    sig = None if rn is None else tuple((r.interpolation, r.color_mode, r.hue_interpolation,
-                                         tuple((round(e.position, 5), tuple(round(c, 5) for c in e.color)) for e in r.elements))
-                                        for r in rn)
+    sig = _ramp_sig()
     if _RAMP_TEX["tex"] is None or _RAMP_TEX["sig"] != sig:
         data = []
         for r in (rn or (None, None)):
@@ -1665,7 +1671,9 @@ def _draw_sim(name, sim, dom, s, persp, cam_world, vp, dtex, mode=0.0, fdt=0.0, 
         gpu.state.blend_set("ALPHA_PREMULT")
         gpu.state.depth_test_set("NONE")        # occlusion is done in the shader with the depth texture
         gpu.state.depth_mask_set(False)
-        _box_batch(sh).draw(sh)
+        space = bpy.context.space_data
+        if isinstance(sim, _BakedView) or not (s.live_eevee_preview and space and space.shading.type in SHADED):   # else EEVEE draws the preview
+            _box_batch(sh).draw(sh)
         gpu.state.face_culling_set("NONE")
         for slot, pset in particle_systems(s) if particles else ():
             pp, pv = _pkeys(slot)
@@ -2192,6 +2200,7 @@ class TURBOFIRE_OT_live_remove(bpy.types.Operator):
         for o in bpy.data.objects:
             if o.get(LIVE_TAG + "_emitter") == name:
                 del o[LIVE_TAG + "_emitter"]
+        remove_preview(name)
         mesh = domain.data
         bpy.data.objects.remove(domain)
         if mesh.users == 0:
@@ -2353,6 +2362,7 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
         done = self.frame - self.f0
         if done <= 0:
             return {"CANCELLED"}
+        remove_preview(self.domain.name)            # the baked volume takes over
         vol = _baked_volume(self.domain, self.sim, os.path.join(self.folder, f"fire_{self.tag}_{self.f0:04d}.vdb"), self.f0, done, self.s,
                             self.dyed, self.dom_matrix0)
         for slot, ps in particle_systems(self.s):
@@ -2600,6 +2610,133 @@ def _baked_volume(domain, sim, first_file, frame_start, count, s, dyed=False, do
         if m and m.users == 0:
             bpy.data.materials.remove(m)
     return vol
+
+
+# ---------------------------------------------------------------- EEVEE preview
+# Where a 3D View is in Material Preview or Rendered shading, the running fire is copied into a Volume object a few times
+# a second. It has the bake's material, so EEVEE (or Cycles) lights it with the scene's lamps: their colour, strength, shadows.
+SHADED = {"MATERIAL", "RENDERED"}
+_PREVIEW = {}   # domain name -> state of its preview volume
+
+
+def _preview_dir():
+    d = os.path.join(bpy.app.tempdir or tempfile.gettempdir(), "turbo_fire_preview")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _shaded_views():
+    for win in bpy.context.window_manager.windows:
+        for a in win.screen.areas:
+            if a.type == "VIEW_3D" and a.spaces.active.shading.type in SHADED:
+                return True
+    return False
+
+
+def _preview_name(domain_name):
+    return domain_name.replace("_LiveFire", "") + "_Preview"
+
+
+_MATERIAL_PROPS = ("live_smoke_density", "live_smoke_color", "live_flame_color", "live_flame_mode", "live_smoke_mode", "live_ramp_start",
+                   "live_ramp_end", "live_glow", "live_glow_strength", "live_brightness", "live_density_contrast", "live_emission_mask",
+                   "live_emission_mask_amount", "live_transmit", "live_transmit_color")
+
+
+def _material_key(s, voxel, dyed):
+    vals = tuple(tuple(v) if hasattr(v, "__len__") and not isinstance(v, str) else v for v in (getattr(s, p) for p in _MATERIAL_PROPS))
+    return vals + (_ramp_sig(), round(voxel, 6), dyed)
+
+
+def remove_preview(domain_name):
+    st = _PREVIEW.pop(domain_name, None)
+    vol = bpy.data.objects.get(_preview_name(domain_name))
+    if vol is not None and vol.get(LIVE_TAG + "_preview") == domain_name:
+        data, mats = vol.data, [m for m in vol.data.materials if m]
+        bpy.data.objects.remove(vol)
+        if data.users == 0:
+            bpy.data.volumes.remove(data)
+        for m in mats:
+            if m.users == 0:
+                bpy.data.materials.remove(m)
+    if st and st.get("path") and os.path.exists(st["path"]):
+        os.remove(st["path"])
+
+
+def _update_preview(dom, sim, s):
+    st = _PREVIEW.setdefault(dom.name, dict(n=0, t=0.0, frame=None, mkey=None, path=None))
+    now = time.perf_counter()
+    if now - st["t"] < 1.0 / max(s.live_preview_rate, 0.1):
+        return
+    vs = sim.voxel_size()
+    voxel = min(vs) * max(dom.matrix_world.to_scale())
+    mkey = _material_key(s, voxel, "dye" in sim.tex)
+    name = _preview_name(dom.name)
+    vol = bpy.data.objects.get(name)
+    fresh = vol is None
+    if (st["frame"] == (sim.frame, id(sim)) and st["mkey"] == mkey and not fresh
+            and st["path"] and os.path.exists(st["path"])):
+        return                                                   # nothing new: a paused fire costs nothing
+    st["t"] = now
+    if vol is None or vol.type != "VOLUME":
+        vol = bpy.data.objects.new(name, bpy.data.volumes.new(name))
+        for col in dom.users_collection:
+            col.objects.link(vol)
+        vol[LIVE_TAG + "_preview"] = dom.name
+        vol.hide_select = True
+        vol.hide_render = True                                   # renders use the bake; the viewport shows the preview
+        vol.data.display.density = 0.0                           # Solid shading keeps the fast GPU drawing
+        st["mkey"] = None
+    if st["frame"] != (sim.frame, id(sim)) or fresh or not (st["path"] and os.path.exists(st["path"])):
+        st["n"] += 1
+        path = os.path.join(_preview_dir(), f"{bpy.path.clean_name(dom.name)}_{st['n']:06d}.vdb")   # a new name: no stale cache
+        glow = read_fire_light(sim, _box(dom, sim), s) if s.live_glow else None
+        arr, dye = sim.read_scalars(), sim.read_dye()
+        fade = _edge_fade(sim.N, s.live_edge_fade)
+        if fade is not None:
+            arr = arr * fade[..., None]
+            glow = glow * fade if glow is not None else None
+            dye = dye * fade[..., None] if dye is not None else None
+        _write_vdb(path, arr, vs, glow, None, dye)
+        vol.data.filepath = path
+        old, st["path"], st["frame"] = st["path"], path, (sim.frame, id(sim))
+        if old and old != path and os.path.exists(old):
+            os.remove(old)
+    vol.matrix_world = dom.matrix_world @ Matrix.Translation(sim.bmin + vs * 0.5)   # VDB voxel i sits at i * voxel size
+    if st["mkey"] != mkey:
+        old = [m for m in vol.data.materials if m]
+        vol.data.materials.clear()
+        vol.data.materials.append(_live_material(name, s, voxel, "dye" in sim.tex))
+        for m in old:
+            if m.users == 0:
+                bpy.data.materials.remove(m)
+        st["mkey"] = mkey
+
+
+def _preview_tick():
+    try:
+        scene = bpy.context.scene
+        s = scene.turbo_fire if scene else None
+        if s is None:
+            return 0.25
+        for name in list(_PREVIEW):                              # fires that are gone
+            if name not in SIMS or name not in bpy.data.objects:
+                remove_preview(name)
+        for o in [o for o in bpy.data.objects if o.get(LIVE_TAG + "_preview") and o[LIVE_TAG + "_preview"] not in SIMS]:
+            remove_preview(o[LIVE_TAG + "_preview"])            # e.g. saved with the file: its temporary VDB is gone
+        if not SIMS:
+            return 0.25
+        if not s.live_eevee_preview:
+            for name in list(_PREVIEW):
+                remove_preview(name)
+            return 0.25
+        if _shaded_views():
+            for name, sim in list(SIMS.items()):
+                dom = bpy.data.objects.get(name)
+                if dom is not None and dom.visible_get():
+                    _update_preview(dom, sim, s)
+    except Exception as e:                                       # a timer that raises is dropped by Blender: keep it alive
+        print("Turbo Fire preview:", e)
+    return 0.03
 
 
 # ---------------------------------------------------------------- colliders
@@ -3118,6 +3255,11 @@ class TURBOFIRE_PT_live_look(_LiveSub, bpy.types.Panel):
         sub.active = not used
         sub.prop(s, "live_light_dir")
         col.prop(s, "live_toon")
+        col.separator()
+        col.prop(s, "live_eevee_preview")
+        sub = col.column()
+        sub.active = s.live_eevee_preview
+        sub.prop(s, "live_preview_rate")
 
 
 class TURBOFIRE_PT_live_glow(_LiveSub, bpy.types.Panel):
@@ -3327,6 +3469,12 @@ LIVE_PROPS = dict(
                      "distance, spot cone and shadows. Off, or with no lamp: the Light Direction key light")),
     live_scene_gain=bpy.props.FloatProperty(name="Scene Light Gain", description="Strength of the scene's lamps on the smoke (viewport)",
                                             default=1.0, min=0.0, soft_max=10.0),
+    live_eevee_preview=bpy.props.BoolProperty(
+        name="EEVEE Preview", default=False,
+        description=("In Material Preview and Rendered shading, show the running fire as a Volume with the bake's material, "
+                     "lit by the scene's lamps (colour, strength, shadows). Solid shading keeps the fast GPU drawing")),
+    live_preview_rate=bpy.props.FloatProperty(name="Preview Rate", description="Updates of the EEVEE preview per second",
+                                              default=10.0, min=1.0, max=30.0),
     live_light_intensity=bpy.props.FloatProperty(name="Light Intensity", description="How bright the light on the smoke is (viewport)",
                                                  default=1.0, min=0.0, soft_max=3.0),
     live_toon=bpy.props.IntProperty(name="Toon Steps", description="Light in a few flat bands, like a cartoon (viewport). 0 = off",
@@ -3427,6 +3575,8 @@ def register():
     if _load_post not in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.append(_load_post)
     bpy.app.timers.register(lambda: _load_post(None) and None, first_interval=0.5)   # enabled in an open file
+    if not bpy.app.timers.is_registered(_preview_tick):
+        bpy.app.timers.register(_preview_tick, first_interval=0.5, persistent=True)
 
 
 def unregister():
@@ -3444,6 +3594,10 @@ def unregister():
     _FIELDS.clear()
     _DUMMY.clear()
     _PLAYING.clear()
+    if bpy.app.timers.is_registered(_preview_tick):
+        bpy.app.timers.unregister(_preview_tick)
+    for name in list(_PREVIEW):
+        remove_preview(name)
     if bpy.app.timers.is_registered(_tick):
         bpy.app.timers.unregister(_tick)
     if _DRAW_HANDLE is not None:
