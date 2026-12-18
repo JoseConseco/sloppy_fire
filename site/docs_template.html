@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Turbo Fire documentation</title>
+<meta name="description" content="How to use Turbo Fire, the Blender extension for live GPU fire, smoke and sparks: every panel, setting, preset and export.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400&family=Big+Shoulders+Display:wght@600;800;900&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --night: #0d1828; --deep: #091220; --dusk: #18263b; --dusk2: #23344d;
+    --ember: #ff8a2a; --spark: #ffd27a; --ash: #c3cad4; --dim: #8592a3; --bone: #eef1f5;
+    --display: "Big Shoulders Display", "Arial Narrow", sans-serif;
+    --body: "Atkinson Hyperlegible", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html { background: var(--night); scroll-behavior: smooth; scroll-padding-top: 76px; }
+  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+  body { margin: 0; color: var(--ash); font: 400 1.0625rem/1.65 var(--body); -webkit-font-smoothing: antialiased; }
+  a { color: var(--spark); text-underline-offset: .2em; text-decoration-color: rgba(255,210,122,.45); }
+  a:hover { color: var(--bone); text-decoration-color: var(--ember); }
+  :focus-visible { outline: 3px solid var(--spark); outline-offset: 3px; border-radius: 4px; }
+
+  /* ---------- top bar */
+  .bar { position: sticky; top: 0; z-index: 20; background: rgba(9,18,32,.82); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+         border-bottom: 1px solid var(--dusk); }
+  .bar .in { max-width: 1240px; margin: 0 auto; padding: .7rem clamp(1rem, 3vw, 2rem); display: flex; align-items: center; gap: 1.4rem; }
+  .mark { font: 900 1.5rem/1 var(--display); color: var(--bone); text-decoration: none; letter-spacing: .01em; display: flex; align-items: center; gap: .5rem; }
+  .mark svg { width: 20px; height: 26px; }
+  .mark:hover { color: var(--bone); }
+  .bar nav { margin-left: auto; display: flex; gap: 1.2rem; align-items: center; font-weight: 700; font-size: .95rem; }
+  .bar nav a { color: var(--ash); text-decoration: none; }
+  .bar nav a:hover { color: var(--spark); }
+  .ver { font: 700 .8rem/1 var(--body); color: var(--night); background: var(--spark); border-radius: 99px; padding: .3rem .6rem; }
+
+  /* ---------- hero: sparks rise out of an ember bed */
+  .hero { position: relative; overflow: hidden; border-bottom: 1px solid var(--dusk);
+          background: radial-gradient(120% 90% at 70% 130%, rgba(255,120,30,.55) 0%, rgba(255,90,20,.18) 32%, rgba(13,24,40,0) 62%),
+                      radial-gradient(60% 50% at 15% 120%, rgba(255,170,60,.22) 0%, rgba(13,24,40,0) 70%), var(--deep); }
+  .hero canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .hero .in { position: relative; max-width: 1240px; margin: 0 auto; padding: clamp(3.5rem, 9vw, 6.5rem) clamp(1rem, 3vw, 2rem) clamp(2.5rem, 6vw, 4rem); }
+  .hero h1 { margin: 0; font: 900 clamp(3.6rem, 10vw, 7.5rem)/.86 var(--display); color: var(--bone); letter-spacing: -.005em;
+             text-shadow: 0 0 40px rgba(255,138,42,.35); }
+  .hero h1 span { display: block; font-weight: 600; font-size: .4em; color: var(--spark); letter-spacing: .01em; margin-top: .3em; text-shadow: none; }
+  .hero p { max-width: 40rem; font-size: 1.2rem; color: var(--bone); margin: 1.3rem 0 2.2rem; }
+  .jump { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .9rem; max-width: 60rem; }
+  .jump a { position: relative; display: block; min-height: 7.5rem; padding: .9rem 1rem; border-radius: 10px; text-decoration: none; overflow: hidden;
+            background: rgba(9,18,32,.72); border: 1px solid var(--dusk2); color: var(--bone); transition: border-color .2s, transform .2s; }
+  .jump a img { position: absolute; right: -6px; bottom: -10px; width: 92px; height: 92px; object-fit: cover; opacity: .8;
+                -webkit-mask-image: radial-gradient(closest-side, #000 55%, transparent 100%); mask-image: radial-gradient(closest-side, #000 55%, transparent 100%);
+                transition: transform .35s, opacity .35s; }
+  .jump a b { position: relative; display: block; font: 800 1.45rem/1 var(--display); }
+  .jump a span { position: relative; display: block; font-size: .88rem; color: var(--ash); max-width: calc(100% - 78px); margin-top: .35rem; line-height: 1.35; }
+  .jump a:hover { border-color: var(--ember); transform: translateY(-2px); }
+  .jump a:hover img { transform: scale(1.08) rotate(-2deg); opacity: 1; }
+
+  /* ---------- layout */
+  .wrap { max-width: 1240px; margin: 0 auto; padding: 2.5rem clamp(1rem, 3vw, 2rem) 6rem; display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: clamp(2rem, 4vw, 4rem); }
+  .toc { position: sticky; top: 76px; align-self: start; max-height: calc(100vh - 96px); overflow: auto; padding: .2rem .4rem 1rem 0; font-size: .92rem;
+         scrollbar-width: thin; scrollbar-color: var(--dusk2) transparent; }
+  .toc .grp { margin-bottom: .9rem; }
+  .toc a { display: block; color: var(--dim); text-decoration: none; padding: .22rem 0 .22rem .85rem; border-left: 2px solid var(--dusk); line-height: 1.3; }
+  .toc a.ch { font: 800 1.12rem/1.1 var(--display); color: var(--bone); letter-spacing: .01em; padding-top: .35rem; padding-bottom: .35rem; }
+  .toc a:hover { color: var(--bone); border-left-color: var(--dusk2); }
+  .toc a.on { color: var(--spark); border-left-color: var(--ember); }
+  .toc a.ch.on { color: var(--ember); }
+  .toc .grp a:not(.ch) { display: none; }
+  .toc .grp.open a:not(.ch) { display: block; }
+  .toc .tt { display: none; }
+  main { min-width: 0; max-width: 50rem; }
+
+  /* ---------- text */
+  .chapter { padding-top: .5rem; margin-bottom: 4.5rem; }
+  .chapter > h2 { margin: 0 0 1.4rem; font: 900 clamp(2.6rem, 5vw, 3.6rem)/.95 var(--display); color: var(--bone); padding-bottom: .9rem; position: relative; }
+  .chapter > h2 a { color: inherit; text-decoration: none; }
+  .chapter > h2::after { content: ""; position: absolute; left: 0; bottom: 0; width: 100%; height: 2px;
+                         background: linear-gradient(90deg, var(--ember), rgba(255,210,122,.6) 18%, var(--dusk) 45%); }
+  h3 { font: 800 1.85rem/1.05 var(--display); color: var(--bone); margin: 2.8rem 0 .8rem; }
+  h3 .count { font: 700 .9rem/1 var(--body); color: var(--night); background: var(--ember); border-radius: 99px; padding: .2rem .5rem; vertical-align: middle; margin-left: .4rem; }
+  h4 { font: 800 1.35rem/1.1 var(--display); color: var(--spark); margin: 2.2rem 0 .6rem; }
+  h5 { font: 700 1.05rem/1.3 var(--body); color: var(--bone); margin: 1.8rem 0 .5rem; }
+  p { margin: .7rem 0; }
+  strong { color: var(--bone); }
+  ul, ol { padding-left: 1.4rem; }
+  li { margin: .3rem 0; }
+  li::marker { color: var(--ember); font-weight: 700; }
+  code { font: 700 .86em/1 var(--body); color: var(--bone); background: var(--dusk); border: 1px solid var(--dusk2); border-bottom-width: 2px;
+         border-radius: 5px; padding: .14em .42em; white-space: nowrap; }
+  pre { margin: 1rem 0; padding: .8rem 1rem; overflow-x: auto; background: var(--deep); border: 1px solid var(--dusk2); border-radius: 10px; }
+  pre code { background: none; border: 0; padding: 0; white-space: pre; font-weight: 700; color: var(--spark); }
+  hr { border: 0; border-top: 1px solid var(--dusk); margin: 2.5rem 0; }
+
+  .tw { overflow-x: auto; margin: 1rem 0 1.4rem; border: 1px solid var(--dusk); border-radius: 10px; background: rgba(9,18,32,.45); }
+  table { width: 100%; border-collapse: collapse; font-size: .95rem; }
+  th, td { text-align: left; vertical-align: top; padding: .62rem .95rem; border-top: 1px solid var(--dusk); }
+  thead th { border-top: 0; color: var(--spark); font-weight: 700; background: rgba(24,38,59,.6); }
+  td:first-child { color: var(--bone); font-weight: 700; white-space: nowrap; }
+  td:first-child code { white-space: nowrap; }
+  tbody tr { transition: background .15s; }
+  tbody tr:hover { background: rgba(255,138,42,.06); }
+
+  figure { margin: 1.6rem 0 2rem; }
+  figure img, figure video { display: block; width: 100%; height: auto; border-radius: 12px; background: var(--deep);
+                             box-shadow: 0 0 0 1px var(--dusk2), 0 24px 60px -28px rgba(255,138,42,.55); }
+  figcaption { margin-top: .7rem; font-size: .92rem; color: var(--dim); }
+  main img:not(figure img):not(.presets img) { max-width: 100%; border-radius: 10px; }
+
+  .admonition { margin: 1.4rem 0; padding: .9rem 1.1rem; border-radius: 10px; background: rgba(24,38,59,.55); border: 1px solid var(--dusk2);
+                border-left: 4px solid var(--ash); }
+  .admonition.tip { border-left-color: var(--ember); background: linear-gradient(90deg, rgba(255,138,42,.10), rgba(24,38,59,.5) 40%); }
+  .admonition.warning { border-left-color: #ff5a4a; }
+  .admonition-title { margin: 0 0 .3rem; font: 800 1.15rem/1 var(--display); color: var(--bone); letter-spacing: .01em; }
+  .admonition.tip .admonition-title { color: var(--spark); }
+  .admonition p:last-child { margin-bottom: 0; }
+
+  /* ---------- preset gallery */
+  .presets { list-style: none; padding: 0; margin: 1rem 0 1rem; display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 1rem; }
+  .presets li { margin: 0; padding: 0 0 .7rem; border-radius: 12px; background: var(--deep); border: 1px solid var(--dusk); overflow: hidden;
+                transition: transform .25s, box-shadow .25s, border-color .25s; }
+  .presets img { display: block; width: 100%; height: auto; aspect-ratio: 1; transition: transform .4s, filter .4s; filter: saturate(.9); }
+  .presets b { display: block; padding: .55rem .7rem 0; font: 800 1.15rem/1.05 var(--display); color: var(--bone); }
+  .presets span { display: block; padding: .2rem .7rem 0; font-size: .82rem; line-height: 1.35; color: var(--dim); }
+  .presets li:hover { transform: translateY(-4px); border-color: rgba(255,138,42,.6); box-shadow: 0 18px 40px -18px rgba(255,138,42,.6); }
+  .presets li:hover img { transform: scale(1.07); filter: saturate(1.15) brightness(1.08); }
+
+  footer { border-top: 1px solid var(--dusk); background: var(--deep); }
+  footer .in { max-width: 1240px; margin: 0 auto; padding: 1.8rem clamp(1rem, 3vw, 2rem); display: flex; flex-wrap: wrap; gap: 1rem 2rem;
+               justify-content: space-between; font-size: .92rem; color: var(--dim); }
+
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+  @media (max-width: 920px) {
+    .wrap { grid-template-columns: 1fr; padding-top: 1.2rem; }
+    .toc { position: static; max-height: none; border: 1px solid var(--dusk); border-radius: 10px; padding: .6rem .9rem; background: var(--deep); }
+    .toc .tt { display: block; width: 100%; text-align: left; cursor: pointer; background: none; border: 0; padding: 0;
+               font: 800 1.2rem/1.4 var(--display); color: var(--bone); }
+    .toc .tt::after { content: " +"; color: var(--ember); }
+    .toc.open-m .tt::after { content: " \2212"; }
+    .toc:not(.open-m) .grp { display: none; }
+    .toc .grp { margin: .5rem 0 0; }
+    .toc .grp a:not(.ch) { display: none !important; }
+    .jump { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .bar nav .hide-s { display: none; }
+  }
+</style>
+</head>
+<body>
+<header class="bar">
+  <div class="in">
+    <a class="mark" href="../"><svg viewBox="0 0 20 26" aria-hidden="true"><defs><linearGradient id="fl" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0" stop-color="#ff8a2a"/><stop offset="1" stop-color="#ffd27a"/></linearGradient></defs>
+      <path fill="url(#fl)" d="M10 0c1 5 8 8 8 15a8 8 0 0 1-16 0c0-4 2-6 4-8 0 3 1 5 3 5-1-4 0-8 1-12z"/></svg>Turbo Fire</a>
+    <nav aria-label="Site">
+      <a class="hide-s" href="#install">Install</a>
+      <a class="hide-s" href="#presets">Presets</a>
+      <a href="../">Home</a>
+      <a href="https://github.com/JoseConseco/turbo_fire">GitHub</a>
+      <span class="ver">v{{VERSION}}</span>
+    </nav>
+  </div>
+</header>
+
+<div class="hero">
+  <canvas id="sparks" aria-hidden="true"></canvas>
+  <div class="in">
+    <h1>Turbo Fire<span>Documentation</span></h1>
+    <p>Fire, smoke and sparks for Blender, simulated on your graphics card while you watch. Every panel, setting and preset is explained here.</p>
+    <div class="jump">
+      <a href="#install"><b>Install</b><span>Add the repository once, get every update</span><img src="thumbs/CANDLE.png" alt=""></a>
+      <a href="#live"><b>Live GPU Fire</b><span>Start a fire and shape it while it burns</span><img src="thumbs/BONFIRE.png" alt=""></a>
+      <a href="#live-sprite-export"><b>Sprite Export</b><span>Sheets and passes for game engines</span><img src="thumbs/FIREBALL.png" alt=""></a>
+      <a href="#presets"><b>Presets</b><span>All 50, with pictures</span><img src="thumbs/GREEN.png" alt=""></a>
+    </div>
+  </div>
+</div>
+
+<div class="wrap">
+  <nav class="toc" id="toc" aria-label="Contents">
+    <button class="tt" type="button" aria-expanded="false">Contents</button>
+    {{NAV}}
+  </nav>
+  <main id="main">
+    {{CHAPTERS}}
+  </main>
+</div>
+
+<footer>
+  <div class="in">
+    <span>Turbo Fire {{VERSION}}. Free software, GPL 3. Needs Blender 5.2 or newer.</span>
+    <span><a href="../">Turbo Fire home</a> &nbsp; <a href="https://github.com/JoseConseco/turbo_fire/issues">Report a problem</a></span>
+  </div>
+</footer>
+
+<script>
+/* the table of contents follows the reading position */
+(() => {
+  const toc = document.getElementById("toc");
+  const tt = toc.querySelector(".tt");
+  tt.addEventListener("click", () => { const o = toc.classList.toggle("open-m"); tt.setAttribute("aria-expanded", o); });
+  toc.addEventListener("click", e => { if (e.target.closest(".grp a")) { toc.classList.remove("open-m"); tt.setAttribute("aria-expanded", false); } });
+  const links = [...toc.querySelectorAll(".grp a")];
+  const byId = new Map(links.map(a => [a.getAttribute("href").slice(1), a]));
+  const targets = [...document.querySelectorAll("main .chapter, main h3[id]")];
+  let current = null;
+  function update() {
+    let best = null;
+    for (const t of targets) { if (t.getBoundingClientRect().top < 130) best = t; else break; }
+    if (!best || best === current) return;
+    current = best;
+    links.forEach(a => a.classList.remove("on"));
+    toc.querySelectorAll(".grp").forEach(g => g.classList.remove("open"));
+    const chapter = best.closest(".chapter");
+    const chLink = byId.get(chapter.id);
+    if (chLink) { chLink.classList.add("on"); chLink.parentElement.classList.add("open"); }
+    const sub = best.matches("h3") && byId.get(best.id);
+    if (sub) {
+      sub.classList.add("on");
+      const r = sub.getBoundingClientRect(), tr = toc.getBoundingClientRect();
+      if (r.top < tr.top || r.bottom > tr.bottom) toc.scrollTop += r.top - tr.top - tr.height / 3;
+    }
+  }
+  addEventListener("scroll", () => requestAnimationFrame(update), { passive: true });
+  update();
+})();
+
+/* sparks rising out of the ember glow (still when the reader prefers less motion) */
+(() => {
+  const c = document.getElementById("sparks"), x = c.getContext("2d");
+  const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  let w, h, dpr, parts = [], visible = true;
+  function size() {
+    dpr = Math.min(devicePixelRatio || 1, 2);
+    w = c.clientWidth; h = c.clientHeight;
+    c.width = w * dpr; c.height = h * dpr; x.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  function spark(fresh) {
+    const hot = Math.random();
+    return { x: w * (0.25 + Math.random() * 0.75), y: fresh ? h + 10 : Math.random() * h, vy: 30 + Math.random() * 70,
+             sway: Math.random() * 6.28, r: 0.6 + Math.random() * 1.8, life: 0.6 + Math.random() * 0.4, hot };
+  }
+  function draw(dt) {
+    x.clearRect(0, 0, w, h);
+    x.globalCompositeOperation = "lighter";
+    for (const p of parts) {
+      p.y -= p.vy * dt; p.sway += dt * 1.7; p.x += Math.sin(p.sway) * 14 * dt;
+      const t = Math.max(0, Math.min(1, p.y / h));                  // 1 at the bottom, 0 at the top
+      const a = t * p.life;
+      if (p.y < -10 || a < 0.02) Object.assign(p, spark(true));
+      const col = p.hot > 0.7 ? "255,226,160" : "255,150,60";
+      const g = x.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.r * 5);
+      g.addColorStop(0, `rgba(${col},${a})`); g.addColorStop(1, `rgba(${col},0)`);
+      x.fillStyle = g; x.beginPath(); x.arc(p.x, p.y, p.r * 5, 0, 6.283); x.fill();
+    }
+    x.globalCompositeOperation = "source-over";
+  }
+  size();
+  parts = Array.from({ length: Math.round(Math.min(90, w / 14)) }, () => spark(false));
+  addEventListener("resize", size);
+  new IntersectionObserver(e => { visible = e[0].isIntersecting; }).observe(c);
+  if (still) { draw(0); return; }
+  let last = performance.now();
+  (function loop(now) {
+    const dt = Math.min(0.05, (now - last) / 1000); last = now;
+    if (visible) draw(dt);
+    requestAnimationFrame(loop);
+  })(last);
+})();
+</script>
+</body>
+</html>
