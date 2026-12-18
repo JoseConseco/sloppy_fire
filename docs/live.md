@@ -74,7 +74,14 @@ The emitters can move and change shape. Turbo Fire follows armatures, shape keys
 
 #### Control the emitter with Geometry Nodes
 
-An emitter can tell Turbo Fire, point by point, how much fire it gives off, where the gas goes and what colour the smoke is. Give the emitter mesh named attributes, for example with a Geometry Nodes modifier and the `Store Named Attribute` node:
+An emitter can tell Turbo Fire, point by point, how much fire it gives off, where the gas goes and what colour the smoke is.
+
+<video style="width:100%;max-width:1046px" controls muted loop preload="metadata" src="video/gn_explode.mp4"></video>
+*A Geometry Nodes simulation zone blows a sphere apart. Each piece burns out while it flies, its gas leaves at the piece's speed and the blast gives one burst of sparks. `Play Timeline` is on.*
+
+The quickest way: select the emitter and click `Add Emitter Attributes` in the `Emitters` box. It adds the `Turbo Fire Emitter` Geometry Nodes modifier, with an input for each attribute: `Fuel`, `Smoke`, `Heat`, `Particles`, `Velocity` (with `Use Velocity`) and `Color` (with `Use Color`). Plug fields into them: a noise texture, `Scene Time`, a simulation zone. You can also add the same group as a node in your own node tree (`Add > Group > Turbo Fire Emitter`).
+
+It stores these named attributes. You can also store them yourself with the `Store Named Attribute` node:
 
 | Attribute | Type | What it does |
 | --- | --- | --- |
@@ -123,6 +130,18 @@ In both cases the box stays as you made it: `Restart`, presets and `Quality` no 
 | Line Force | Pushes the flow away from a line. A negative `Strength` pulls it in. `Flow` carries the flow along the line, in the direction of the arrow. `Radius` is how far from the line it reaches. |
 | Eddies | Short swirls that appear, drift and fade inside the empty's box. `Most At Once` is how many there are at the same time, and `Life` is how long one lasts. |
 | Vector Field | Moves the flow with the velocities of an `.fga` file, inside the empty's box. `Steer` turns the flow towards the field and never makes it faster than the field. `Push` keeps speeding the flow up along the field. If the field looks scrambled, try `Z Fastest`. |
+
+**Blender force fields.** The live fire also follows Blender's own force fields: `Wind`, `Vortex`, `Force`, `Turbulence` and `Drag`. Add them from `Add > Force Field`, or with the buttons in the second row under `Add Force`; the buttons put the field in the middle of the box. Move, turn, parent and keyframe them like any object. The panel shows their main settings; all of them are in the `Physics` properties.
+
+| Field | What it does in the fire |
+| --- | --- |
+| Wind | Blows along the field's blue (Z) arrow. With `Shape: Plane` the falloff counts from that plane. |
+| Vortex | Swirls the gas around the field's Z axis. A negative `Strength` turns the other way. |
+| Force | Pushes the gas away from the field's centre. A negative `Strength` pulls it in. |
+| Turbulence | A fixed 3D noise of pushes. `Size` is the size of the noise, `Seed` gives another pattern. |
+| Drag | Slows the gas down inside its reach: `Linear` and `Quadratic`. |
+
+`Strength` is in metres per second squared. With `Flow` above 0, `Strength` is a speed instead: the gas is steered to that speed, and `Flow` sets how quickly. `Falloff Power`, `Min Distance` and `Max Distance` work as in Blender. With `Falloff: Tube` the distance counts from the Z axis. The fire uses up to 8 fields.
 
 **Colliders.** Select the meshes that should block the fire, then select the fire box last, and click `Use Selected as Colliders`. Fire and smoke flow around them. Particles bounce off them. Click `X` to remove all colliders.
 

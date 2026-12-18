@@ -34,7 +34,11 @@ struct TFForces {
   vec4 lf[8];      // x: flow along the line (voxels / s^2)
   vec4 ec[16];     // eddy centre (voxels), w: radius (voxels)
   vec4 ea[16];     // eddy axis, w: strength now (voxels / s^2)
-  vec4 cnt;        // x: line forces, y: eddies
+  vec4 cnt;        // x: line forces, y: eddies, z: Blender force fields, w: voxels per metre
+  vec4 bp[8];      // Blender force field: centre (voxels), w: kind (1 force, 2 wind, 3 vortex, 4 turbulence, 5 drag)
+  vec4 bx[8];      // its Z axis (voxel space, unit), w: strength (voxels / s^2; drag: linear per second)
+  vec4 bf[8];      // x: falloff power, y: max distance (voxels, 0: none), z: min distance (voxels), w: flow (per second)
+  vec4 bs[8];      // x: shape (0 point, 1 plane, 2 tube), y: turbulence size (voxels), z: seed, w: drag quadratic (per voxel)
 };
 """
 
@@ -130,6 +134,28 @@ void main(){
     vec3 t = cross(F.ea[i].xyz, r);
     float fall = sin(3.14159 * d / R);                  // 0 at the centre and the rim, strongest between
     a += normalize(t + vec3(1e-6)) * F.ea[i].w * fall;
+  }
+  for (int i = 0; i < 8; i++) {                       // Blender force fields (Wind, Vortex, Force, Turbulence, Drag)
+    if (float(i) >= F.cnt.z) break;
+    int kind = int(F.bp[i].w + 0.5);
+    vec3 ax = F.bx[i].xyz, r = p - F.bp[i].xyz;
+    float along = dot(r, ax);
+    int shape = int(F.bs[i].x + 0.5);
+    float d = shape == 1 ? abs(along) : shape == 2 ? length(r - ax * along) : length(r);
+    if (F.bf[i].y > 0.0 && d > F.bf[i].y) continue;
+    float dmin = F.bf[i].z;                             // Blender's falloff: (1 + distance - min distance)^-power, in metres
+    float fall = d < dmin ? 1.0 : pow(1.0 + (d - dmin) / F.cnt.w, -F.bf[i].x);
+    float st = F.bx[i].w * fall;
+    vec3 f = vec3(0.0);
+    if (kind == 1) f = r / max(length(r), 1e-3) * st;                                  // force: away from the centre (negative: pulls)
+    else if (kind == 2) f = ax * st;                                                   // wind: along its Z axis
+    else if (kind == 3) { vec3 t = cross(ax, r); f = t / max(length(t), 1e-3) * st; } // vortex: around its Z axis
+    else if (kind == 4) {                                                              // turbulence: a fixed 3D noise
+      vec3 q = r / max(F.bs[i].y, 1e-3) + F.bs[i].z;
+      f = (vec3(noise(q), noise(q + 31.7), noise(q + 57.3)) * 2.0 - 1.0) * st;
+    } else if (kind == 5) { a -= v.xyz * fall * (F.bx[i].w + F.bs[i].w * length(v.xyz)); continue; }   // drag
+    if (F.bf[i].w > 0.0) a += (f - v.xyz) * min(F.bf[i].w * fall, 1.0 / max(dt, 1e-4));   // flow: steer the gas to that speed
+    else a += f;
   }
   if (F.vfp.x > 0.5) {                                // vector field: steer towards its velocity, and / or push along it
     vec3 u = (F.vf * vec4(p, 1.0)).xyz;
@@ -1297,14 +1323,15 @@ class LiveSim:
     def _ext_forces(self, s, dt):
         """Force objects of the scene (Line Force, Eddies, Vector Field) -> one pass: vel -> vel2. False: none"""
         objs = [o for o in bpy.context.scene.objects if o.type == "EMPTY" and o.turbo_fire_force.kind != "NONE" and o.visible_get()]
-        if not objs:
+        bfields = [o for o in bpy.context.scene.objects if _blender_field(o) and o.visible_get()][:8]
+        if not objs and not bfields:
             return False
         domain = bpy.data.objects[self.domain_name]
         vs = self.voxel_size() * max(domain.matrix_world.to_scale())            # metres per voxel
         vox = 1.0 / min(vs)
         to_vox = (Matrix.Diagonal((*(self.Nf[i] / self.bsize[i] for i in range(3)), 1.0)) @ Matrix.Translation(-self.bmin)
                   @ domain.matrix_world.inverted())                             # world -> voxels
-        d = np.zeros(16 * 2 + 4 + 8 * 3 * 4 + 16 * 2 * 4 + 4, np.float32)
+        d = np.zeros(16 * 2 + 4 + 8 * 3 * 4 + 16 * 2 * 4 + 4 + 8 * 4 * 4, np.float32)
         o_la, o_lb, o_lf, o_ec, o_ea = 36, 36 + 32, 36 + 64, 36 + 96, 36 + 96 + 64
         o_cnt = o_ea + 64
         nl = ne = 0
@@ -1340,8 +1367,21 @@ class LiveSim:
                     d[0:16] = [vf[r][c] for c in range(4) for r in range(4)]
                     d[16:32] = [vfm[r][c] for c in range(4) for r in range(4)]
                     d[32:36] = (1.0, f.steer, f.push, f.strength)
-        d[o_cnt:o_cnt + 2] = (nl, ne)
-        if not (nl or ne or field is not None):
+        o_bp = o_cnt + 4
+        o_bx, o_bf, o_bs = o_bp + 32, o_bp + 64, o_bp + 96
+        for i, o in enumerate(bfields):
+            fd, m = o.field, o.matrix_world
+            kind = BLENDER_FIELDS[fd.type]
+            ax = (to_vox.to_3x3() @ (m.to_3x3() @ Vector((0.0, 0.0, 1.0)))).normalized()
+            strength = fd.linear_drag if kind == 5 else fd.strength * vox
+            d[o_bp + i * 4:o_bp + i * 4 + 4] = (*(to_vox @ m.translation), kind)
+            d[o_bx + i * 4:o_bx + i * 4 + 4] = (*ax, strength)
+            d[o_bf + i * 4:o_bf + i * 4 + 4] = (fd.falloff_power, fd.distance_max * vox if fd.use_max_distance else 0.0,
+                                                fd.distance_min * vox if fd.use_min_distance else 0.0, fd.flow if kind != 5 else 0.0)
+            shape = 2.0 if fd.falloff_type == "TUBE" else 1.0 if fd.shape == "PLANE" else 0.0
+            d[o_bs + i * 4:o_bs + i * 4 + 4] = (shape, max(fd.size, 1e-3) * vox, (fd.seed % 97) * 7.31, fd.quadratic_drag / vox if kind == 5 else 0.0)
+        d[o_cnt:o_cnt + 4] = (nl, ne, len(bfields), vox)
+        if not (nl or ne or bfields or field is not None):
             return False
         ubo = _UBOS.get(("forces", self.domain_name))
         if ubo is None:
@@ -2486,6 +2526,37 @@ class TURBOFIRE_PT_force(bpy.types.Panel):
         _draw_force(self.layout, context.object)
 
 
+# Blender's own force field objects (Add > Force Field) the live fire follows, -> kind in the shader
+BLENDER_FIELDS = {"FORCE": 1, "WIND": 2, "VORTEX": 3, "TURBULENCE": 4, "DRAG": 5}
+
+
+def _blender_field(o):
+    fd = getattr(o, "field", None)
+    return fd is not None and fd.type in BLENDER_FIELDS and not o.get(LIVE_TAG)
+
+
+def _draw_blender_field(layout, ob):
+    fd = ob.field
+    col = layout.column()
+    col.use_property_split = True
+    col.use_property_decorate = False
+    if fd.type == "DRAG":
+        col.prop(fd, "linear_drag", text="Linear")
+        col.prop(fd, "quadratic_drag", text="Quadratic")
+    else:
+        col.prop(fd, "strength")
+        col.prop(fd, "flow")
+        if fd.type == "TURBULENCE":
+            col.prop(fd, "size")
+            col.prop(fd, "seed")
+    col.prop(fd, "falloff_power", text="Falloff Power")
+    row = col.row(heading="Max Distance")
+    row.prop(fd, "use_max_distance", text="")
+    sub = row.row()
+    sub.active = fd.use_max_distance
+    sub.prop(fd, "distance_max", text="")
+
+
 def _draw_force(layout, ob):
     f = ob.turbo_fire_force
     col = layout.column()
@@ -2504,6 +2575,116 @@ def _draw_force(layout, ob):
             col.prop(f, p)
         if f.filepath and _field_texture(f) is None:
             col.label(text="The file can't be read (see the console)", icon="ERROR")
+
+
+EMITTER_GROUP = "Turbo Fire Emitter"
+
+
+def emitter_group():
+    """The 'Turbo Fire Emitter' Geometry Nodes group: one node that stores every tf_ attribute from its inputs
+    (fields: plug noise, Scene Time, a simulation zone... into them). Made once per file"""
+    ng = bpy.data.node_groups.get(EMITTER_GROUP)
+    if ng is not None and ng.bl_idname == "GeometryNodeTree":
+        return ng
+    ng = bpy.data.node_groups.new(EMITTER_GROUP, "GeometryNodeTree")
+    ng.description = "Stores the attributes Turbo Fire reads from an emitter: how much fuel, smoke, heat and sparks each point gives off, its gas velocity and smoke colour"
+    ng.is_modifier = True
+    io = ng.interface
+    io.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+    io.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    specs = (("Fuel", "NodeSocketFloat", 1.0, "Fuel given off here (1 = the panel's Fuel, 0 = none)"),
+             ("Smoke", "NodeSocketFloat", 1.0, "Smoke given off here (1 = the panel's amount)"),
+             ("Heat", "NodeSocketFloat", 1.0, "Heat given off here (1 = the panel's amount)"),
+             ("Particles", "NodeSocketFloat", 1.0, "Sparks / embers born here (1 = the particle Rate, 0 = none)"),
+             ("Use Velocity", "NodeSocketBool", False, "The gas leaves each point with Velocity"),
+             ("Velocity", "NodeSocketVector", (0.0, 0.0, 2.0), "Metres per second, in the object's axes"),
+             ("Use Color", "NodeSocketBool", False, "The smoke takes Color"),
+             ("Color", "NodeSocketColor", (1.0, 0.4, 0.1, 1.0), "Colour of the smoke given off here"))
+    for name, typ, dflt, desc in specs:
+        it = io.new_socket(name, in_out="INPUT", socket_type=typ)
+        it.default_value = dflt
+        it.description = desc
+        if typ == "NodeSocketFloat":
+            it.min_value = 0.0
+    N, L = ng.nodes, ng.links
+    gin, gout = N.new("NodeGroupInput"), N.new("NodeGroupOutput")
+    gin.location, gout.location = (-900, 0), (1300, 0)
+    geo = gin.outputs["Geometry"]
+    x = -600
+    for attr, sock, dtype, switch in (("tf_fuel", "Fuel", "FLOAT", None), ("tf_smoke", "Smoke", "FLOAT", None), ("tf_heat", "Heat", "FLOAT", None),
+                                      ("tf_particles", "Particles", "FLOAT", None), ("tf_velocity", "Velocity", "FLOAT_VECTOR", "Use Velocity"),
+                                      ("tf_color", "Color", "FLOAT_COLOR", "Use Color")):
+        st = N.new("GeometryNodeStoreNamedAttribute")
+        st.location, st.label = (x, 0), attr
+        st.data_type, st.domain = dtype, "POINT"
+        st.inputs["Name"].default_value = attr
+        L.new(geo, st.inputs["Geometry"])
+        L.new(gin.outputs[sock], st.inputs["Value"])
+        if switch:                                         # stored only when asked: a stored velocity / colour always counts
+            sw = N.new("GeometryNodeSwitch")
+            sw.input_type = "GEOMETRY"
+            sw.location = (x + 180, -220)
+            L.new(gin.outputs[switch], sw.inputs["Switch"])
+            L.new(geo, sw.inputs["False"])
+            L.new(st.outputs["Geometry"], sw.inputs["True"])
+            geo = sw.outputs[0]
+            x += 360
+        else:
+            geo = st.outputs["Geometry"]
+            x += 200
+    L.new(geo, gout.inputs["Geometry"])
+    return ng
+
+
+class TURBOFIRE_OT_live_emitter_nodes(bpy.types.Operator):
+    bl_idname = "turbo_fire.live_emitter_nodes"
+    bl_label = "Add Emitter Attributes"
+    bl_description = ("Add the 'Turbo Fire Emitter' Geometry Nodes modifier to the selected emitters: fuel, smoke, heat, sparks, velocity "
+                      "and colour per point. Plug fields into it, or use it as a node in your own node tree (Add > Group)")
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        return any(o.type in ("MESH", "CURVE", "FONT") and not o.get(LIVE_TAG) for o in context.selected_objects)
+
+    def execute(self, context):
+        ng = emitter_group()
+        n = 0
+        for o in context.selected_objects:
+            if o.type not in ("MESH", "CURVE", "FONT") or o.get(LIVE_TAG):
+                continue
+            if any(m.type == "NODES" and m.node_group == ng for m in o.modifiers):
+                continue
+            o.modifiers.new(EMITTER_GROUP, "NODES").node_group = ng
+            n += 1
+        self.report({"INFO"}, "Added to %d object(s)" % n)
+        return {"FINISHED"}
+
+
+class TURBOFIRE_OT_live_add_field(bpy.types.Operator):
+    bl_idname = "turbo_fire.live_add_field"
+    bl_label = "Add Force Field"
+    bl_description = "Add one of Blender's force fields in the middle of the fire's box. The live fire follows Wind, Vortex, Force, Turbulence and Drag fields"
+    bl_options = {"REGISTER", "UNDO"}
+    kind: bpy.props.EnumProperty(items=[(k, k.title(), "") for k in BLENDER_FIELDS])
+
+    def execute(self, context):
+        domain = find_live_domain(context)
+        loc = domain.matrix_world @ (sum((Vector(c) for c in domain.bound_box), Vector()) / 8.0) if domain else context.scene.cursor.location
+        if context.object and context.object.mode != "OBJECT":
+            bpy.ops.object.mode_set(mode="OBJECT")
+        bpy.ops.object.effector_add(type=self.kind, location=loc)
+        ob = context.active_object
+        if self.kind == "WIND":                                 # blow sideways (+X), not up into the fire
+            ob.rotation_euler = (0.0, math.radians(90.0), 0.0)
+            ob.field.strength = 4.0
+        elif self.kind == "VORTEX":
+            ob.field.strength = 6.0
+        elif self.kind == "TURBULENCE":
+            ob.field.strength, ob.field.size = 6.0, 0.5
+        elif self.kind == "DRAG":
+            ob.field.linear_drag = 1.0
+        return {"FINISHED"}
 
 
 class TURBOFIRE_OT_live_step(bpy.types.Operator):
@@ -3765,16 +3946,27 @@ class TURBOFIRE_PT_live_forces(_LiveSub, bpy.types.Panel):
                 if names:
                     box.label(text="Uses " + ", ".join(names), icon="GEOMETRY_NODES")
         box.operator(TURBOFIRE_OT_live_emitters.bl_idname, icon="ADD")
+        box.operator(TURBOFIRE_OT_live_emitter_nodes.bl_idname, icon="GEOMETRY_NODES")
         self.layout.label(text="Add Force:")
         row = self.layout.row(align=True)
         for k, t, i in (("LINE", "Line", "FORCE_FORCE"), ("EDDIES", "Eddies", "FORCE_VORTEX"), ("FIELD", "Field", "FORCE_MAGNETIC")):
             row.operator(TURBOFIRE_OT_live_add_force.bl_idname, text=t, icon=i).kind = k
+        row = self.layout.grid_flow(row_major=True, columns=3, even_columns=True, align=True)
+        for k, t, i in (("WIND", "Wind", "FORCE_WIND"), ("VORTEX", "Vortex", "FORCE_VORTEX"), ("FORCE", "Force", "FORCE_FORCE"),
+                        ("TURBULENCE", "Turbulence", "FORCE_TURBULENCE"), ("DRAG", "Drag", "FORCE_DRAG")):
+            row.operator(TURBOFIRE_OT_live_add_field.bl_idname, text=t, icon=i).kind = k
         forces = [o for o in context.scene.objects if o.type == "EMPTY" and o.turbo_fire_force.kind != "NONE"]
+        bfields = [o for o in context.scene.objects if _blender_field(o)]
         for o in forces:
             box = self.layout.box()
             box.label(text=o.name, icon="FORCE_FORCE")
-            if o == context.active_object or len(forces) <= 2:
+            if o == context.active_object or len(forces) + len(bfields) <= 2:
                 _draw_force(box, o)
+        for k, o in enumerate(bfields):
+            box = self.layout.box()
+            box.label(text=o.name + ("" if k < 8 else "  (only 8 are used)"), icon="FORCE_" + o.field.type)
+            if o == context.active_object or len(forces) + len(bfields) <= 2:
+                _draw_blender_field(box, o)
 
 
 class TURBOFIRE_PT_live_look(_LiveSub, bpy.types.Panel):
@@ -4171,7 +4363,7 @@ PARTICLE_PROPS = ("live_particles", "live_particle_rate", "live_particle_speed",
 # an extra particle system: the same settings (and names) as the main one, so one code path serves both
 TurboFireParticles = type("TurboFireParticles", (bpy.types.PropertyGroup,), {"__annotations__": {k: LIVE_PROPS[k] for k in PARTICLE_PROPS}})
 
-classes = (TurboFireForce, TURBOFIRE_GGT_domain_box, TURBOFIRE_OT_live_add_force, TURBOFIRE_PT_force, TURBOFIRE_OT_live_start, TURBOFIRE_OT_live_play, TURBOFIRE_OT_live_step, TURBOFIRE_OT_live_render_sun, TURBOFIRE_OT_live_fit_box, TURBOFIRE_OT_live_pause_all, TURBOFIRE_OT_live_reset, TURBOFIRE_OT_live_remove, TURBOFIRE_OT_live_bake, TURBOFIRE_OT_live_emitters,
+classes = (TurboFireForce, TURBOFIRE_GGT_domain_box, TURBOFIRE_OT_live_add_force, TURBOFIRE_OT_live_add_field, TURBOFIRE_OT_live_emitter_nodes, TURBOFIRE_PT_force, TURBOFIRE_OT_live_start, TURBOFIRE_OT_live_play, TURBOFIRE_OT_live_step, TURBOFIRE_OT_live_render_sun, TURBOFIRE_OT_live_fit_box, TURBOFIRE_OT_live_pause_all, TURBOFIRE_OT_live_reset, TURBOFIRE_OT_live_remove, TURBOFIRE_OT_live_bake, TURBOFIRE_OT_live_emitters,
            TURBOFIRE_OT_live_colliders, TURBOFIRE_PT_live, TURBOFIRE_PT_live_sim, TURBOFIRE_PT_live_forces, TURBOFIRE_PT_live_look, TURBOFIRE_PT_live_glow,
            TURBOFIRE_PT_live_filters, TURBOFIRE_OT_live_psystem, TURBOFIRE_OT_live_restore_preset, TURBOFIRE_OT_live_frame, TURBOFIRE_PT_live_particles, TURBOFIRE_PT_live_advanced)
 
