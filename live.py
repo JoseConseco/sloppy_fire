@@ -3944,7 +3944,8 @@ CLOUDY = dict(live_fuel=1.0, live_burn_rate=0.5, live_buoyancy=5.0, live_vortici
               live_emit_duration=1.5, live_turbulence=1.0, live_turbulence_size=4.0, live_width=2.0, live_height=2.5, live_dissipation=0.08)
 # puffy clouds: a cluster of puffs with a flat base, a short emission, no weight and little lift: the puffs swell into billows
 PUFFY = dict(CLOUDY, emitter="PUFFS", live_smoke_weight=0.0, live_buoyancy=0.6, live_emit_duration=0.4, live_expansion=2.0, live_vorticity=0.2,
-             live_turbulence=2.5, live_turbulence_size=2.0, live_sharpness=1.0, live_smoke_density=2.5)
+             live_turbulence=2.5, live_turbulence_size=2.0, live_sharpness=1.0, live_smoke_density=2.5,
+             live_width=3.0, live_height=3.0)                   # room to swell: the puffs don't reach the walls
 LIQUID = dict(live_fuel=0.5, live_burn_rate=0.3, live_buoyancy=0.0, live_vorticity=1.0, live_flame_vorticity=0.0, live_cooling=6.0,
               live_smoke_amount=6.0, live_brightness=0.0, live_smoke_density=2.5, live_smoke_weight=250.0, live_width=6.0, live_height=6.0, live_dissipation=0.08)
 
