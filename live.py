@@ -313,7 +313,7 @@ void main(){
         samplers=[("vel", "FLOAT_3D"), ("scal", "FLOAT_3D"), ("mask", "FLOAT_3D"), ("hat", "FLOAT_3D"), ("solid", "FLOAT_3D"),
                   ("trail", "FLOAT_3D")],
         images=[("dst", "RGBA32F", "WRITE")],
-        consts=[("VEC3", "N"), ("FLOAT", "dt"), ("VEC4", "emit"), ("VEC4", "burn"), ("FLOAT", "sharp"), ("VEC4", "trl"), ("FLOAT", "revert")],
+        consts=[("VEC3", "N"), ("FLOAT", "dt"), ("VEC4", "emit"), ("VEC4", "burn"), ("FLOAT", "sharp"), ("VEC4", "trl"), ("FLOAT", "revert"), ("FLOAT", "diss")],
         src="""
 // emit = (fuel amount, emit temperature, smoke amount at emitter, time)
 // burn = (burn rate, heat released, smoke from burning, cooling)
@@ -355,7 +355,7 @@ void main(){
   s.z -= b;
   s.y += b * burn.y;
   s.y *= exp(-burn.w * dt);                         // cooling
-  s.x = (s.x + b * burn.z) * exp(-0.08 * dt);       // smoke thins out slowly
+  s.x = (s.x + b * burn.z) * exp(-diss * dt);       // smoke fades: low keeps billows, high leaves thin wisps
   float f = smoothstep(0.0, 0.25, s.z) * smoothstep(0.25, 0.8, s.y);  // flames: where fuel burns
   s.w = max(s.w * exp(-10.0 * dt), f);
   if (texelFetch(solid, c, 0).r > 0.5) s = vec4(0.0);   // nothing inside colliders
@@ -1313,7 +1313,7 @@ class LiveSim:
         trl = (1.0 if trail else 0.0, 0.0, 0.0, 0.0)
         D(self._run("advect_scal", samplers=[("vel", "vel2"), ("scal", "scal"), ("mask", "mask"), ("hat", "hat"), ("solid", "solid"),
                                               ("trail", "trail" if trail else "mask")],
-                    images=[("dst", "scal2")], N=N, dt=dt, sharp=s.live_sharpness, trl=trl, revert=1.0 if s.live_limiter == "REVERT" else 0.0, emit=(s.live_fuel * on, on, 0.08 * s.live_smoke_amount * on, self.time), burn=(s.live_burn_rate, 0.6, 0.25 * s.live_smoke_amount, s.live_cooling)), *g)
+                    images=[("dst", "scal2")], N=N, dt=dt, sharp=s.live_sharpness, trl=trl, revert=1.0 if s.live_limiter == "REVERT" else 0.0, diss=s.live_dissipation, emit=(s.live_fuel * on, on, 0.08 * s.live_smoke_amount * on, self.time), burn=(s.live_burn_rate, 0.6, 0.25 * s.live_smoke_amount, s.live_cooling)), *g)
         D(self._run("curl", samplers=[("vel", "vel2")], images=[("dst", "crl")], N=N), *g)
         D(self._run("forces", samplers=[("vel", "vel2"), ("scal", "scal2"), ("crl", "crl"), ("mask", "mask")], images=[("dst", "vel")],
                     N=N, dt=dt, frc=(s.live_buoyancy * scale, s.live_smoke_weight * scale, s.live_vorticity * scale, s.live_flame_vorticity * scale),
@@ -2940,7 +2940,7 @@ BASE = dict(live_fuel=1.0, live_burn_rate=1.6, live_buoyancy=12.0, live_vorticit
             live_smoke_amount=1.0, live_brightness=0.6, live_smoke_density=0.5, live_expansion=0.0, live_emit_duration=0.0,
             live_flame_color=(1.0, 0.38, 0.05), live_width=1.5, live_height=4.0, live_wind=(0.0, 0.0, 0.0), live_turbulence=0.0,
             live_turbulence_size=8.0, live_jet=(0.0, 0.0, 0.0), live_emit_from="SURFACE", live_particles="NONE",
-            live_smoke_color=(0.42, 0.41, 0.4), live_smoke_weight=2.0, live_drag=0.0)
+            live_smoke_color=(0.42, 0.41, 0.4), live_smoke_weight=2.0, live_drag=0.0, live_dissipation=0.08)
 ORANGE, DEEP, YELLOW = (1.0, 0.38, 0.05), (1.0, 0.28, 0.03), (1.0, 0.55, 0.15)
 BLUE, GREEN, PURPLE, CYAN = (0.15, 0.45, 1.0), (0.3, 1.0, 0.15), (0.7, 0.2, 1.0), (0.2, 0.9, 1.0)
 EXPLODE = dict(live_fuel=2.5, live_burn_rate=0.7, live_buoyancy=10.0, live_vorticity=4.0, live_flame_vorticity=8.0, live_cooling=0.6,
@@ -3354,7 +3354,7 @@ class TURBOFIRE_PT_live_sim(_LiveSub, bpy.types.Panel):
             layout = layout.column()
             layout.active = False
         layout.prop(s, p)
-    props = ("live_resolution", "live_width", "live_height", "live_follow", "live_follow_object", "live_fit_path", "live_emit_from", "live_fuel", "live_burn_rate", "live_buoyancy", "live_smoke_weight", "live_drag", "live_vorticity",
+    props = ("live_resolution", "live_width", "live_height", "live_follow", "live_follow_object", "live_fit_path", "live_emit_from", "live_fuel", "live_burn_rate", "live_buoyancy", "live_smoke_weight", "live_drag", "live_dissipation", "live_vorticity",
              "live_flame_vorticity", "live_cooling", "live_smoke_amount", "live_expansion", "live_emit_duration", "live_sharpness", "live_limiter")
 
 
@@ -3584,6 +3584,8 @@ LIVE_PROPS = dict(
     live_buoyancy=bpy.props.FloatProperty(name="Buoyancy", description="How fast hot gas rises", default=12.0, min=0.0, soft_max=60.0),
     live_smoke_weight=bpy.props.FloatProperty(name="Weight", description="How fast thick smoke sinks. High with no Buoyancy: a heavy fluid that falls and pools, "
                                               "like ink in water or a liquid", default=2.0, min=0.0, soft_max=400.0),
+    live_dissipation=bpy.props.FloatProperty(name="Dissipation", description="How fast smoke fades away (per second). Low: thick billows that pile up. "
+                                             "High: only fresh smoke stays, thin and wispy", default=0.08, min=0.0, soft_max=3.0),
     live_drag=bpy.props.FloatProperty(name="Drag", description="Slows every motion down: thick, slow fluids like honey or mud. 0 = none",
                                       default=0.0, min=0.0, soft_max=10.0),
     live_vorticity=bpy.props.FloatProperty(name="Vorticity", description="Small swirls in the smoke", default=2.0, min=0.0, soft_max=20.0),

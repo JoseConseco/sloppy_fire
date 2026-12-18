@@ -59,6 +59,7 @@ The line under the buttons shows the grid size and the step count.
 | Buoyancy | How fast hot gas rises. |
 | Weight | How fast thick smoke sinks. A high `Weight` with no `Buoyancy` makes a heavy fluid that falls and pools on the floor of the box: ink in water, pours, lava. The Liquids presets work this way. |
 | Drag | Slows every motion down, for thick fluids like honey or mud. |
+| Dissipation | How fast smoke fades away. Low keeps thick billows that pile up. High leaves only fresh smoke: thin and wispy. |
 | Vorticity | Small swirls in the smoke. |
 | Flame Swirl | Extra swirls inside the flames. |
 | Cooling | How fast the gas cools. More cooling gives shorter flames. |
