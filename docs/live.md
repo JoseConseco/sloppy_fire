@@ -58,6 +58,9 @@ The line under the buttons shows the grid size and the step count.
 | Dissipation | How fast smoke fades away. Low keeps thick billows that pile up. High leaves only fresh smoke: thin and wispy. |
 | Vorticity | Small swirls in the smoke. |
 | Flame Swirl | Extra swirls inside the flames. |
+| Shredding | Fast, small gusts in the hot gas only: they tear the flames into narrower, ragged tongues. 0 is off. Try it with a lower `Flame Swirl`. |
+| Shred From Heat, Shred Heat Range | How hot the gas must be before shredding starts, and over how much heat it grows to full strength. |
+| Shred Size | The size of the gusts. Small gives fine, torn edges. |
 | Cooling | How fast the gas cools. More cooling gives shorter flames. |
 | Flame Life | How long a flame keeps glowing after its fuel has burnt. Longer gives taller tongues. |
 | Smoke Amount | How much smoke the fire makes. |

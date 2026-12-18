@@ -463,9 +463,10 @@ void main(){
     "forces": dict(
         samplers=[("vel", "FLOAT_3D"), ("scal", "FLOAT_3D"), ("crl", "FLOAT_3D"), ("mask", "FLOAT_3D"), ("emv", "FLOAT_3D")],
         images=[("dst", "RGBA32F", "WRITE")],
-        consts=[("VEC3", "N"), ("FLOAT", "dt"), ("VEC4", "frc"), ("VEC4", "wind"), ("VEC4", "turb"), ("VEC4", "jet"), ("FLOAT", "attr")],
+        consts=[("VEC3", "N"), ("FLOAT", "dt"), ("VEC4", "frc"), ("VEC4", "wind"), ("VEC4", "turb"), ("VEC4", "jet"), ("FLOAT", "attr"),
+                ("VEC4", "shred")],
         src="""
-// frc = (buoyancy, smoke weight, vorticity, flame vorticity)
+// frc = (buoyancy, smoke weight, vorticity, flame vorticity); shred = (strength, from heat, heat range, size in voxels)
 // wind = (wind xyz in voxels/s, pull per second); turb = (strength, size in voxels, time, unused); jet = (velocity xyz, on)
 float W(ivec3 c) { return texelFetch(crl, clamp(c, ivec3(0), ivec3(N) - 1), 0).w; }
 void main(){
@@ -484,6 +485,11 @@ void main(){
   vec3 tp = vec3(c) / max(turb.y, 1.0) + vec3(0.0, 0.0, -turb.z * 0.7);
   vec3 tn = vec3(noise(tp), noise(tp + 31.7), noise(tp + 71.3)) * 2.0 - 1.0;
   vec3 tf = tn * turb.x * clamp(s.x + s.y, 0.0, 1.0);
+  if (shred.x > 0.0) {                                // shredding: fast, small noise in the hot gas only: tears flames into tongues
+    float hm = smoothstep(shred.y, shred.y + max(shred.z, 1e-3), s.y);
+    vec3 sp = vec3(c) / max(shred.w, 0.5) + vec3(0.0, 0.0, -turb.z * 3.0);
+    tf += (vec3(noise(sp), noise(sp + 13.1), noise(sp + 47.9)) * 2.0 - 1.0) * shred.x * hm;
+  }
   v += dt * (vec3(0.0, 0.0, up) + conf + tf);
   v.xy += (wind.xy - v.xy) * min(1.0, wind.w * dt);  // the wind slowly takes the gas along
   // jet: the fuel stream carries the jet's momentum, so the flow is pulled to the jet velocity wherever fuel is
@@ -1715,7 +1721,8 @@ class LiveSim:
         D(self._run("forces", samplers=[("vel", "vel2"), ("scal", "scal2"), ("crl", "crl"), ("mask", mk), ("emv", "emv" if attr else "mask")], images=[("dst", "vel")],
                     N=N, dt=dt, frc=(s.live_buoyancy * scale, s.live_smoke_weight * scale, s.live_vorticity * scale, s.live_flame_vorticity * scale),
                     wind=(*amb, 0.5), turb=(s.live_turbulence * scale * 4.0, s.live_turbulence_size * max(N) / 64.0, self.time, 0.0),
-                    jet=(*jet, 1.0 if any(s.live_jet) else 0.0), attr=1.0 if attr else 0.0), *g)
+                    jet=(*jet, 1.0 if any(s.live_jet) else 0.0), attr=1.0 if attr else 0.0,
+                    shred=(s.live_shredding * scale * 4.0, s.live_shred_heat, s.live_shred_width, s.live_shred_size * max(N) / 64.0)), *g)
         if self._ext_forces(s, dt):
             self.tex["vel"], self.tex["vel2"] = self.tex["vel2"], self.tex["vel"]
         D(self._run("divergence", samplers=[("vel", "vel"), ("scal", "scal2")], images=[("dst", "div")], N=N, expansion=s.live_expansion * 2.0), *g)   # a rate per second: the same at any resolution (as at 128 before)
@@ -3968,7 +3975,8 @@ BASE = dict(live_flame_life=0.3, live_sharpness=1.0, live_fuel=1.0, live_burn_ra
             live_flame_color=(1.0, 0.38, 0.05), live_width=1.5, live_height=4.0, live_wind=(0.0, 0.0, 0.0), live_turbulence=0.0,
             live_turbulence_size=8.0, live_jet=(0.0, 0.0, 0.0), live_emit_from="SURFACE", live_particles="NONE",
             live_smoke_color=(0.42, 0.41, 0.4), live_smoke_weight=2.0, live_drag=0.0, live_dissipation=1.0,
-            live_emit_noise=1.0, live_emit_noise_size=1.0, live_emit_noise_speed=1.0, live_bursts=1, live_burst_gap=0.6, live_burst_random=0.5)
+            live_emit_noise=1.0, live_emit_noise_size=1.0, live_emit_noise_speed=1.0, live_bursts=1, live_burst_gap=0.6, live_burst_random=0.5,
+            live_shredding=0.0, live_shred_heat=0.3, live_shred_width=0.5, live_shred_size=2.0)
 ORANGE, DEEP, YELLOW = (1.0, 0.38, 0.05), (1.0, 0.28, 0.03), (1.0, 0.55, 0.15)
 BLUE, GREEN, PURPLE, CYAN = (0.15, 0.45, 1.0), (0.3, 1.0, 0.15), (0.7, 0.2, 1.0), (0.2, 0.9, 1.0)
 # explosions: the fuel burns for a moment inside a growing shell of dark smoke; the Inferno ramp shows the fire's structure
@@ -4540,6 +4548,9 @@ class TURBOFIRE_PT_live_sim(_LiveSub, bpy.types.Panel):
         super().draw(context)
 
     def draw_prop(self, context, layout, s, p):
+        if p in ("live_shred_heat", "live_shred_width", "live_shred_size") and s.live_shredding <= 0.0:
+            layout = layout.column()
+            layout.active = False
         if p in ("live_burst_gap", "live_burst_random", "live_bursts") and (s.live_emit_duration <= 0.0 or (p != "live_bursts" and s.live_bursts < 2)):
             layout = layout.column()
             layout.active = False
@@ -4549,7 +4560,7 @@ class TURBOFIRE_PT_live_sim(_LiveSub, bpy.types.Panel):
             layout.active = False
         layout.prop(s, p)
     props = ("live_resolution", "live_width", "live_height", "live_follow", "live_follow_object", "live_fit_path", "live_emit_from", "live_fuel", "live_burn_rate", "live_buoyancy", "live_smoke_weight", "live_drag", "live_dissipation", "live_vorticity",
-             "live_flame_vorticity", "live_cooling", "live_flame_life", "live_smoke_amount", "live_expansion", "live_emit_duration", "live_bursts", "live_burst_gap", "live_burst_random", "live_emit_noise", "live_emit_noise_size", "live_emit_noise_speed", "live_sharpness", "live_limiter")
+             "live_flame_vorticity", "live_shredding", "live_shred_heat", "live_shred_width", "live_shred_size", "live_cooling", "live_flame_life", "live_smoke_amount", "live_expansion", "live_emit_duration", "live_bursts", "live_burst_gap", "live_burst_random", "live_emit_noise", "live_emit_noise_size", "live_emit_noise_speed", "live_sharpness", "live_limiter")
 
 
 class TURBOFIRE_PT_live_forces(_LiveSub, bpy.types.Panel):
@@ -4798,6 +4809,14 @@ LIVE_PROPS = dict(
                                       default=0.0, min=0.0, soft_max=10.0),
     live_vorticity=bpy.props.FloatProperty(name="Vorticity", description="Small swirls in the smoke", default=2.0, min=0.0, soft_max=20.0),
     live_flame_vorticity=bpy.props.FloatProperty(name="Flame Swirl", description="Extra swirls inside the flames", default=8.0, min=0.0, soft_max=30.0),
+    live_shredding=bpy.props.FloatProperty(name="Shredding", default=0.0, min=0.0, soft_max=20.0,
+                                           description="Tears the hot gas into ragged tongues with fast, small gusts (0: off)"),
+    live_shred_heat=bpy.props.FloatProperty(name="Shred From Heat", default=0.3, min=0.0, soft_max=2.0,
+                                            description="Shredding starts in gas this hot (0: all the gas)"),
+    live_shred_width=bpy.props.FloatProperty(name="Shred Heat Range", default=0.5, min=0.0, soft_max=2.0,
+                                             description="Over how much heat shredding grows from nothing to full"),
+    live_shred_size=bpy.props.FloatProperty(name="Shred Size", default=2.0, min=0.2, soft_max=8.0,
+                                            description="Size of the shredding gusts (small: fine, torn edges)"),
     live_cooling=bpy.props.FloatProperty(name="Cooling", description="How fast the gas cools: shorter flames", default=1.2, min=0.0, soft_max=6.0),
     live_smoke_amount=bpy.props.FloatProperty(name="Smoke Amount", description="How much smoke the fire makes", default=1.0, min=0.0, soft_max=4.0),
     live_brightness=bpy.props.FloatProperty(name="Brightness", default=0.6, min=0.0, soft_max=10.0),
