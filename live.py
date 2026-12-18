@@ -925,6 +925,30 @@ def _geom_update(scene, depsgraph):
     for u in depsgraph.updates:
         if u.is_updated_geometry and isinstance(u.id, bpy.types.Object):
             _GEOM_STAMP[u.id.name] = _GEOM_STAMP.get(u.id.name, 0) + 1
+            if u.id.name in SIMS and not bpy.app.timers.is_registered(_box_check):
+                bpy.app.timers.register(_box_check, first_interval=0.05)
+
+
+def _box_key(domain):
+    return tuple(round(v, 5) for c in domain.bound_box for v in c)
+
+
+def _box_check():
+    """The user edited a live domain's box (Edit Mode): rebuild the grid for the new box and keep that box from now on"""
+    try:
+        s = bpy.context.scene.turbo_fire
+        for name, sim in list(SIMS.items()):
+            dom = bpy.data.objects.get(name)
+            if dom is None or dom.mode == "EDIT" or isinstance(sim, _BakedView):
+                continue
+            if getattr(sim, "box_key", None) not in (None, _box_key(dom)):
+                dom[LIVE_TAG + "_manual_box"] = True
+                new_sim(dom, s)
+                _ensure_draw_handler()
+                _redraw()
+    except Exception as e:                                       # never let a timer raise
+        print("Turbo Fire box check:", e)
+    return None
 
 
 def _volume_points(objs, voxel, seed=3):
@@ -963,6 +987,7 @@ class LiveSim:
         bb = [Vector(c) for c in domain.bound_box]
         self.bmin = Vector((min(c.x for c in bb), min(c.y for c in bb), min(c.z for c in bb)))
         self.bsize = Vector((max(c.x for c in bb), max(c.y for c in bb), max(c.z for c in bb))) - self.bmin
+        self.box_key = _box_key(domain)
         longest = max(self.bsize)
         self.N = tuple(max(8, int(round(s.live_resolution * d / longest / GROUP)) * GROUP) for d in self.bsize)
         self.Nf = tuple(float(n) for n in self.N)
@@ -1915,7 +1940,7 @@ def _fit_box(lo, hi, s):
 
 def new_sim(domain, s, refit=False):
     """A fresh simulation for this domain (replaces the running one)"""
-    if refit:
+    if refit and not domain.get(LIVE_TAG + "_manual_box"):
         fit_domain(domain, s)
     emitters = _objs(domain, "emitters")
     old = SIMS.pop(domain.name, None)
@@ -2159,6 +2184,25 @@ class TURBOFIRE_OT_live_render_sun(bpy.types.Operator):
             ob.location = dom.matrix_world.translation + d * 6.0
             break
         self.report({"INFO"}, f"{ob.name}: strength {ob.data.energy:.2f}")
+        _redraw()
+        return {"FINISHED"}
+
+
+class TURBOFIRE_OT_live_fit_box(bpy.types.Operator):
+    bl_idname = "turbo_fire.live_fit_box"
+    bl_label = "Fit Box To Emitters"
+    bl_description = "Size the box from the emitters again (Domain Width / Height) and restart. Edit the box in Edit Mode to size it by hand"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        return find_live_domain(context) is not None
+
+    def execute(self, context):
+        domain = find_live_domain(context)
+        domain.pop(LIVE_TAG + "_manual_box", None)
+        new_sim(domain, context.scene.turbo_fire, refit=True)
+        _ensure_draw_handler()
         _redraw()
         return {"FINISHED"}
 
@@ -3143,12 +3187,30 @@ class _LiveSub:
         self.layout.use_property_decorate = False
         col = self.layout.column()
         for p in self.props:
-            col.prop(context.scene.turbo_fire, p)
+            self.draw_prop(context, col, context.scene.turbo_fire, p)
+
+    def draw_prop(self, context, layout, s, p):
+        layout.prop(s, p)
 
 
 class TURBOFIRE_PT_live_sim(_LiveSub, bpy.types.Panel):
     bl_label = "Simulation"
     bl_options = set()
+
+    def draw(self, context):
+        domain = find_live_domain(context)
+        if domain is not None and domain.get(LIVE_TAG + "_manual_box"):
+            box = self.layout.box()
+            box.label(text="Box edited by hand: kept as it is", icon="CUBE")
+            box.operator(TURBOFIRE_OT_live_fit_box.bl_idname, icon="SHADING_BBOX")
+        super().draw(context)
+
+    def draw_prop(self, context, layout, s, p):
+        domain = find_live_domain(context)
+        if p in ("live_width", "live_height", "live_fit_path") and domain is not None and domain.get(LIVE_TAG + "_manual_box"):
+            layout = layout.column()
+            layout.active = False
+        layout.prop(s, p)
     props = ("live_resolution", "live_width", "live_height", "live_follow", "live_follow_object", "live_fit_path", "live_emit_from", "live_fuel", "live_burn_rate", "live_buoyancy", "live_vorticity",
              "live_flame_vorticity", "live_cooling", "live_smoke_amount", "live_expansion", "live_emit_duration", "live_sharpness", "live_limiter")
 
@@ -3552,7 +3614,7 @@ PARTICLE_PROPS = ("live_particles", "live_particle_rate", "live_particle_speed",
 # an extra particle system: the same settings (and names) as the main one, so one code path serves both
 TurboFireParticles = type("TurboFireParticles", (bpy.types.PropertyGroup,), {"__annotations__": {k: LIVE_PROPS[k] for k in PARTICLE_PROPS}})
 
-classes = (TurboFireForce, TURBOFIRE_OT_live_add_force, TURBOFIRE_PT_force, TURBOFIRE_OT_live_start, TURBOFIRE_OT_live_play, TURBOFIRE_OT_live_step, TURBOFIRE_OT_live_render_sun, TURBOFIRE_OT_live_reset, TURBOFIRE_OT_live_remove, TURBOFIRE_OT_live_bake, TURBOFIRE_OT_live_emitters,
+classes = (TurboFireForce, TURBOFIRE_OT_live_add_force, TURBOFIRE_PT_force, TURBOFIRE_OT_live_start, TURBOFIRE_OT_live_play, TURBOFIRE_OT_live_step, TURBOFIRE_OT_live_render_sun, TURBOFIRE_OT_live_fit_box, TURBOFIRE_OT_live_reset, TURBOFIRE_OT_live_remove, TURBOFIRE_OT_live_bake, TURBOFIRE_OT_live_emitters,
            TURBOFIRE_OT_live_colliders, TURBOFIRE_PT_live, TURBOFIRE_PT_live_sim, TURBOFIRE_PT_live_forces, TURBOFIRE_PT_live_look, TURBOFIRE_PT_live_glow,
            TURBOFIRE_PT_live_filters, TURBOFIRE_OT_live_psystem, TURBOFIRE_OT_live_restore_preset, TURBOFIRE_OT_live_frame, TURBOFIRE_PT_live_particles, TURBOFIRE_PT_live_advanced)
 
@@ -3596,6 +3658,8 @@ def unregister():
     _PLAYING.clear()
     if bpy.app.timers.is_registered(_preview_tick):
         bpy.app.timers.unregister(_preview_tick)
+    if bpy.app.timers.is_registered(_box_check):
+        bpy.app.timers.unregister(_box_check)
     for name in list(_PREVIEW):
         remove_preview(name)
     if bpy.app.timers.is_registered(_tick):
