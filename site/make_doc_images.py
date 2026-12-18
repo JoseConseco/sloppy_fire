@@ -89,13 +89,6 @@ def tf_particles():
     save(grid(tiles, 4), "tf_particles", 1218)
 
 
-def tf_fields():
-    """Bonfire, 96 steps each, one Blender field at a time near the fire (Wind 1.5 from -X, Vortex 1.5, Turbulence 4 size 0.5); fixed view"""
-    keys = [("NONE", "No field"), ("WIND", "Wind"), ("VORTEX", "Vortex"), ("TURBULENCE", "Turbulence")]
-    tiles = [label(fit(raw("field_" + k, (430, 110, 1150, 950)), 300), n) for k, n in keys]
-    save(grid(tiles, 4), "tf_fields", 1218)
-
-
 def tf_handles():
     """the dye fire's box selected: the handles on its faces"""
     save(raw("handles", (380, 130, 1260, 820)), "tf_handles", 880)
@@ -144,7 +137,7 @@ def tf_sprites():
     save(grid(tiles, 5), "tf_sprites")
 
 
-ALL = [tf_start, tf_picker, tf_particles, tf_fields, tf_handles, tf_filters, tf_lights,
+ALL = [tf_start, tf_picker, tf_particles, tf_handles, tf_filters, tf_lights,
        tf_panels, tf_sprites]
 
 if __name__ == "__main__":

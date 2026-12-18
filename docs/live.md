@@ -154,7 +154,7 @@ An emitter can be a mesh, a curve, a text or a point cloud. A curve without a be
 
 Every field in the scene moves the fire. To choose which ones, put them in a collection and pick it in `Field Collection`.
 
-![The same fire with no field, a Wind, a Vortex and a Turbulence field](./img/tf_fields.jpg)
+<video style="width:100%;max-width:1218px" autoplay muted loop playsinline preload="metadata" poster="video/tf_fields_poster.jpg" src="video/tf_fields.mp4"></video>
 *The same fire with no field, and with a `Wind`, a `Vortex` and a `Turbulence` field.*
 
 **Colliders.** Select the meshes that should block the fire and click `Use Selected as Colliders`. Fire and smoke flow around them. Particles bounce off them. Click `X` to remove all colliders.
