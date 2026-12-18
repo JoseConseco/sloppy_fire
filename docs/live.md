@@ -83,6 +83,7 @@ An emitter can tell Turbo Fire, point by point, how much fire it gives off, wher
 | `tf_heat` | Float | Multiplies the heat. At 0 the fuel does not ignite there. |
 | `tf_velocity` | Vector | The gas leaves the point with this speed and direction, in metres per second, in the object's axes. |
 | `tf_color` | Color | The smoke takes this colour. |
+| `tf_particles` | Float | How many sparks or embers the point gives off. 1 is the panel's `Rate`, 0 is none. Animate it, for example with `Scene Time`, for a burst at a given moment. |
 
 The attributes can be on the points, the faces or the face corners. A point without an attribute uses 1, no velocity of its own and the smoke's own colour. The `Emitters` box shows which attributes an emitter uses.
 

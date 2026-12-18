@@ -268,6 +268,7 @@ void main(){
         group=(64, 1, 1),
     ),
     # the same with the emitter attributes (Geometry Nodes): mask4 = (fuel, smoke, heat, 1), emv = (velocity in voxels/s, 1)
+    # (pat.w, tf_particles, is used on the CPU: where sparks are born)
     "splat_attr": dict(
         samplers=[("pts", "FLOAT_2D"), ("pat", "FLOAT_2D"), ("pvel", "FLOAT_2D")],
         images=[("dst", "RGBA32F", "WRITE"), ("dstv", "RGBA32F", "WRITE")],
@@ -282,7 +283,7 @@ void main(){
   ivec3 b = ivec3(floor(p - 0.5));
   for (int z = 0; z < 2; z++) for (int y = 0; y < 2; y++) for (int x = 0; x < 2; x++) {
     ivec3 c = b + ivec3(x, y, z);
-    if (!outside(c, N)) { imageStore(dst, c, a); if (v.w > 0.0) imageStore(dstv, c, v); }
+    if (!outside(c, N)) { imageStore(dst, c, vec4(a.rgb, 1.0)); if (v.w > 0.0) imageStore(dstv, c, v); }
   }
 }""",
         group=(64, 1, 1),
@@ -873,8 +874,9 @@ def shaders():
 # ---------------------------------------------------------------- simulation
 # named attributes an emitter mesh can carry, e.g. made with Geometry Nodes (Store Named Attribute). Read per emitter point:
 # tf_fuel, tf_smoke, tf_heat multiply the emission (1 = as the settings say, 0 = none); tf_velocity: the speed and direction
-# the gas leaves that point with (metres per second, the object's axes); tf_color: the colour of the smoke it gives off
-GN_ATTRS = ("tf_fuel", "tf_smoke", "tf_heat", "tf_velocity", "tf_color")
+# the gas leaves that point with (metres per second, the object's axes); tf_color: the colour of the smoke it gives off;
+# tf_particles: how many sparks / embers the point gives off (1 = the panel's rate, 0 = none: bursts at a given time, only some parts)
+GN_ATTRS = ("tf_fuel", "tf_smoke", "tf_heat", "tf_velocity", "tf_color", "tf_particles")
 _ATTR_KEY = {"FLOAT": "value", "INT": "value", "INT8": "value", "BOOLEAN": "value", "FLOAT_VECTOR": "vector", "FLOAT2": "vector",
              "FLOAT_COLOR": "color", "BYTE_COLOR": "color"}
 
@@ -930,12 +932,12 @@ def _eval_tris(o, deps, attrs=False):
 
 
 def _point_attrs(att, tri, u, v):
-    """Per point: (fuel, smoke, heat, 1), (velocity xyz, has), (colour rgb, has) from the attributes of its triangle"""
+    """Per point: (fuel, smoke, heat, particles), (velocity xyz, has), (colour rgb, has) from the attributes of its triangle"""
     n = len(tri)
     pat, pvel, pcol = np.ones((n, 4), np.float32), np.zeros((n, 4), np.float32), np.zeros((n, 4), np.float32)
     if n == 0:
         return pat, pvel, pcol
-    for i, name in enumerate(("tf_fuel", "tf_smoke", "tf_heat")):
+    for i, name in enumerate(("tf_fuel", "tf_smoke", "tf_heat", "tf_particles")):
         if name in att:
             pat[:, i] = np.maximum(_bary(att[name], tri, u, v)[:, 0], 0.0)
     if "tf_velocity" in att:
@@ -1127,7 +1129,8 @@ class LiveSim:
             vp, vo = _volume_points(emitters, vox)
             self.points_local = np.concatenate([self.points_local, vp])
             self.points_owner = np.concatenate([self.points_owner, vo])
-        self.attr_live = None                      # (fuel/smoke/heat, velocity, colour) of the uploaded points, when emitters carry attributes
+        self.attr_live = None                      # (fuel/smoke/heat/particles, velocity, colour) of the uploaded points, when emitters carry attributes
+        self.spawn_rng = np.random.default_rng(5)
         self.csurf = _Surface(colliders, vox, seed=2) if colliders else None
         self.cpoints_local, self.cpoints_owner = (self.csurf.points, self.csurf.owner) if colliders else (None, None)
         self.tex = {}
@@ -1227,6 +1230,8 @@ class LiveSim:
             self.points_owner_live = np.concatenate(owners) if owners else np.zeros(1, int)   # emitter of each uploaded point
             self.attr_live = (np.concatenate(a_out), np.concatenate(v_out), np.concatenate(c_out)) if attr and a_out else None
         vox = (pts - np.array(self.bmin, np.float32)) / np.array(self.bsize, np.float32) * np.array(self.Nf, np.float32)
+        if key == "pts":
+            self.pts_vox = vox
         w = 256
         h = (len(vox) + w - 1) // w
         buf = np.zeros((h * w, 4), np.float32)
@@ -1515,17 +1520,30 @@ class LiveSim:
         else:
             self.tex.pop("trail", None)
         vmin = min(vs)
+        spts, sn, sw, rate_k = "pts", self.npts, float(self.wpts), 1.0
+        if systems and self.attr_live is not None and not np.all(self.attr_live[0][:, 3] == 1.0):
+            # tf_particles: sparks are born on points picked by their weight, as many as the weights add up to
+            wgt = self.attr_live[0][:, 3]
+            tot = float(wgt.sum())
+            rate_k = tot / max(len(wgt), 1)
+            if tot > 0.0:
+                kk = min(4096, len(wgt))
+                idx = self.spawn_rng.choice(len(wgt), kk, p=wgt / tot)
+                buf = np.zeros((((kk + 255) // 256) * 256, 4), np.float32)
+                buf[:kk, :3] = self.pts_vox[idx]
+                self.tex["spawn_pts"] = gpu.types.GPUTexture((256, len(buf) // 256), format="RGBA32F", data=gpu.types.Buffer("FLOAT", buf.size, buf.ravel()))
+                spts, sn, sw = "spawn_pts", kk, 256.0
         for k, ps in systems:
             pp, pv = self._ensure_particles(k)
-            self.pfrac[k] = self.pfrac.get(k, 0.0) + ps.live_particle_rate * dt * on
+            self.pfrac[k] = self.pfrac.get(k, 0.0) + ps.live_particle_rate * dt * on * rate_k
             born = min(int(self.pfrac[k]), PCOUNT)
             self.pfrac[k] -= born
             cur = self.pcursor.get(k, 0)
-            D(self._run("particles", samplers=[("vel", "vel"), ("solid", "solid"), ("pts", "pts")], images=[("ppos", pp), ("pvel", pv)],
-                        N=N, dt=dt, time=self.time + k * 17.3, spawn=(cur, born, PCOUNT, self.npts),
+            D(self._run("particles", samplers=[("vel", "vel"), ("solid", "solid"), ("pts", spts)], images=[("ppos", pp), ("pvel", pv)],
+                        N=N, dt=dt, time=self.time + k * 17.3, spawn=(cur, born, PCOUNT, sn),
                         motion=(ps.live_particle_follow, ps.live_particle_gravity / vmin, ps.live_particle_flutter / vmin,
                                 1.0 if s.live_follow else 0.0),
-                        birth=(ps.live_particle_speed / vmin, ps.live_particle_life, float(self.wpts), 1.5),
+                        birth=(ps.live_particle_speed / vmin, ps.live_particle_life, sw, 1.5),
                         hit=(ps.live_particle_bounce, ps.live_particle_friction, 0.0, 0.0)), PCOUNT // 64, 1, 1)
             self.pcursor[k] = (cur + born) % PCOUNT
             if ps.live_particle_trail != "NONE":              # mark the voxels the particles passed, for the next step
