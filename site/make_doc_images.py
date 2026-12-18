@@ -69,11 +69,6 @@ def save(im, name, width=None):
 VIEW = (0, 26, 1568, 960)            # the 3D viewport with its header, sidebar included (top menu bar cut off)
 
 
-def tf_overview():
-    """nice_fire.blend copy, Bonfire, 96 steps, sidebar widened by a drag; view (80, 28), dist 2.6"""
-    save(raw("overview", VIEW), "tf_overview", 1280)
-
-
 def tf_start():
     """the same scene with the fire removed, Cube selected: the panel before a fire exists"""
     im = raw("gs_start", VIEW)
@@ -171,7 +166,7 @@ def tf_manta_edit():
     save(raw("manta_edit", VIEW), "tf_manta_edit", 1280)
 
 
-ALL = [tf_overview, tf_start, tf_picker, tf_looks, tf_particles, tf_fields, tf_dye, tf_handles, tf_filters, tf_lights,
+ALL = [tf_start, tf_picker, tf_looks, tf_particles, tf_fields, tf_dye, tf_handles, tf_filters, tf_lights,
        tf_panels, tf_sprites, tf_manta_new, tf_manta_edit]
 
 if __name__ == "__main__":
