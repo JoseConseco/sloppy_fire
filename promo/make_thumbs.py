@@ -81,6 +81,19 @@ def view_34(lo, hi):
     return proj @ cam.inverted(), eye
 
 
+CURVE = (124 / 255, 201 / 255)        # a brightening tone curve through black, this point and white (the maintainer's pick)
+
+
+def tone_curve(v, mid=CURVE):
+    """Natural cubic spline through (0, 0), mid, (1, 1), like a Curves tool in an image editor. v: values 0..1"""
+    (a, b), v = mid, np.clip(v, 0.0, 1.0)
+    m = 6.0 * ((1.0 - b) / (1.0 - a) - b / a) / (2.0 * 1.0)      # the second derivative at the middle point (zero at both ends)
+    lo = b * v / a - m * a * a / 6.0 * (v / a - (v / a) ** 3)
+    t = (1.0 - v) / (1.0 - a)
+    hi = b * t + (1.0 - t) - m * (1.0 - a) ** 2 / 6.0 * (t - t ** 3)
+    return np.clip(np.where(v < a, lo, hi), 0.0, 1.0)
+
+
 def background(w, h, persp, floor_z, light=False):
     """A dark (light: mid grey) gradient with a vignette and a faint floor grid (0.25 m) seen through the same camera"""
     yy = np.linspace(0, 1, h)[:, None]
@@ -165,6 +178,8 @@ def main():
             px[..., :3] += background(W, W, persp, floor, key in LIGHT) * (1.0 - px[..., 3:4])   # the colours are premultiplied
             px[..., 3] = 1.0
             px = px.reshape(SIZE, SS, SIZE, SS, 4).mean(axis=(1, 3))
+            if RAW:
+                px[..., :3] = tone_curve(px[..., :3])
             sprites._save(os.path.join(OUT, f"{key}{os.environ.get('TF_THUMBS_SUFFIX', '')}.png"), px, "PNG", not RAW, sc)
             print("THUMB", key, steps, sim.N)
     finally:
