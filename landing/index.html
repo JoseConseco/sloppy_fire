@@ -7,7 +7,7 @@
 <meta name="description" content="Turbo Fire is a free Blender extension. Select a mesh, click Make Fire, press Play: a fire simulation with a ready fire material.">
 <meta property="og:title" content="Turbo Fire for Blender">
 <meta property="og:description" content="Select a mesh, click Make Fire, press Play.">
-<meta property="og:image" content="https://joseconseco.github.io/turbo_fire/media/campfire_poster.jpg">
+<meta property="og:image" content="https://joseconseco.github.io/turbo_fire/media/inferno_poster.jpg">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&family=Big+Shoulders+Display:wght@600;800&display=swap" rel="stylesheet">
@@ -64,6 +64,8 @@
   .gallery-inner { max-width: 76rem; margin: 0 auto; }
   .shots { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin-top: 2rem; }
   .shots figure { margin: 0; }
+  .shots figure.wide { grid-column: 1 / -1; }
+  .shots video { width: 100%; display: block; border-radius: 8px; background: var(--dusk); }
   .shots img { width: 100%; display: block; aspect-ratio: 16 / 9; object-fit: cover; mix-blend-mode: screen;
     -webkit-mask-image: radial-gradient(closest-side, #000 72%, transparent); mask-image: radial-gradient(closest-side, #000 72%, transparent); }
   .shots figcaption { font-size: 0.95rem; margin-top: 0.5rem; }
@@ -97,10 +99,10 @@
 <body>
 
 <header class="hero">
-  <img class="poster" src="media/campfire_poster.jpg" alt="">
-  <video id="hero-video" autoplay muted loop playsinline poster="media/campfire_poster.jpg" aria-hidden="true">
-    <source src="media/campfire.webm" type="video/webm">
-    <source src="media/campfire.mp4" type="video/mp4">
+  <img class="poster" src="media/inferno_poster.jpg" alt="">
+  <video id="hero-video" autoplay muted loop playsinline poster="media/inferno_poster.jpg" aria-hidden="true">
+    <source src="media/inferno.webm" type="video/webm">
+    <source src="media/inferno.mp4" type="video/mp4">
   </video>
   <button type="button" class="pause" id="pause">Pause</button>
   <div class="hero-text">
@@ -155,11 +157,18 @@
 
   <section class="gallery">
     <div class="gallery-inner">
-      <h2>Rendered in Cycles</h2>
-      <p>Made with Turbo Fire, plus a camera, a dark sky and one warm light. No compositing.</p>
+      <h2>Live in the viewport</h2>
+      <p>Recorded straight from Blender while the fire runs on the graphics card. No rendering and no compositing: this is what you see as you work.</p>
       <div class="shots">
-        <figure><img src="media/monkey.jpg" alt="Suzanne, the Blender monkey, in flames" loading="lazy"><figcaption>Suzanne in flames.</figcaption></figure>
-        <figure><img src="media/torch.jpg" alt="A torch with a burning rag head" loading="lazy"><figcaption>A torch. Only the rag head is the emitter.</figcaption></figure>
+        <figure class="wide"><video class="clip" muted loop playsinline preload="metadata" poster="media/live_flamethrower_poster.jpg">
+          <source src="media/live_flamethrower.webm" type="video/webm"><source src="media/live_flamethrower.mp4" type="video/mp4"></video>
+          <figcaption>The Flamethrower preset. One cube is the nozzle.</figcaption></figure>
+        <figure><video class="clip" muted loop playsinline preload="metadata" poster="media/live_fire_poster.jpg">
+          <source src="media/live_fire.webm" type="video/webm"><source src="media/live_fire.mp4" type="video/mp4"></video>
+          <figcaption>The Bonfire preset on a cube.</figcaption></figure>
+        <figure><video class="clip" muted loop playsinline preload="metadata" poster="media/live_clouds_poster.jpg">
+          <source src="media/live_clouds.webm" type="video/webm"><source src="media/live_clouds.mp4" type="video/mp4"></video>
+          <figcaption>A Cumulus cloud growing, at twice the speed.</figcaption></figure>
       </div>
     </div>
   </section>
@@ -195,6 +204,10 @@
   pause.addEventListener("click", () => {
     if (vid.paused) { vid.play(); pause.textContent = "Pause"; } else { vid.pause(); pause.textContent = "Play"; }
   });
+  // the gallery clips play while they are on screen, and not at all for people who ask for less motion
+  const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const seen = new IntersectionObserver((entries) => entries.forEach((e) => (e.isIntersecting && !still ? e.target.play() : e.target.pause())), { threshold: 0.3 });
+  document.querySelectorAll("video.clip").forEach((v) => { if (still) v.controls = true; else seen.observe(v); });
   const btn = document.getElementById("copy");
   btn.addEventListener("click", async () => {
     try {
