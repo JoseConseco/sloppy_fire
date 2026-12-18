@@ -33,9 +33,12 @@ The live mode simulates fire, smoke and sparks on your graphics card, right in t
 | Button | What it does |
 | --- | --- |
 | Restore Preset (the arrow next to `Preset`) | Sets every setting back to the values of the preset. |
-| `Pause` / `Play` | Stops or continues the simulation. `Esc` in the 3D View also pauses it. A line at the bottom left of the 3D View tells you whether it plays (turn it off with `Status Line` under `Advanced`). |
+| `Pause` / `Play` | Stops or continues the simulation. With `Play With Timeline` on (the default), it plays and stops the timeline, and the fire plays with the timeline: playing the timeline any way (`Space`, the timeline's own buttons) plays the fire, one step per frame, and stopping it pauses the fire. When the timeline jumps back to its first frame, the fire starts again. `Esc` in the 3D View pauses both. A line at the bottom left of the 3D View tells you whether it plays (turn it off with `Status Line` under `Advanced`). |
 | Step (the arrow next to `Play`) | Runs one frame of the simulation, so you can look at it frame by frame. |
 | `Restart` | Starts the fire again from the first step. It also fits the box around the emitters again. |
+| `New Live Fire from Selected` | Shows when you select meshes that do not burn yet while the scene already has a fire: a second fire from them. |
+
+The buttons always work on the scene's fire, whatever is selected. With more than one fire, the panel shows the name of the one it controls: select one of its emitters or its box to pick another.
 | Frame Fire (the magnifier) | Brings the whole fire box into view. |
 | `Bake to VDB` | Saves every frame of the scene's frame range. See [Baking](#baking). Press `Esc` to stop it. |
 | `Baked Playback` | Shown after a bake. See [Baked playback](#baked-playback). |
@@ -77,9 +80,9 @@ The emitters can move and change shape. Turbo Fire follows armatures, shape keys
 An emitter can tell Turbo Fire, point by point, how much fire it gives off, where the gas goes and what colour the smoke is.
 
 <video style="width:100%;max-width:1046px" controls muted loop preload="metadata" src="video/gn_explode.mp4"></video>
-*A Geometry Nodes simulation zone blows a sphere apart. Each piece burns out while it flies, its gas leaves at the piece's speed and the blast gives one burst of sparks. `Play Timeline` is on.*
+*A Geometry Nodes simulation zone blows a sphere apart. Each piece burns out while it flies, its gas leaves at the piece's speed and the blast gives one burst of sparks.*
 
-The quickest way: select the emitter and click `Add Emitter Attributes` in the `Emitters` box. It adds the `Turbo Fire Emitter` Geometry Nodes modifier, with an input for each attribute: `Fuel`, `Smoke`, `Heat`, `Particles`, `Velocity` (with `Use Velocity`) and `Color` (with `Use Color`). Plug fields into them: a noise texture, `Scene Time`, a simulation zone. You can also add the same group as a node in your own node tree (`Add > Group > Turbo Fire Emitter`).
+The quickest way: select the emitter and click `Add Emitter Attributes` in the `Emitters` box. It adds the `Turbo Fire Emitter` Geometry Nodes modifier, with an input for each attribute: `Fuel`, `Smoke`, `Heat`, `Particles`, `Velocity` (with `Use Velocity`), `Color` (with `Use Color`), `Particle Life` and `Particle Velocity` (with `Use Particle Velocity`). Plug fields into them: a noise texture, `Scene Time`, a simulation zone. You can also add the same group as a node in your own node tree (`Add > Group > Turbo Fire Emitter`).
 
 It stores these named attributes. You can also store them yourself with the `Store Named Attribute` node:
 
@@ -91,10 +94,12 @@ It stores these named attributes. You can also store them yourself with the `Sto
 | `tf_velocity` | Vector | The gas leaves the point with this speed and direction, in metres per second, in the object's axes. |
 | `tf_color` | Color | The smoke takes this colour. |
 | `tf_particles` | Float | How many sparks or embers the point gives off. 1 is the panel's `Rate`, 0 is none. Animate it, for example with `Scene Time`, for a burst at a given moment. |
+| `tf_particle_velocity` | Vector | Sparks and embers born at the point start with this speed and direction (metres per second, the object's axes), with a little spread. |
+| `tf_particle_life` | Float | Sparks and embers born at the point live this many times the particle `Life`. |
 
 The attributes can be on the points, the faces or the face corners. A point without an attribute uses 1, no velocity of its own and the smoke's own colour. The `Emitters` box shows which attributes an emitter uses.
 
-An attribute that changes over time, for example from `Scene Time` or a simulation zone, follows the timeline. Turn on `Play Timeline` in the `Advanced` panel: the timeline then moves along with the fire, so a simulation zone runs in step with it. For example, a zone can blow the emitter apart and every piece keeps burning while it flies. `Restart` goes back to the first frame.
+An attribute that changes over time, for example from `Scene Time` or a simulation zone, follows the timeline. The fire plays with the timeline (`Play With Timeline`), so a simulation zone runs in step with it. For example, a zone can blow the emitter apart and every piece keeps burning while it flies. `Restart` goes back to the first frame.
 
 A light emitter costs almost nothing. With a heavy one (hundreds of thousands of faces) most of the time goes into Blender evaluating its modifiers each frame. Turbo Fire itself reads only the faces its points sit on.
 
@@ -111,7 +116,7 @@ In both cases the box stays as you made it: `Restart`, presets and `Quality` no 
 
 ### Emitters, Forces & Colliders
 
-**Emitters.** The box lists the meshes that burn. To add more, select them, then select the fire box last, and click `Add Selected as Emitters`. The `X` next to a name stops that mesh from burning.
+**Emitters.** The box lists the meshes that burn. To add more, select them and click `Add Selected as Emitters`. The `X` next to a name stops that mesh from burning.
 
 **Wind and jets.**
 
@@ -141,9 +146,11 @@ In both cases the box stays as you made it: `Restart`, presets and `Quality` no 
 | Turbulence | A fixed 3D noise of pushes. `Size` is the size of the noise, `Seed` gives another pattern. |
 | Drag | Slows the gas down inside its reach: `Linear` and `Quadratic`. |
 
-`Strength` is in metres per second squared. With `Flow` above 0, `Strength` is a speed instead: the gas is steered to that speed, and `Flow` sets how quickly. `Falloff Power`, `Min Distance` and `Max Distance` work as in Blender. With `Falloff: Tube` the distance counts from the Z axis. The fire uses up to 8 fields.
+`Strength` is in metres per second squared. With `Flow` above 0, `Strength` is a speed instead: the gas is steered to that speed, and `Flow` sets how quickly. `Falloff Power`, `Min Distance` and `Max Distance` work as in Blender. With `Falloff: Tube` the distance counts from the Z axis. The fire uses up to 8 fields. Select a field to change it: its settings are in the `Physics` properties, and the main ones also in this panel.
 
-**Colliders.** Select the meshes that should block the fire, then select the fire box last, and click `Use Selected as Colliders`. Fire and smoke flow around them. Particles bounce off them. Click `X` to remove all colliders.
+Every field in the scene moves the fire. To choose which ones, put them in a collection and pick it in `Field Collection`.
+
+**Colliders.** Select the meshes that should block the fire and click `Use Selected as Colliders`. Fire and smoke flow around them. Particles bounce off them. Click `X` to remove all colliders.
 
 ### Look
 
@@ -289,7 +296,8 @@ Particles keep flying after they leave the box, until their life ends.
 | Setting | What it does |
 | --- | --- |
 | Speed | Simulation time per step. 1 is real time at 24 frames per second. |
-| Play Timeline | While the live fire plays, the timeline moves along with it. Animated emitters, Geometry Nodes simulation zones and `Scene Time` follow the fire. `Restart` goes back to the first frame. Off by default. Does nothing while the timeline plays by itself. |
+| Play With Timeline | Playing the timeline plays the fire, one step per frame, and `Play` in the panel plays the timeline. Back at the first frame the fire starts again. On by default. Turn it off to let the fire play by itself, as fast as your graphics card allows. |
+| Move Timeline | With `Play With Timeline` off: while the fire plays by itself, the timeline moves along with it, so animated emitters, Geometry Nodes simulation zones and `Scene Time` follow the fire. `Restart` goes back to the first frame. |
 | Substeps | Steps per update. More gives finer, livelier detail and is slower. New scenes start with 4. |
 | Pressure Iterations | More keeps the flow tighter. It costs speed. |
 | Frame Step | The bake writes a VDB file only every this many frames. The frames between show the last written frame, and use no extra disk space. The simulation still runs every frame. |
