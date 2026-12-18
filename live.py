@@ -10,12 +10,13 @@ Everything stays on the GPU; the viewport ray-marches the scalar texture inside 
 
 import math
 import os
+import re
 import tempfile
 import time
 
+import blf
 import bpy
 import bpy.utils.previews
-import blf
 import gpu
 import numpy as np
 from gpu_extras.batch import batch_for_shader
@@ -626,6 +627,20 @@ struct TFLights {
   vec4 disp;       // x: pixelate (pixels per block, 0 off), y: ray quality (steps per voxel / 1.67)
 };
 """
+# per-view values of the draw shader: in a uniform buffer, since Vulkan only guarantees 128 bytes of push constants (the two matrices)
+VIEW_STRUCT = """
+struct TFView {
+  vec4 smk;        // smoke colour, ambient
+  vec4 lgt;        // -, toon steps, glow strength, glow on
+  vec4 rmp;        // flame ramp start, end, smoke colouring (0 flat, 1 temperature, 2 density), flame ramp on
+  vec4 vp;         // viewport x, y, width, height
+  vec4 cam;        // camera position in the box's [0,1] space
+  vec4 N;          // grid size, w: its longest side
+  vec4 look;       // brightness, smoke density, depth range 0..1, light intensity
+  vec4 tint;       // flame colour
+};
+"""
+VIEW_FIELDS = ("smk", "lgt", "rmp", "vp", "cam", "N", "look", "tint")
 DRAW_FRAG = """
 // ray-march the scalar grid; cam = camera position in the box's [0,1] space
 vec3 fire(float f) {
@@ -791,20 +806,14 @@ def shaders():
         info.sampler(4, "FLOAT_3D", "shad")
         info.sampler(5, "FLOAT_3D", "dye")
         info.sampler(6, "FLOAT_3D", "velt")
-        info.typedef_source(LIGHTS_STRUCT)
+        info.typedef_source(LIGHTS_STRUCT + VIEW_STRUCT)
         info.uniform_buf(0, "TFLights", "U")
+        info.uniform_buf(1, "TFView", "V")
         info.push_constant("MAT4", "mvp")
         info.push_constant("MAT4", "imvp")
-        info.push_constant("VEC4", "smk")   # smoke colour, ambient
-        info.push_constant("VEC4", "lgt")   # -, toon steps, glow strength, glow on
-        info.push_constant("VEC4", "rmp")   # flame ramp start, end, smoke colouring (0 flat, 1 temperature, 2 density), flame ramp on
-        info.push_constant("VEC4", "vp")
-        info.push_constant("VEC4", "cam")
-        info.push_constant("VEC4", "N")
-        info.push_constant("VEC4", "look")
-        info.push_constant("VEC4", "tint")
         info.vertex_source(DRAW_VERT)
-        info.fragment_source(DRAW_FRAG)
+        # the shader text uses the short names: they live in the view buffer
+        info.fragment_source(re.sub(r"(?<![.\w])(%s)\b" % "|".join(VIEW_FIELDS), r"V.\1", DRAW_FRAG))
         _SHADER_CACHE["draw"] = gpu.shader.create_from_info(info)
         iface = gpu.types.GPUStageInterfaceInfo("tf_part_iface")
         iface.smooth("FLOAT", "heat")
@@ -1670,21 +1679,26 @@ def _draw_sim(name, sim, dom, s, persp, cam_world, vp, dtex, mode=0.0, fdt=0.0, 
         mvp = persp @ box
         sh.uniform_float("mvp", mvp)
         sh.uniform_float("imvp", mvp.inverted())
-        sh.uniform_float("vp", vp)
         sh.uniform_sampler("depth", dtex)
-        sh.uniform_float("cam", (*cam, 1.0))
-        sh.uniform_float("N", (*sim.Nf, max(sim.Nf)))
-        sh.uniform_float("look", (s.live_brightness, s.live_smoke_density, DEPTH_ZERO_TO_ONE, 1.0 if mode > 3.5 else s.live_light_intensity))
-        sh.uniform_float("tint", (*s.live_flame_color, 1.0))
+        view = dict(vp=tuple(float(v) for v in vp), cam=(*cam, 1.0), N=(*sim.Nf, max(sim.Nf)),
+                    look=(s.live_brightness, s.live_smoke_density, DEPTH_ZERO_TO_ONE, 1.0 if mode > 3.5 else s.live_light_intensity),
+                    tint=(*s.live_flame_color, 1.0))
         fkey = (sim.frame, _filter_key(s))
         if getattr(sim, "filter_key", None) != fkey:         # filters changed while paused, or a new baked frame
             sim._filters(s)
         _update_light(sim, box, s)
         ramps = _ramp_nodes() is not None
         smoke_mode = {"FLAT": 0.0, "TEMPERATURE": 1.0, "DENSITY": 2.0}[s.live_smoke_mode] if ramps else 0.0
-        sh.uniform_float("smk", (*s.live_smoke_color, 0.0 if mode > 3.5 else s.live_ambient))   # six-way maps: only the one light
-        sh.uniform_float("lgt", (0.0, float(s.live_toon), s.live_glow_strength, 1.0 if s.live_glow else 0.0))
-        sh.uniform_float("rmp", (s.live_ramp_start, s.live_ramp_end, smoke_mode, 1.0 if ramps and s.live_flame_mode == "RAMP" else 0.0))
+        view["smk"] = (*s.live_smoke_color, 0.0 if mode > 3.5 else s.live_ambient)   # six-way maps: only the one light
+        view["lgt"] = (0.0, float(s.live_toon), s.live_glow_strength, 1.0 if s.live_glow else 0.0)
+        view["rmp"] = (s.live_ramp_start, s.live_ramp_end, smoke_mode, 1.0 if ramps and s.live_flame_mode == "RAMP" else 0.0)
+        vd = np.array([view[k] for k in VIEW_FIELDS], np.float32).ravel()
+        vubo = _UBOS.get(("view", name))
+        if vubo is None:
+            vubo = _UBOS[("view", name)] = gpu.types.GPUUniformBuf(vd)
+        else:
+            vubo.update(vd)
+        sh.uniform_block("V", vubo)
         sh.uniform_sampler("ramps", _ramp_texture())
         sh.uniform_sampler("lit", sim.tex["light"])
         sh.uniform_sampler("shad", sim.tex["shad"])
