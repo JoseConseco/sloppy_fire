@@ -2936,7 +2936,7 @@ class TURBOFIRE_GGT_domain_box(bpy.types.GizmoGroup):
             gz.use_draw_value = True
             gz.color, gz.alpha = col, 0.9
             gz.color_highlight, gz.alpha_highlight = (1.0, 1.0, 1.0), 1.0
-            gz.scale_basis = 0.8
+            gz.scale_basis = 0.4
             self.handles.append(gz)
         self.start = None
 

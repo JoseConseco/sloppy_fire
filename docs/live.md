@@ -129,6 +129,9 @@ An emitter can be a mesh, a curve, a text or a point cloud. A curve without a be
 | Jet | Fuel leaves the emitter with this speed and direction: a burner, a rocket or a flamethrower. 0 means the fire rises by itself. |
 | Jet Follows Rotation | The `Jet` is in the emitter's own axes: rotate the emitter to aim the flame, also while the fire burns. With several emitters, the first one aims it. Make the box big enough for every direction you aim at (the box does not turn with the emitter while the fire burns). |
 
+<video style="width:100%;max-width:1280px" controls muted loop playsinline preload="metadata" poster="../media/live_flamethrower_poster.jpg" src="../media/live_flamethrower.mp4"></video>
+*The `Flamethrower` preset: a sideways `Jet`, with sparks.*
+
 **Force objects.** Click `Line`, `Eddies` or `Field` under `Add Force`. Turbo Fire adds an empty at the 3D cursor. Move, turn and scale it like any object. The panel shows the settings of the forces, and so does the `Turbo Fire Force` panel in the `Object` properties.
 
 | Force | What it does |
