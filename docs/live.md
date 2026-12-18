@@ -342,6 +342,21 @@ Particles keep flying after they leave the box, until their life ends.
 
 Every setting in the panel can be keyframed: hover over it and press `I`. The fire follows the keyframes while it plays with the timeline, and the bake keeps them. For example, key `Fuel` from 0 to 2 to light a fire slowly, or key the `Flame Colour` to change the colour of the flames. Force objects and Blender force fields can be keyframed too.
 
+**Flicker, pulse and other changes over time.** Blender's F-curve modifiers change a setting by themselves, without many keyframes:
+
+1. Hover over the setting (for example `Fuel`) and press `I` to add one keyframe.
+2. Open a `Graph Editor` and select the setting's curve.
+3. In the Graph Editor sidebar (`N`), open the `Modifiers` tab and click `Add Modifier`.
+
+| Modifier | What it gives |
+| --- | --- |
+| Noise | Random flicker: a fire that flares up and dies down. `Strength` is how much (the value moves about a tenth of it each way), `Scale` how slow. |
+| Built-In Function (Sine) | A steady pulse: a breathing fire, a glowing heart. Turn on `Additive` so it adds to the keyed value. `Amplitude` is how much, `Phase Multiplier` how fast. |
+| Cycles | Repeats the keyframes for ever: key one puff, get a puff every few seconds. |
+| Stepped | Holds each value for some frames: sudden jumps instead of smooth changes. |
+
+Keyframes and modifiers also work on force objects (`Strength`, `Flow`) and on Blender force fields. A driver (`Ctrl` + `D` on a setting) can link a setting to anything else in the scene, for example `Fuel` to the scale of an object.
+
 ### Advanced
 
 | Setting | What it does |
