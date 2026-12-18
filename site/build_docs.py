@@ -25,8 +25,6 @@ CHAPTERS = [
     ("getting-started", "getting_started.md", "Getting Started"),
     ("live", "live.md", "Live GPU Fire"),
     ("presets", None, "Presets"),
-    ("mantaflow", "panel.md", "Mantaflow Panel"),
-    ("tips", "tips.md", "Tips"),
 ]
 PAGE_TO_CHAPTER = {src: cid for cid, src, _t in CHAPTERS if src}
 CATEGORY_NAMES = {"FIRE": "Fire", "EXPLOSION": "Explosions", "SMOKE": "Smoke & Steam", "JET": "Jets", "MAGIC": "Magic", "CLOUD": "Clouds", "LIQUID": "Liquids"}
@@ -135,6 +133,9 @@ def build():
             (d / stub).write_text(f'<!doctype html><meta charset="utf-8"><title>Turbo Fire docs</title>'
                                   f'<meta http-equiv="refresh" content="0; url=./#{cid}"><link rel="canonical" href="./#{cid}">'
                                   f'<a href="./#{cid}">Turbo Fire documentation</a>')
+    for old in ("panel.html", "tips.html"):           # pages of the retired Mantaflow mode
+        (d / old).write_text('<!doctype html><meta charset="utf-8"><title>Turbo Fire docs</title>'
+                             '<meta http-equiv="refresh" content="0; url=./"><link rel="canonical" href="./"><a href="./">Turbo Fire documentation</a>')
     print(f"docs: {d / 'index.html'} ({len(page) // 1024} KB, {len(chapters)} chapters)")
 
 

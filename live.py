@@ -2422,7 +2422,6 @@ def _objs(domain, key):
 
 def fit_domain(domain, s):
     """(Re)build the domain box around its emitters: Width x the emitters' size around them, Height x above them"""
-    from .fire import _world_bounds
 
     emitters = _objs(domain, "emitters")
     if not emitters:
@@ -2448,6 +2447,19 @@ def fit_domain(domain, s):
                      [(0, 1), (1, 3), (3, 2), (2, 0), (4, 5), (5, 7), (7, 6), (6, 4), (0, 4), (1, 5), (2, 6), (3, 7)], [])
     domain.matrix_world = Matrix.Translation(c)
     bpy.context.view_layer.update()
+
+
+def _world_bounds(objs):
+    pts = [o.matrix_world @ Vector(c) for o in objs for c in o.bound_box]
+    lo = Vector((min(p.x for p in pts), min(p.y for p in pts), min(p.z for p in pts)))
+    hi = Vector((max(p.x for p in pts), max(p.y for p in pts), max(p.z for p in pts)))
+    return lo, hi
+
+
+def _cache_dir(name):
+    """turbo_fire_cache/<name> next to the .blend file (the system's temporary folder for an unsaved file)"""
+    base = bpy.path.abspath("//") if bpy.data.filepath else tempfile.gettempdir()
+    return os.path.join(base, "turbo_fire_cache", bpy.path.clean_name(name))
 
 
 def _jet(s, names):
@@ -3121,7 +3133,6 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
         return find_live_domain(context) is not None
 
     def invoke(self, context, event):
-        from .fire import _cache_dir
 
         scene = context.scene
         self.s = scene.turbo_fire

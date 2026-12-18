@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Turbo Fire: one-click fire and smoke for Blender</title>
-<meta name="description" content="Turbo Fire is a free Blender extension. Select a mesh, click Make Fire, press Play: a fire simulation with a ready fire material.">
+<meta name="description" content="Turbo Fire is a free Blender extension: fire, smoke and explosions simulated live on your graphics card, right in the viewport. 75 presets, bake to OpenVDB.">
 <meta property="og:title" content="Turbo Fire for Blender">
-<meta property="og:description" content="Select a mesh, click Make Fire, press Play.">
+<meta property="og:description" content="Fire, smoke and explosions, live in the Blender viewport.">
 <meta property="og:image" content="https://joseconseco.github.io/turbo_fire/media/inferno_poster.jpg">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -107,7 +107,7 @@
   <button type="button" class="pause" id="pause">Pause</button>
   <div class="hero-text">
     <h1>Turbo Fire<span>Set any mesh on fire in Blender</span></h1>
-    <p>Select a mesh, click Make Fire, press Play. You get a fire simulation, a domain sized to fit and a fire material that is ready to render.</p>
+    <p>Select a mesh, pick a preset, click Live GPU Fire. The fire burns at once, in the viewport, on your graphics card. Bake it to OpenVDB to render it.</p>
     <div class="actions">
       <a class="btn" href="#install">Install in Blender</a>
       <a class="quiet" href="docs/">Read the docs</a>
@@ -119,18 +119,18 @@
   <section>
     <div class="steps">
       <div>
-        <h2>One click, then play</h2>
+        <h2>A few clicks, and it burns</h2>
         <ol>
           <li><div><strong>Select a mesh</strong>Any mesh burns: a log, a torch, a character. Select several to burn them together.</div></li>
-          <li><div><strong>Click Make Fire</strong>In the sidebar (N), Turbo Fire tab. It adds the fire domain, the emitter and the material.</div></li>
-          <li><div><strong>Press Play</strong>The fire is simulated while the timeline plays. Change brightness, swirl and color in the same panel.</div></li>
+          <li><div><strong>Pick a preset</strong>In the sidebar (N), Turbo Fire tab. Click the picture to see every preset of the category.</div></li>
+          <li><div><strong>Click Live GPU Fire</strong>The fire burns at once and plays with the timeline. Move the mesh and the fire follows.</div></li>
         </ol>
       </div>
       <div>
-        <video controls preload="metadata" poster="docs/img/tf_panel_edit.jpg" src="docs/video/getting_started.mp4">
+        <video controls preload="metadata" poster="docs/video/getting_started_poster.jpg" src="docs/video/getting_started.mp4">
           <track kind="captions" src="docs/video/getting_started.vtt" srclang="en" label="English">
         </video>
-        <p class="caption">The whole workflow in 45 seconds, with a voice-over. Captions are available.</p>
+        <p class="caption">Getting started, with a voice-over. Captions are available.</p>
       </div>
     </div>
   </section>
@@ -147,10 +147,8 @@
         </ol>
       </div>
       <div>
-        <video controls preload="metadata" poster="media/live_poster.jpg" src="docs/video/live.mp4">
-          <track kind="captions" src="docs/video/live.vtt" srclang="en" label="English">
-        </video>
-        <p class="caption">The live mode, with a voice-over. <a href="docs/#live">Read the guide</a>.</p>
+        <video class="clip" muted loop playsinline preload="metadata" poster="docs/video/tf_overview_poster.jpg" src="docs/video/tf_overview.mp4"></video>
+        <p class="caption">The Rocket Engine preset, live in the viewport. <a href="docs/#live">Read the guide</a>.</p>
       </div>
     </div>
   </section>
@@ -165,7 +163,7 @@
           <figcaption>The Flamethrower preset. One cube is the nozzle.</figcaption></figure>
         <figure><video class="clip" muted loop playsinline preload="metadata" poster="media/live_fire_poster.jpg">
           <source src="media/live_fire.webm" type="video/webm"><source src="media/live_fire.mp4" type="video/mp4"></video>
-          <figcaption>The Bonfire preset on a cube.</figcaption></figure>
+          <figcaption>The Bonfire preset on Suzanne, moved while it burns.</figcaption></figure>
         <figure><video class="clip" muted loop playsinline preload="metadata" poster="media/live_clouds_poster.jpg">
           <source src="media/live_clouds.webm" type="video/webm"><source src="media/live_clouds.mp4" type="video/mp4"></video>
           <figcaption>A Cumulus cloud growing, at twice the speed.</figcaption></figure>

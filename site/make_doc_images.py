@@ -134,7 +134,10 @@ def panel(name, crop_h):
 
 def tf_panels():
     """the sidebar with one sub-panel open at a time (opened by clicks): Emitters, Forces & Colliders | Look | Particles"""
-    tiles = [panel("panel_emitters", 845), panel("panel_look", 845), panel("panel_particles", 845)]
+    part = panel("panel_particles", 845)
+    cut = 832                                                # under Sprite Export: hide the header of a panel the add-on no longer has
+    part.paste(part.getpixel((4, cut - 4)), (0, cut, part.width, part.height))
+    tiles = [panel("panel_emitters", 845), panel("panel_look", 845), part]
     save(grid(tiles, 3, gap=10), "tf_panels")
 
 
@@ -154,20 +157,8 @@ def tf_sprites():
     save(grid(tiles, 5), "tf_sprites")
 
 
-def tf_manta_new():
-    """manta.blend (nice_fire copy without the live fire), Cube selected, sidebar widened: before Make Fire"""
-    im = raw("manta_new_keep", VIEW)
-    ellipse(im, 1334, 519, 212, 19)                     # Make Fire button
-    save(im, "tf_manta_new", 1280)
-
-
-def tf_manta_edit():
-    """after turbo_fire.make_fire, frames 1 - 45 played (Replay cache)"""
-    save(raw("manta_edit", VIEW), "tf_manta_edit", 1280)
-
-
 ALL = [tf_start, tf_picker, tf_looks, tf_particles, tf_fields, tf_dye, tf_handles, tf_filters, tf_lights,
-       tf_panels, tf_sprites, tf_manta_new, tf_manta_edit]
+       tf_panels, tf_sprites]
 
 if __name__ == "__main__":
     want = set(sys.argv[2:])

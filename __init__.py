@@ -1,4 +1,4 @@
-#  Turbo Fire - one-click fire and smoke from any mesh
+#  Turbo Fire - live GPU fire, smoke and explosions in the viewport
 #  (c) 2026 Bartosz Styperek
 #
 # ##### BEGIN GPL LICENSE BLOCK #####
@@ -12,15 +12,15 @@ if "bpy" in locals():
 
     importlib.reload(live)  # noqa: F821
     importlib.reload(sprites)  # noqa: F821
-    importlib.reload(fire)  # noqa: F821
+    importlib.reload(settings)  # noqa: F821
 else:
-    from . import live, sprites, fire
+    from . import live, sprites, settings
 
 import bpy  # noqa: E402, F401 - its presence in locals() marks a reload
 
 
 def register():
-    fire.register()
+    settings.register()
     live.register()
     sprites.register()
 
@@ -28,4 +28,4 @@ def register():
 def unregister():
     sprites.unregister()
     live.unregister()
-    fire.unregister()
+    settings.unregister()

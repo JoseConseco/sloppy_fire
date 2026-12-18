@@ -3,7 +3,7 @@
 The live mode simulates fire, smoke and sparks on your graphics card, right in the viewport. You see the fire at once. There is no baking before you see it, and changes show while it burns.
 
 <video style="width:100%;max-width:1280px" controls muted loop playsinline preload="metadata" poster="../media/live_fire_poster.jpg" src="../media/live_fire.mp4"></video>
-*A live fire in the viewport, as it plays. [Getting Started](getting_started.md) shows the first steps in a video with a voice-over.*
+*The Bonfire preset on Suzanne. Move the mesh while it burns, and the fire follows. [Getting Started](getting_started.md) shows the first steps in a video with a voice-over.*
 
 ## Steps
 
