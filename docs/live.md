@@ -174,8 +174,8 @@ At the top are eight **look presets**. A look sets the lighting, the inner glow 
 | Toon | The light comes in a few flat bands, like a cartoon, and the smoke has crisp edges. |
 | Blast | Hot smoke glows. Good for explosions. |
 
-![The same fire in the eight looks](./img/tf_looks.jpg)
-*The same fire, in the same frame, in the eight looks.*
+<video style="width:100%;max-width:1280px" controls muted playsinline preload="metadata" poster="video/tf_looks_poster.jpg" src="video/tf_looks.mp4"></video>
+*The Rocket Engine burning while the looks are clicked one by one. At the end, `Flame Color` is turned blue and `Brightness` is raised by hand.*
 
 A look changes only the settings below. It does not change the simulation, and the fire does not restart.
 
@@ -208,8 +208,8 @@ A look changes only the settings below. It does not change the simulation, and t
 
 The Look panel lists the emitters under `Smoke Colour per Emitter`. Tick an emitter and pick a colour: its smoke takes on that colour. Where two coloured plumes meet, the colours mix. Smoke from emitters you don't tick has the normal `Smoke Color`.
 
-![Red, blue and yellow smoke from three spheres](./img/tf_dye.jpg)
-*Three emitters with their own smoke colour. Where the plumes meet, the colours mix.*
+<video style="width:100%;max-width:1280px" autoplay muted loop playsinline preload="metadata" poster="video/tf_dye_poster.jpg" src="video/tf_dye.mp4"></video>
+*Three spheres with their own smoke colour, turning around a parent empty. Where the plumes meet, the colours mix.*
 
 The bake keeps the colours, in the grids `dye` and `dye_weight`. In Cycles, more `Volume Bounces` (Render > Light Paths) make coloured smoke brighter.
 

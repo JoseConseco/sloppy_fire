@@ -82,14 +82,6 @@ def tf_picker():
     save(im, "tf_picker", 928)
 
 
-def tf_looks():
-    """nice_fire.blend copy, Bonfire, 96 steps, sidebar closed; view (82, 28) dist 1.9 shift z 0.25; live_look switched between shots"""
-    keys = [("DEFAULT", "Default"), ("NIGHT", "Night"), ("INFERNO", "Inferno"), ("SOFT", "Soft"),
-            ("DAYLIGHT", "Daylight"), ("CINEMATIC", "Cinematic"), ("TOON", "Toon"), ("BLAST", "Blast")]
-    tiles = [label(fit(raw("look_" + k, (500, 120, 1070, 900)), 300), n) for k, n in keys]
-    save(grid(tiles, 4), "tf_looks", 1212)
-
-
 def tf_particles():
     """the same fire on a dark viewport background (Shading > Background > Viewport), 72 steps, one kind each"""
     keys = [("SPARKS", "Sparks"), ("EMBERS", "Embers"), ("ASH", "Ash"), ("DEBRIS", "Debris")]
@@ -102,11 +94,6 @@ def tf_fields():
     keys = [("NONE", "No field"), ("WIND", "Wind"), ("VORTEX", "Vortex"), ("TURBULENCE", "Turbulence")]
     tiles = [label(fit(raw("field_" + k, (430, 110, 1150, 950)), 300), n) for k, n in keys]
     save(grid(tiles, 4), "tf_fields", 1218)
-
-
-def tf_dye():
-    """three spheres 0.75 m apart, Smoke Plume, each with its own smoke colour, 140 steps"""
-    save(raw("dye", (380, 240, 1220, 880)), "tf_dye", 840)
 
 
 def tf_handles():
@@ -157,7 +144,7 @@ def tf_sprites():
     save(grid(tiles, 5), "tf_sprites")
 
 
-ALL = [tf_start, tf_picker, tf_looks, tf_particles, tf_fields, tf_dye, tf_handles, tf_filters, tf_lights,
+ALL = [tf_start, tf_picker, tf_particles, tf_fields, tf_handles, tf_filters, tf_lights,
        tf_panels, tf_sprites]
 
 if __name__ == "__main__":
