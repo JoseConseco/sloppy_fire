@@ -163,6 +163,8 @@ def main():
                     setattr(s, k, v)
             burst = s.live_emit_duration > 0.0
             steps = int(min(60, s.live_emit_duration * 24 + 26)) if burst else (130 if cat in ("SMOKE", "CLOUD", "LIQUID") else 100)
+            if cat == "CLOUD":
+                steps = 300                                   # 12.5 s: before that every cloud is the same young puff
             if cat == "LIQUID":
                 steps = 110 if burst else 130                 # a drop or a dam break needs time to sink or surge
             if os.environ.get("TF_THUMBS_STEPS"):

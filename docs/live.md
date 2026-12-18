@@ -95,6 +95,7 @@ In both cases the box stays as you made it: `Restart`, presets and `Quality` no 
 | Turbulence | Random gusts that break up the flames and the smoke. |
 | Turbulence Size | Size of the gusts. |
 | Jet | Fuel leaves the emitter with this speed and direction: a burner, a rocket or a flamethrower. 0 means the fire rises by itself. |
+| Jet Follows Rotation | The `Jet` is in the emitter's own axes: rotate the emitter to aim the flame, also while the fire burns. With several emitters, the first one aims it. Make the box big enough for every direction you aim at (the box does not turn with the emitter while the fire burns). |
 
 **Force objects.** Click `Line`, `Eddies` or `Field` under `Add Force`. Turbo Fire adds an empty at the 3D cursor. Move, turn and scale it like any object. The panel shows the settings of the forces, and so does the `Turbo Fire Force` panel in the `Object` properties.
 

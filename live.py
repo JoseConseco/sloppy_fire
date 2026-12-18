@@ -1335,7 +1335,9 @@ class LiveSim:
         scale = max(N) / 64.0  # forces are tuned at 64 voxels; keep the look when the resolution changes
         vs = self.voxel_size() * max(bpy.data.objects[self.domain_name].matrix_world.to_scale())   # metres per voxel
         amb = tuple(s.live_wind[i] / vs[i] for i in range(3))
-        jet = tuple(s.live_jet[i] / vs[i] for i in range(3))
+        jw = _jet(s, self.emitter_names)
+        jw = bpy.data.objects[self.domain_name].matrix_world.to_quaternion().inverted() @ jw   # into the box's axes
+        jet = tuple(jw[i] / vs[i] for i in range(3))
         D(self._run("advect_vel", samplers=[("vel", "vel")], images=[("dst", "vel2")], N=N, dt=dt, damp=0.998 * math.exp(-s.live_drag * dt), amb=amb), *g)
         on = 1.0 if s.live_emit_duration <= 0.0 or self.time < s.live_emit_duration else 0.0   # burst: emit only at the start
         D(self._run("advect_sl", samplers=[("vel", "vel2"), ("scal", "scal")], images=[("dst", "hat")], N=N, dt=dt), *g)
@@ -2014,12 +2016,12 @@ def fit_domain(domain, s):
         boxes = []
         for f in sorted(set(range(sc.frame_start, sc.frame_end + 1, max(1, n // 24))) | {sc.frame_end}):
             sc.frame_set(f)
-            boxes.append(_fit_box(*_world_bounds(emitters), s))
+            boxes.append(_fit_box(*_world_bounds(emitters), s, _jet(s, [o.name for o in emitters])))
         sc.frame_set(keep)
         b0 = Vector(tuple(min(b[0][i] for b in boxes) for i in range(3)))
         b1 = Vector(tuple(max(b[1][i] for b in boxes) for i in range(3)))
     else:
-        b0, b1 = _fit_box(*_world_bounds(emitters), s)
+        b0, b1 = _fit_box(*_world_bounds(emitters), s, _jet(s, [o.name for o in emitters]))
     c = (b0 + b1) * 0.5
     mesh = domain.data
     mesh.clear_geometry()
@@ -2029,7 +2031,17 @@ def fit_domain(domain, s):
     bpy.context.view_layer.update()
 
 
-def _fit_box(lo, hi, s):
+def _jet(s, names):
+    """The Jet in world space: with Jet Follows Rotation, turned by the first emitter's rotation (its local axes)"""
+    j = Vector(s.live_jet)
+    if s.live_jet_rotate and j.length > 0.0:
+        ob = next((bpy.data.objects[n] for n in names if n in bpy.data.objects), None)
+        if ob is not None:
+            j = ob.matrix_world.to_quaternion() @ j
+    return j
+
+
+def _fit_box(lo, hi, s, jet=None):
     """World corners of the box around emitters with these bounds: Width x their size around, Height x above"""
     size = hi - lo
     span = max(math.sqrt(max(size.x, 0.01) * max(size.y, 0.01)), max(size) * 0.5, 0.1)   # the footprint: a long log is not a big fire
@@ -2039,7 +2051,8 @@ def _fit_box(lo, hi, s):
     hx, hy = size.x * 0.5 + span * s.live_width * 0.5, size.y * 0.5 + span * s.live_width * 0.5   # room around it on each side
     half = max(hx, hy)
     z0, z1 = lo.z - span * 0.25, hi.z + span * s.live_height
-    push = Vector(s.live_jet) + Vector(s.live_wind) * 0.5        # where the fire is blown to
+    jet = Vector(s.live_jet) if jet is None else jet
+    push = jet + Vector(s.live_wind) * 0.5                       # where the fire is blown to
     if push.length > 1e-6:
         d = push.normalized()
         if d.z < -0.7:                                            # pointing down (a rocket): the room goes below
@@ -2051,7 +2064,7 @@ def _fit_box(lo, hi, s):
             hx, hy = hx * 1.4, hy * 1.4
     if s.live_smoke_weight >= 8.0 and s.live_buoyancy <= 1.0:     # a heavy fluid falls and pools: down to the ground (z = 0)
         z0 = 0.0 if lo.z >= -1e-3 else lo.z - span * s.live_height      # below the ground: room below it
-        z1 = hi.z + span * (s.live_height if s.live_jet[2] > 0.5 else 0.75)   # a fountain needs room above too
+        z1 = hi.z + span * (s.live_height if jet.z > 0.5 else 0.75)   # a fountain needs room above too
     return Vector((c.x - hx, c.y - hy, z0)), Vector((c.x + hx, c.y + hy, z1))
 
 
@@ -3072,7 +3085,7 @@ EXPLODE = dict(look="INFERNO", after=dict(live_smoke_mode="FLAT", live_glow_stre
                live_turbulence=2.0, live_turbulence_size=3.0, live_smoke_color=(0.1, 0.095, 0.09),
                live_expansion=1.5, live_emit_duration=0.9, live_width=4.0, live_height=5.0)
 
-CLOUDY = dict(live_fuel=1.0, live_burn_rate=0.5, live_buoyancy=5.0, live_vorticity=5.0, live_flame_vorticity=0.0, live_cooling=1.5,
+CLOUDY = dict(live_fuel=1.0, live_burn_rate=0.5, live_buoyancy=5.0, live_vorticity=0.5, live_flame_vorticity=0.0, live_cooling=1.5,
               live_smoke_amount=5.0, live_brightness=0.0, live_smoke_density=1.4, live_smoke_color=(0.93, 0.94, 0.96), live_emit_from="VOLUME",
               live_emit_duration=1.5, live_turbulence=1.0, live_turbulence_size=4.0, live_width=2.0, live_height=2.5, live_dissipation=0.08)
 LIQUID = dict(live_fuel=0.5, live_burn_rate=0.3, live_buoyancy=0.0, live_vorticity=1.0, live_flame_vorticity=0.0, live_cooling=6.0,
@@ -3240,14 +3253,14 @@ PRESETS = {  # id: (category, name, description, overrides)
     "GOLD": ("MAGIC", "Golden Fire", "Bright yellow, calm", dict(live_flame_color=YELLOW, live_flame_vorticity=4.0, live_smoke_amount=0.2, live_brightness=1.0, live_particles="SPARKS", live_particle_rate=40.0, live_particle_speed=1.5, live_particle_gravity=1.0)),
     # ---- clouds: a thermal of white smoke that rises, cools and billows
     "CUMULUS": ("CLOUD", "Cumulus Cloud", "A puffy fair-weather cloud", dict(CLOUDY)),
-    "CRISP_CUMULUS": ("CLOUD", "Crisp Cumulus", "Hard-edged cauliflower billows", dict(CLOUDY, live_vorticity=8.0, live_turbulence=2.0, live_turbulence_size=3.0,
+    "CRISP_CUMULUS": ("CLOUD", "Crisp Cumulus", "Hard-edged cauliflower billows", dict(CLOUDY, live_turbulence=2.0, live_turbulence_size=3.0,
                                                                                     live_smoke_density=2.5, live_sharpness=1.0)),
     "CUMULONIMBUS": ("CLOUD", "Cumulonimbus", "A tall tower of cloud", dict(CLOUDY, live_buoyancy=9.0, live_emit_duration=3.0, live_cooling=0.8, live_width=1.6,
                                                                         live_height=5.0)),
     "THUNDERHEAD": ("CLOUD", "Thunderhead", "A dark storm tower", dict(CLOUDY, live_smoke_color=(0.42, 0.44, 0.48), live_buoyancy=10.0, live_emit_duration=3.0,
                                                                     live_cooling=0.8, live_smoke_density=2.0, live_width=1.8, live_height=5.0)),
     "STRATUS": ("CLOUD", "Stratus Layer", "A flat grey sheet", dict(CLOUDY, live_smoke_color=(0.8, 0.81, 0.83), live_buoyancy=1.0, live_emit_duration=0.0,
-                                                                  live_wind=(0.6, 0.0, 0.0), live_smoke_amount=2.0, live_vorticity=2.0, live_width=3.0, live_height=1.2)),
+                                                                  live_wind=(0.6, 0.0, 0.0), live_smoke_amount=2.0, live_width=3.0, live_height=1.2)),
     "CIRRUS": ("CLOUD", "Cirrus Cloud", "Thin wisps stretched by the wind", dict(CLOUDY, live_buoyancy=2.0, live_emit_duration=0.0, live_smoke_amount=1.2,
                                                                                live_smoke_density=0.5, live_wind=(2.5, 0.0, 0.0), live_turbulence=3.0, live_turbulence_size=6.0,
                                                                                live_width=3.0, live_height=1.5)),
@@ -3260,7 +3273,7 @@ PRESETS = {  # id: (category, name, description, overrides)
                  dict(CLOUDY, live_emit_duration=0.0, live_buoyancy=0.5, live_jet=(-4.0, 0.0, 0.0), live_smoke_amount=0.8, live_smoke_density=0.6,
                       live_turbulence=1.0, live_emit_from="SURFACE", live_width=2.0, live_height=1.0)),
     "BILLOW_FOG": ("CLOUD", "Billow Fog", "Soft fog that swells and tumbles", dict(CLOUDY, live_buoyancy=2.0, live_emit_duration=0.0,
-                                                                                live_smoke_amount=2.5, live_smoke_density=0.8, live_vorticity=6.0, live_width=3.0, live_height=1.6)),
+                                                                                live_smoke_amount=2.5, live_smoke_density=0.8, live_width=3.0, live_height=1.6)),
     # ---- liquids: a heavy fluid that falls and pools (no free surface, no droplets)
     "INK_DROP": ("LIQUID", "Ink Drop", "A drop of ink sinking and curling in water", dict(LIQUID, live_emit_duration=0.3, live_smoke_weight=25.0, live_vorticity=5.0,
                                                                                       live_smoke_color=(0.05, 0.05, 0.12), live_smoke_density=1.2)),
@@ -3496,7 +3509,7 @@ class TURBOFIRE_PT_live_sim(_LiveSub, bpy.types.Panel):
 
 class TURBOFIRE_PT_live_forces(_LiveSub, bpy.types.Panel):
     bl_label = "Emitters, Forces & Colliders"
-    props = ("live_wind", "live_turbulence", "live_turbulence_size", "live_jet")
+    props = ("live_wind", "live_turbulence", "live_turbulence_size", "live_jet", "live_jet_rotate")
 
     def draw(self, context):
         super().draw(context)
@@ -3857,6 +3870,9 @@ LIVE_PROPS = dict(
                                             default=(0.0, 0.0, 0.0), soft_min=-20.0, soft_max=20.0),
     live_turbulence=bpy.props.FloatProperty(name="Turbulence", description="Random gusts that break up flames and smoke", default=0.0, min=0.0, soft_max=10.0),
     live_turbulence_size=bpy.props.FloatProperty(name="Turbulence Size", description="Size of the gusts, in voxels at Mid quality", default=8.0, min=1.0, soft_max=40.0),
+    live_jet_rotate=bpy.props.BoolProperty(name="Jet Follows Rotation", default=False,
+                                           description="The Jet is in the emitter's own axes: rotate the emitter to aim it (a flamethrower, a turning nozzle). "
+                                                       "With several emitters the first one aims the jet"),
     live_jet=bpy.props.FloatVectorProperty(name="Jet", description="Fuel leaves the emitter with this velocity (metres per second): a burner, rocket or flamethrower. 0 = rises by itself",
                                            subtype="VELOCITY", size=3, default=(0.0, 0.0, 0.0), soft_min=-40.0, soft_max=40.0),
     live_particles=bpy.props.EnumProperty(name="Particles", items=[("NONE", "None", "No particles"), ("SPARKS", "Sparks", "Fast sparks that fall with gravity"),
