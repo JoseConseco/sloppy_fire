@@ -62,6 +62,8 @@ The line under the buttons shows the grid size and the step count.
 | Flame Life | How long a flame keeps glowing after its fuel has burnt. Longer gives taller tongues. |
 | Smoke Amount | How much smoke the fire makes. |
 | Expansion | Burning gas pushes outwards, like a fireball. Use 0 for a normal fire. |
+| Expansion Rise | Seconds the expansion takes to build up. With `Rise` or `Fade` above 0, all the hot gas expands, not only where flames burn, and the push follows this timing from the start of each burst: slow, then fast, then slow. Use it for puffs and blasts that keep moving and come to a smooth stop. |
+| Expansion Fade | Seconds the expansion takes to die away after the rise. 0: it lasts as long as the gas is hot. |
 | Emit For | Seconds the emitter gives off fuel. 0 means all the time. A short time makes an explosion. |
 | Bursts | With `Emit For`: how many times the emitter goes off. Several bursts make a chain of explosions or a cook-off. |
 | Burst Gap | Seconds from one burst to the next. |
