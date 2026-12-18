@@ -267,6 +267,26 @@ void main(){
 }""",
         group=(64, 1, 1),
     ),
+    # the same with the emitter attributes (Geometry Nodes): mask4 = (fuel, smoke, heat, 1), emv = (velocity in voxels/s, 1)
+    "splat_attr": dict(
+        samplers=[("pts", "FLOAT_2D"), ("pat", "FLOAT_2D"), ("pvel", "FLOAT_2D")],
+        images=[("dst", "RGBA32F", "WRITE"), ("dstv", "RGBA32F", "WRITE")],
+        consts=[("VEC3", "N"), ("INT", "count"), ("INT", "width")],
+        src="""
+void main(){
+  int i = int(gl_GlobalInvocationID.x);
+  if (i >= count) return;
+  ivec2 t = ivec2(i % width, i / width);
+  vec3 p = texelFetch(pts, t, 0).xyz;
+  vec4 a = texelFetch(pat, t, 0), v = texelFetch(pvel, t, 0);
+  ivec3 b = ivec3(floor(p - 0.5));
+  for (int z = 0; z < 2; z++) for (int y = 0; y < 2; y++) for (int x = 0; x < 2; x++) {
+    ivec3 c = b + ivec3(x, y, z);
+    if (!outside(c, N)) { imageStore(dst, c, a); if (v.w > 0.0) imageStore(dstv, c, v); }
+  }
+}""",
+        group=(64, 1, 1),
+    ),
     # semi-Lagrangian advection of velocity, with damping and closed walls
     "advect_vel": dict(
         samplers=[("vel", "FLOAT_3D")],
@@ -315,7 +335,7 @@ void main(){
                   ("trail", "FLOAT_3D")],
         images=[("dst", "RGBA32F", "WRITE")],
         consts=[("VEC3", "N"), ("FLOAT", "dt"), ("VEC4", "emit"), ("VEC4", "burn"), ("FLOAT", "sharp"), ("VEC4", "trl"), ("FLOAT", "revert"), ("FLOAT", "diss"),
-                ("FLOAT", "fl_life")],
+                ("FLOAT", "fl_life"), ("FLOAT", "attr")],
         src="""
 // emit = (fuel amount, emit temperature, smoke amount at emitter, time)
 // burn = (burn rate, heat released, smoke from burning, cooling)
@@ -340,14 +360,16 @@ void main(){
     // Clamp: cut the correction at the limits. Revert: where it overshoots, keep the semi-Lagrangian value (smoother)
     s = revert > 0.5 ? mix(corr, s, min(vec4(1.0), vec4(lessThan(corr, lo)) + vec4(greaterThan(corr, hi)))) : clamp(corr, lo, hi);
   }
-  float m = texelFetch(mask, c, 0).r;
+  vec4 mk = texelFetch(mask, c, 0);                 // attr: (fuel, smoke, heat, emitter) from the emitter's attributes
+  if (attr < 0.5) mk = vec4(mk.r);
+  float m = mk.a;
   // flickering emission: the emitter gives off fuel in moving patches
   vec3 pn = p * (64.0 / max(N.x, max(N.y, N.z)));   // patch size follows the box, not the voxels: the same flicker at any resolution
   float n = noise(pn * 0.35 + vec3(0.0, 0.0, -emit.w * 3.0)) * 0.7 + noise(pn * 0.9 - vec3(0.0, 0.0, emit.w * 5.0)) * 0.3;
   float e = m * smoothstep(0.25, 0.75, n);
-  s.z = max(s.z, e * emit.x);                       // fuel
-  s.y = max(s.y, e * emit.y);                       // hot: ignites
-  s.x = max(s.x, e * emit.z);
+  s.z = max(s.z, e * mk.r * emit.x);                // fuel
+  s.y = max(s.y, e * mk.b * emit.y);                // hot: ignites
+  s.x = max(s.x, e * mk.g * emit.z);
   if (trl.x > 0.5) {                                  // particle trails: smoke (r, per second), fire (g: fuel + heat), heat (b)
     vec4 tr = texelFetch(trail, c, 0);
     s.x += tr.r * dt;
@@ -382,9 +404,9 @@ void main(){
     ),
     # buoyancy (temperature up, smoke down), vorticity confinement (stronger in flames), push at the emitter
     "forces": dict(
-        samplers=[("vel", "FLOAT_3D"), ("scal", "FLOAT_3D"), ("crl", "FLOAT_3D"), ("mask", "FLOAT_3D")],
+        samplers=[("vel", "FLOAT_3D"), ("scal", "FLOAT_3D"), ("crl", "FLOAT_3D"), ("mask", "FLOAT_3D"), ("emv", "FLOAT_3D")],
         images=[("dst", "RGBA32F", "WRITE")],
-        consts=[("VEC3", "N"), ("FLOAT", "dt"), ("VEC4", "frc"), ("VEC4", "wind"), ("VEC4", "turb"), ("VEC4", "jet")],
+        consts=[("VEC3", "N"), ("FLOAT", "dt"), ("VEC4", "frc"), ("VEC4", "wind"), ("VEC4", "turb"), ("VEC4", "jet"), ("FLOAT", "attr")],
         src="""
 // frc = (buoyancy, smoke weight, vorticity, flame vorticity)
 // wind = (wind xyz in voxels/s, pull per second); turb = (strength, size in voxels, time, unused); jet = (velocity xyz, on)
@@ -400,7 +422,7 @@ void main(){
                   W(c + ivec3(0,0,1)) - W(c - ivec3(0,0,1))) * 0.5;
   vec3 conf = vec3(0.0);
   if (length(eta) > 1e-5) conf = cross(normalize(eta), w.xyz) * (frc.z + frc.w * min(s.w, 1.0));
-  float m = texelFetch(mask, c, 0).r;
+  float m = attr > 0.5 ? texelFetch(mask, c, 0).a : texelFetch(mask, c, 0).r;
   // turbulence: an animated noise force, only where there is gas to move
   vec3 tp = vec3(c) / max(turb.y, 1.0) + vec3(0.0, 0.0, -turb.z * 0.7);
   vec3 tn = vec3(noise(tp), noise(tp + 31.7), noise(tp + 71.3)) * 2.0 - 1.0;
@@ -410,6 +432,10 @@ void main(){
   // jet: the fuel stream carries the jet's momentum, so the flow is pulled to the jet velocity wherever fuel is
   if (jet.w > 0.5) v = mix(v, jet.xyz, max(m, clamp(s.z * 1.5, 0.0, 1.0) * min(1.0, 6.0 * dt)));
   else if (m > 0.0 && frc.x > 0.0) v.z = max(v.z, m * frc.x * 0.6);   // fuel leaves the emitter upwards (only there: heavy smoke must fall)
+  if (attr > 0.5) {                                   // tf_velocity: the gas leaves these emitter points with their own velocity
+    vec4 ev = texelFetch(emv, c, 0);
+    if (ev.w > 0.0) v = ev.xyz;
+  }
   imageStore(dst, c, vec4(v, 0.0));
 }""",
     ),
@@ -845,8 +871,36 @@ def shaders():
 
 
 # ---------------------------------------------------------------- simulation
-def _eval_tris(o, deps):
-    """(ntri, 3, 3) triangles of the evaluated mesh (modifiers, shape keys, armature), in the object's local space"""
+# named attributes an emitter mesh can carry, e.g. made with Geometry Nodes (Store Named Attribute). Read per emitter point:
+# tf_fuel, tf_smoke, tf_heat multiply the emission (1 = as the settings say, 0 = none); tf_velocity: the speed and direction
+# the gas leaves that point with (metres per second, the object's axes); tf_color: the colour of the smoke it gives off
+GN_ATTRS = ("tf_fuel", "tf_smoke", "tf_heat", "tf_velocity", "tf_color")
+_ATTR_KEY = {"FLOAT": "value", "INT": "value", "INT8": "value", "BOOLEAN": "value", "FLOAT_VECTOR": "vector", "FLOAT2": "vector",
+             "FLOAT_COLOR": "color", "BYTE_COLOR": "color"}
+
+
+def _corner_values(me, name, idx, loops, polys):
+    """(ntri, 3, 4) values of the named attribute at the triangle corners (missing components 0), or None"""
+    a = me.attributes.get(name)
+    if a is None or a.domain not in ("POINT", "CORNER", "FACE") or a.data_type not in _ATTR_KEY or len(a.data) == 0:
+        return None
+    key = _ATTR_KEY[a.data_type]
+    width = {"value": 1, "color": 4}.get(key, 2 if a.data_type == "FLOAT2" else 3)
+    dtype = bool if a.data_type == "BOOLEAN" else np.int32 if a.data_type in ("INT", "INT8") else np.float32
+    raw = np.empty(len(a.data) * width, dtype)
+    a.data.foreach_get(key, raw)
+    vals = np.zeros((len(a.data), 4), np.float32)
+    vals[:, :width] = raw.reshape(-1, width)
+    if a.domain == "POINT":
+        return vals[idx]
+    if a.domain == "CORNER":
+        return vals[loops]
+    return np.repeat(vals[polys][:, None, :], 3, axis=1)
+
+
+def _eval_tris(o, deps, attrs=False):
+    """(ntri, 3, 3) triangles of the evaluated mesh (modifiers, shape keys, armature), in the object's local space.
+    attrs: also {name: (ntri, 3, 4)} of the GN_ATTRS the mesh has"""
     ev = o.evaluated_get(deps)
     me = ev.to_mesh()
     try:
@@ -855,9 +909,40 @@ def _eval_tris(o, deps):
         me.vertices.foreach_get("co", co)
         idx = np.empty(len(me.loop_triangles) * 3, np.int32)
         me.loop_triangles.foreach_get("vertices", idx)
-        return co.reshape(-1, 3)[idx.reshape(-1, 3)]
+        idx = idx.reshape(-1, 3)
+        tl = co.reshape(-1, 3)[idx]
+        if not attrs:
+            return tl
+        att = {}
+        if any(me.attributes.get(n) is not None for n in GN_ATTRS):
+            nt = len(me.loop_triangles)
+            loops = np.empty(nt * 3, np.int32)
+            me.loop_triangles.foreach_get("loops", loops)
+            polys = np.empty(nt, np.int32)
+            me.loop_triangles.foreach_get("polygon_index", polys)
+            for n in GN_ATTRS:
+                v = _corner_values(me, n, idx, loops.reshape(-1, 3), polys)
+                if v is not None:
+                    att[n] = v
+        return tl, att
     finally:
         ev.to_mesh_clear()
+
+
+def _point_attrs(att, tri, u, v):
+    """Per point: (fuel, smoke, heat, 1), (velocity xyz, has), (colour rgb, has) from the attributes of its triangle"""
+    n = len(tri)
+    pat, pvel, pcol = np.ones((n, 4), np.float32), np.zeros((n, 4), np.float32), np.zeros((n, 4), np.float32)
+    if n == 0:
+        return pat, pvel, pcol
+    for i, name in enumerate(("tf_fuel", "tf_smoke", "tf_heat")):
+        if name in att:
+            pat[:, i] = np.maximum(_bary(att[name], tri, u, v)[:, 0], 0.0)
+    if "tf_velocity" in att:
+        pvel[:, :3], pvel[:, 3] = _bary(att["tf_velocity"], tri, u, v)[:, :3], 1.0
+    if "tf_color" in att:
+        pcol[:, :3], pcol[:, 3] = _bary(att["tf_color"], tri, u, v)[:, :3], 1.0
+    return pat, pvel, pcol
 
 
 def _tri_area(tl, o):
@@ -890,13 +975,16 @@ class _Surface:
     def __init__(self, objs, voxel, seed=1):
         self.rng = np.random.default_rng(seed)
         deps = bpy.context.evaluated_depsgraph_get()
-        per = []
+        per, atts = [], []
         for o in objs:
-            tl = _eval_tris(o, deps)
+            tl, att = _eval_tris(o, deps, attrs=True)
             per.append((tl, _tri_area(tl, o)))
+            atts.append(att)
         total = sum(float(a.sum()) for _tl, a in per)
         count = int(np.clip(total / (voxel * voxel) * 6, 4000, 600000)) if total > 0 else 0   # ~6 points per voxel patch
-        pts, own, self.tri, self.u, self.v, self.ntri = [], [], [], [], [], []
+        pts, own, self.tri, self.u, self.v, self.ntri, pa = [], [], [], [], [], [], []
+        self.has_attr = [bool(att) for att in atts]
+        self.attr_names = [sorted(att) for att in atts]          # shown in the Emitters box
         for k, (tl, a) in enumerate(per):
             n = int(round(count * float(a.sum()) / total)) if total > 0 else 0
             if n == 0 or len(tl) == 0:
@@ -905,6 +993,7 @@ class _Surface:
             else:
                 tri, u, v = _sample_tris(a, n, self.rng)
             pts.append(_bary(tl, tri, u, v) if len(tri) else np.zeros((0, 3), np.float32))
+            pa.append(_point_attrs(atts[k], tri, u, v))
             own.append(np.full(len(tri), k))
             self.tri.append(tri)
             self.u.append(u)
@@ -912,7 +1001,12 @@ class _Surface:
             self.ntri.append(len(tl))
         self.points = np.concatenate(pts).astype(np.float32) if pts else np.zeros((0, 3), np.float32)
         self.owner = np.concatenate(own) if own else np.zeros(0, int)
+        self.pat, self.pvel, self.pcol = ((np.concatenate([x[j] for x in pa]) if pa else np.zeros((0, 4), np.float32)) for j in range(3))
         self.stamps = {}
+
+    @property
+    def any_attr(self):
+        return any(self.has_attr)
 
     def refresh(self, names, points):
         """Move the points of deforming objects to their current shape. points: the array the surface points start
@@ -927,13 +1021,17 @@ class _Surface:
                 continue
             self.stamps[name] = stamp
             deps = deps or bpy.context.evaluated_depsgraph_get()
-            tl = _eval_tris(o, deps)
+            tl, att = _eval_tris(o, deps, attrs=True)
             if len(tl) == 0:
                 continue
             if len(tl) != self.ntri[k]:                       # the topology changed: sample again
                 self.tri[k], self.u[k], self.v[k] = _sample_tris(_tri_area(tl, o), len(self.tri[k]), self.rng)
                 self.ntri[k] = len(tl)
-            points[np.flatnonzero(self.owner == k)] = _bary(tl, self.tri[k], self.u[k], self.v[k])
+            rows = np.flatnonzero(self.owner == k)
+            points[rows] = _bary(tl, self.tri[k], self.u[k], self.v[k])
+            self.has_attr[k] = bool(att)                      # attributes can come and go (a node tree being edited)
+            self.attr_names[k] = sorted(att)
+            self.pat[rows], self.pvel[rows], self.pcol[rows] = _point_attrs(att, self.tri[k], self.u[k], self.v[k])
 
 
 _GEOM_STAMP = {}   # object name -> count of geometry updates seen (edits, posing an armature)
@@ -1029,6 +1127,7 @@ class LiveSim:
             vp, vo = _volume_points(emitters, vox)
             self.points_local = np.concatenate([self.points_local, vp])
             self.points_owner = np.concatenate([self.points_owner, vo])
+        self.attr_live = None                      # (fuel/smoke/heat, velocity, colour) of the uploaded points, when emitters carry attributes
         self.csurf = _Surface(colliders, vox, seed=2) if colliders else None
         self.cpoints_local, self.cpoints_owner = (self.csurf.points, self.csurf.owner) if colliders else (None, None)
         self.tex = {}
@@ -1097,24 +1196,47 @@ class LiveSim:
         domain = bpy.data.objects[self.domain_name]
         to_dom = domain.matrix_world.inverted()
         out, owners = [], []
+        attr = key == "pts" and self.surf.any_attr
+        if attr:                                             # volume points (after the surface ones) carry no attributes
+            nv = len(local) - len(self.surf.owner)
+            pat = np.concatenate([self.surf.pat, np.ones((nv, 4), np.float32)])
+            pvel = np.concatenate([self.surf.pvel, np.zeros((nv, 4), np.float32)])
+            pcol = np.concatenate([self.surf.pcol, np.zeros((nv, 4), np.float32)])
+            vs = np.array(self.voxel_size() * max(domain.matrix_world.to_scale()), np.float32)   # metres per voxel
+            dq = domain.matrix_world.to_quaternion().inverted()
+            a_out, v_out, c_out = [], [], []
         for i, name in enumerate(names):
             o = bpy.data.objects.get(name)
             if o is None:
                 continue
             m = np.array(to_dom @ o.matrix_world, dtype=np.float32)
-            p = local[owner == i]
+            sel = owner == i
+            p = local[sel]
             p = p @ m[:3, :3].T + m[:3, 3]
             out.append(p)
             owners.append(np.full(len(p), i))
+            if attr:
+                r = np.array((dq @ o.matrix_world.to_quaternion()).to_matrix(), np.float32)   # the object's axes -> the box's
+                pv = pvel[sel].copy()
+                pv[:, :3] = (pv[:, :3] @ r.T) / vs                                          # m/s -> voxels/s
+                a_out.append(pat[sel])
+                v_out.append(pv)
+                c_out.append(pcol[sel])
         pts = np.concatenate(out) if out else np.zeros((1, 3), np.float32)
         if key == "pts":
             self.points_owner_live = np.concatenate(owners) if owners else np.zeros(1, int)   # emitter of each uploaded point
+            self.attr_live = (np.concatenate(a_out), np.concatenate(v_out), np.concatenate(c_out)) if attr and a_out else None
         vox = (pts - np.array(self.bmin, np.float32)) / np.array(self.bsize, np.float32) * np.array(self.Nf, np.float32)
         w = 256
         h = (len(vox) + w - 1) // w
         buf = np.zeros((h * w, 4), np.float32)
         buf[: len(vox), :3] = vox
         self.tex[key] = gpu.types.GPUTexture((w, h), format="RGBA32F", data=gpu.types.Buffer("FLOAT", h * w * 4, buf.ravel()))
+        if key == "pts" and self.attr_live is not None:
+            for k2, arr in (("attr_pat", self.attr_live[0]), ("attr_vel", self.attr_live[1])):
+                b2 = np.zeros((h * w, 4), np.float32)
+                b2[: len(arr)] = arr
+                self.tex[k2] = gpu.types.GPUTexture((w, h), format="RGBA32F", data=gpu.types.Buffer("FLOAT", h * w * 4, b2.ravel()))
         return len(vox), w
 
     def _ext_forces(self, s, dt):
@@ -1244,6 +1366,9 @@ class LiveSim:
 
     def _dye_step(self, dt, on):
         dyes = self._dyes()
+        pc = self.attr_live[2] if self.attr_live is not None and self.attr_live[2][:, 3].any() else None   # tf_color of the points
+        if dyes is None and pc is not None:
+            dyes = [(0.0, 0.0, 0.0, 1.0)] * len(self.emitter_names)
         if dyes is None:
             for k in ("dye", "dye2", "emc", "pcol"):
                 self.tex.pop(k, None)
@@ -1262,6 +1387,9 @@ class LiveSim:
         cols = np.array(dyes, np.float32)
         own = self.points_owner_live
         buf[: len(own)] = cols[own]
+        if pc is not None:
+            has = pc[:, 3] > 0.0
+            buf[: len(pc)][has] = np.concatenate([pc[has, :3], np.full((int(has.sum()), 1), 2.0, np.float32)], 1)
         self.tex["pcol"] = gpu.types.GPUTexture((w, h), format="RGBA32F", data=gpu.types.Buffer("FLOAT", h * w * 4, buf.ravel()))
         D = gpu.compute.dispatch
         D(self._run("dye_splat", samplers=[("pts", "pts"), ("pcol", "pcol")], images=[("dst", "emc")], N=N, count=self.npts, width=w),
@@ -1322,11 +1450,25 @@ class LiveSim:
         D = gpu.compute.dispatch
         self._follow(s)
         # emitter mask
-        D(self._run("clear", images=[("dst", "mask")], N=N), *g)
         count, width = self._upload_points()
         self.npts, self.wpts = count, width
-        D(self._run("splat", samplers=[("pts", "pts")], images=[("dst", "mask")], N=N, count=count, width=width),
-          (count + 63) // 64, 1, 1)
+        attr = self.attr_live is not None
+        if attr:                                             # the emitters carry attributes (Geometry Nodes): fuel, smoke, heat, velocity
+            for k in ("mask4", "emv"):
+                if k not in self.tex:
+                    t = gpu.types.GPUTexture(self.N, format="RGBA32F")
+                    t.filter_mode(True)
+                    self.tex[k] = t
+                self.tex[k].clear(format="FLOAT", value=(0.0, 0.0, 0.0, 0.0))
+            D(self._run("splat_attr", samplers=[("pts", "pts"), ("pat", "attr_pat"), ("pvel", "attr_vel")], images=[("dst", "mask4"), ("dstv", "emv")],
+                        N=N, count=count, width=width), (count + 63) // 64, 1, 1)
+        else:
+            for k in ("mask4", "emv", "attr_pat", "attr_vel"):
+                self.tex.pop(k, None)
+            D(self._run("clear", images=[("dst", "mask")], N=N), *g)
+            D(self._run("splat", samplers=[("pts", "pts")], images=[("dst", "mask")], N=N, count=count, width=width),
+              (count + 63) // 64, 1, 1)
+        mk = "mask4" if attr else "mask"
         D(self._run("clear", images=[("dst", "solid")], N=N), *g)
         if self.collider_names:
             count, width = self._upload_points(self.collider_names, self.cpoints_local, self.cpoints_owner, "cpts")
@@ -1343,14 +1485,14 @@ class LiveSim:
         D(self._run("advect_sl", samplers=[("vel", "vel2"), ("scal", "scal")], images=[("dst", "hat")], N=N, dt=dt), *g)
         trail = "trail" in self.tex and any(ps.live_particle_trail != "NONE" for _k, ps in particle_systems(s))
         trl = (1.0 if trail else 0.0, 0.0, 0.0, 0.0)
-        D(self._run("advect_scal", samplers=[("vel", "vel2"), ("scal", "scal"), ("mask", "mask"), ("hat", "hat"), ("solid", "solid"),
+        D(self._run("advect_scal", samplers=[("vel", "vel2"), ("scal", "scal"), ("mask", mk), ("hat", "hat"), ("solid", "solid"),
                                               ("trail", "trail" if trail else "mask")],
-                    images=[("dst", "scal2")], N=N, dt=dt, sharp=s.live_sharpness, trl=trl, revert=1.0 if s.live_limiter == "REVERT" else 0.0, diss=s.live_dissipation, fl_life=max(s.live_flame_life, 0.01), emit=(s.live_fuel * on, on, 0.08 * s.live_smoke_amount * on, self.time), burn=(s.live_burn_rate, 0.6, 0.25 * s.live_smoke_amount, s.live_cooling)), *g)
+                    images=[("dst", "scal2")], N=N, dt=dt, sharp=s.live_sharpness, trl=trl, revert=1.0 if s.live_limiter == "REVERT" else 0.0, diss=s.live_dissipation, fl_life=max(s.live_flame_life, 0.01), attr=1.0 if attr else 0.0, emit=(s.live_fuel * on, on, 0.08 * s.live_smoke_amount * on, self.time), burn=(s.live_burn_rate, 0.6, 0.25 * s.live_smoke_amount, s.live_cooling)), *g)
         D(self._run("curl", samplers=[("vel", "vel2")], images=[("dst", "crl")], N=N), *g)
-        D(self._run("forces", samplers=[("vel", "vel2"), ("scal", "scal2"), ("crl", "crl"), ("mask", "mask")], images=[("dst", "vel")],
+        D(self._run("forces", samplers=[("vel", "vel2"), ("scal", "scal2"), ("crl", "crl"), ("mask", mk), ("emv", "emv" if attr else "mask")], images=[("dst", "vel")],
                     N=N, dt=dt, frc=(s.live_buoyancy * scale, s.live_smoke_weight * scale, s.live_vorticity * scale, s.live_flame_vorticity * scale),
                     wind=(*amb, 0.5), turb=(s.live_turbulence * scale * 4.0, s.live_turbulence_size * max(N) / 64.0, self.time, 0.0),
-                    jet=(*jet, 1.0 if any(s.live_jet) else 0.0)), *g)
+                    jet=(*jet, 1.0 if any(s.live_jet) else 0.0), attr=1.0 if attr else 0.0), *g)
         if self._ext_forces(s, dt):
             self.tex["vel"], self.tex["vel2"] = self.tex["vel2"], self.tex["vel"]
         D(self._run("divergence", samplers=[("vel", "vel"), ("scal", "scal2")], images=[("dst", "div")], N=N, expansion=s.live_expansion * 2.0), *g)   # a rate per second: the same at any resolution (as at 128 before)
@@ -3522,10 +3664,16 @@ class TURBOFIRE_PT_live_forces(_LiveSub, bpy.types.Panel):
             row.operator(TURBOFIRE_OT_live_colliders.bl_idname, text="", icon="X").clear = True
         box = self.layout.box()
         box.label(text="Emitters", icon="MOD_PARTICLES")
+        sim = SIMS.get(domain.name)
+        surf = getattr(sim, "surf", None)
         for n in domain.get("emitters", []):
             row = box.row()
             row.label(text=n, icon="MESH_DATA" if n in bpy.data.objects else "ERROR")
             row.operator(TURBOFIRE_OT_live_emitters.bl_idname, text="", icon="X", emboss=False).remove = n
+            if surf is not None and n in sim.emitter_names:          # the emitter carries tf_ attributes (Geometry Nodes)
+                names = surf.attr_names[sim.emitter_names.index(n)]
+                if names:
+                    box.label(text="Uses " + ", ".join(names), icon="GEOMETRY_NODES")
         box.operator(TURBOFIRE_OT_live_emitters.bl_idname, icon="ADD")
         self.layout.label(text="Add Force:")
         row = self.layout.row(align=True)

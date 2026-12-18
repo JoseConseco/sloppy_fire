@@ -72,6 +72,22 @@ The line under the buttons shows the grid size and the step count.
 
 The emitters can move and change shape. Turbo Fire follows armatures, shape keys and modifiers, and also edits you make while the fire burns.
 
+#### Control the emitter with Geometry Nodes
+
+An emitter can tell Turbo Fire, point by point, how much fire it gives off, where the gas goes and what colour the smoke is. Give the emitter mesh named attributes, for example with a Geometry Nodes modifier and the `Store Named Attribute` node:
+
+| Attribute | Type | What it does |
+| --- | --- | --- |
+| `tf_fuel` | Float | Multiplies the fuel. 1 is as the panel says, 0 is no fire there, 2 is twice as much. |
+| `tf_smoke` | Float | Multiplies the smoke the point gives off. |
+| `tf_heat` | Float | Multiplies the heat. At 0 the fuel does not ignite there. |
+| `tf_velocity` | Vector | The gas leaves the point with this speed and direction, in metres per second, in the object's axes. |
+| `tf_color` | Color | The smoke takes this colour. |
+
+The attributes can be on the points, the faces or the face corners. A point without an attribute uses 1, no velocity of its own and the smoke's own colour. The `Emitters` box shows which attributes an emitter uses.
+
+An attribute that changes over time, for example from `Scene Time`, follows the timeline: play the timeline as well as the fire.
+
 #### Size the box by hand
 
 Turbo Fire sizes the box from the emitters (`Domain Width` and `Domain Height`). To give it another size, select the box and drag one of the handles on its faces (red: X, green: Y, blue: Z). An X or Y handle moves both opposite sides, so the box grows around its centre; the top and the bottom move alone. The fire starts again in the new box when you let go. `Ctrl Z` undoes it. You can also go to Edit Mode, move its vertices and go back to Object Mode. `Box Handles` in the `Advanced` panel hides the handles. Turn off `Symmetric` there to move one side at a time.
