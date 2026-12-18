@@ -3400,9 +3400,12 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
         self.dyed = False
         self.f0, self.f1 = scene.frame_start, scene.frame_end
         self.frame = self.f0
+        # Seamless Loop: the first frames are kept (half floats, next to the VDBs), then the fire runs on past the end and
+        # those extra frames are blended into the first ones
+        self.loop = min(self.s.live_loop_blend, (self.f1 - self.f0 + 1) // 2) if self.s.live_loop and not self.s.live_follow else 0
         self.dt = self.s.live_speed / (scene.render.fps / scene.render.fps_base)
         wm = context.window_manager
-        wm.progress_begin(0, self.f1 - self.f0 + 1)
+        wm.progress_begin(0, self.f1 - self.f0 + 1 + self.loop)
         self.timer = wm.event_timer_add(0.001, window=context.window)
         wm.modal_handler_add(self)
         return {"RUNNING_MODAL"}
@@ -3413,11 +3416,14 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
         if event.type != "TIMER":
             return {"PASS_THROUGH"}
         scene = context.scene
-        scene.frame_set(self.frame)                 # animated emitters follow the timeline
+        extra = self.frame - self.f1 - 1               # >= 0: Seamless Loop, the frames past the end
+        out = self.f0 + extra if extra >= 0 else self.frame   # the frame this one is written as
+        scene.frame_set(out)                        # animated emitters follow the timeline (past the end: from the start again)
         for _ in range(self.s.live_substeps):
             self.sim.step(self.s, self.dt / self.s.live_substeps)
-        path = os.path.join(self.folder, f"fire_{self.tag}_{self.frame:04d}.vdb")
-        if (self.frame - self.f0) % max(1, self.s.live_bake_step) and getattr(self, "last_vdb", None):
+        path = os.path.join(self.folder, f"fire_{self.tag}_{out:04d}.vdb")
+        early = self.frame - self.f0 < self.loop       # kept for the loop: always written
+        if extra < 0 and not early and (self.frame - self.f0) % max(1, self.s.live_bake_step) and getattr(self, "last_vdb", None):
             try:                                    # Frame Step: hold the last written frame (a hard link uses no space)
                 os.link(self.last_vdb, path)
             except OSError:
@@ -3437,18 +3443,36 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
         if dye is not None:
             self.dyed = True
             dye = dye * fade[..., None] if fade is not None else dye
+        keep = os.path.join(self.folder, f"loop_{self.tag}_{(extra if extra >= 0 else self.frame - self.f0):04d}.npz")
+        if extra < 0 and early:
+            np.savez(keep, arr=arr.astype(np.float16), vel=vel.astype(np.float16),
+                     **({"glow": glow.astype(np.float16)} if glow is not None else {}), **({"dye": dye.astype(np.float16)} if dye is not None else {}))
+        elif extra >= 0:                            # blend into the kept start: 0 = all the run-on (it follows the last frame), 1 = the start
+            k = np.load(keep)
+            t = (extra + 1) / (self.loop + 1)
+            t = t * t * (3.0 - 2.0 * t)
+            mix = lambda a, b: (a * (1.0 - t) + b.astype(np.float32) * t).astype(np.float32)
+            arr, vel = mix(arr, k["arr"]), mix(vel, k["vel"])
+            glow = mix(glow, k["glow"]) if glow is not None and "glow" in k else glow
+            dye = mix(dye, k["dye"]) if dye is not None and "dye" in k else dye
+            k.close()
+            os.remove(keep)
+            if os.path.exists(path):
+                os.remove(path)                     # (may be a Frame Step link to another frame)
         _write_vdb(path, arr, vs, glow, vel, dye, self.sim.shift)
         self.last_vdb = path
         return self._next(context)
 
     def _next(self, context):
-        for slot, _ps in particle_systems(self.s):
-            _write_ply(os.path.join(self.folder, f"sparks{slot or ''}_{self.tag}_{self.frame}.ply"), *self.sim.read_particles(slot))
+        if self.frame <= self.f1:                   # (past the end, Seamless Loop: the particles of the start stay as they are)
+            for slot, _ps in particle_systems(self.s):
+                _write_ply(os.path.join(self.folder, f"sparks{slot or ''}_{self.tag}_{self.frame}.ply"), *self.sim.read_particles(slot))
         context.window_manager.progress_update(self.frame - self.f0)
-        context.area.header_text_set(f"Turbo Fire: baking frame {self.frame} / {self.f1}   (Esc cancels)") if context.area else None
+        txt = f"baking frame {self.frame} / {self.f1}" if self.frame <= self.f1 else f"blending the loop {self.frame - self.f1} / {self.loop}"
+        context.area.header_text_set(f"Turbo Fire: {txt}   (Esc cancels)") if context.area else None
         _redraw()
         self.frame += 1
-        if self.frame > self.f1:
+        if self.frame > self.f1 + self.loop:
             return self._finish(context)
         return {"RUNNING_MODAL"}
 
@@ -3462,7 +3486,10 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
         if self.s.live_follow:
             self.domain.matrix_world = self.matrix_before
             SIMS.pop(self.domain.name, None)
-        done = self.frame - self.f0
+        done = min(self.frame, self.f1 + 1) - self.f0
+        for f in os.listdir(self.folder):           # loop frames not used (cancelled)
+            if f.startswith(f"loop_{self.tag}_"):
+                os.remove(os.path.join(self.folder, f))
         if done <= 0:
             return {"CANCELLED"}
         remove_preview(self.domain.name)            # the baked volume takes over
@@ -4755,7 +4782,7 @@ class TURBOFIRE_PT_live_particles(_LiveSub, bpy.types.Panel):
 
 class TURBOFIRE_PT_live_advanced(_LiveSub, bpy.types.Panel):
     bl_label = "Advanced"
-    props = ("live_speed", "live_timeline_play", "live_play_timeline", "live_substeps", "live_pressure_iterations", "live_bake_step", "live_show_status", "live_box_gizmo", "live_box_symmetric")
+    props = ("live_speed", "live_timeline_play", "live_play_timeline", "live_substeps", "live_pressure_iterations", "live_bake_step", "live_loop", "live_loop_blend", "live_show_status", "live_box_gizmo", "live_box_symmetric")
 
 
 LIVE_PROPS = dict(
@@ -4872,6 +4899,11 @@ LIVE_PROPS = dict(
     live_show_bake=bpy.props.BoolProperty(name="Baked Playback", default=True, update=_set_show_bake,
                                           description="Play the bake in the viewport with the live renderer: look changes show at once, "
                                                       "scrub the timeline both ways. Off: Blender's own volume display"),
+    live_loop=bpy.props.BoolProperty(name="Seamless Loop", default=False,
+                                     description="The bake loops: it simulates a little past the last frame and blends that into the first "
+                                                 "frames, so the last frame flows into the first (game effects, backgrounds). Only the bake loops"),
+    live_loop_blend=bpy.props.IntProperty(name="Loop Blend", default=24, min=2, soft_max=96,
+                                          description="Frames over which the end blends into the start. Longer: a softer, less visible seam"),
     live_bake_step=bpy.props.IntProperty(name="Frame Step", default=1, min=1, soft_max=8,
                                          description="Write a VDB only every this many frames; the frames between hold the last one "
                                                      "(saves disk space for slow smoke). The simulation still runs every frame"),

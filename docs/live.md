@@ -367,6 +367,8 @@ Keyframes and modifiers also work on force objects (`Strength`, `Flow`) and on B
 | Substeps | Steps per update. More gives finer, livelier detail and is slower. New scenes start with 4. |
 | Pressure Iterations | More keeps the flow tighter. It costs speed. |
 | Frame Step | The bake writes a VDB file only every this many frames. The frames between show the last written frame, and use no extra disk space. The simulation still runs every frame. |
+| Seamless Loop | The bake loops: it simulates `Loop Blend` frames past the last frame and blends them into the first frames, so the last frame flows into the first. For game effects and backgrounds. Only the bake loops, not the live preview. Particles do not blend. |
+| Loop Blend | Frames over which the end blends into the start. Longer gives a softer seam. The blend takes at most half of the frame range. |
 | Status Line | The line at the bottom left of the 3D View: playing or paused, the step and how long one step takes. |
 
 ## Baking
