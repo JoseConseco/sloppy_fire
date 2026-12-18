@@ -279,7 +279,7 @@ void main(){
   vec3 v = texture(vel, p / N).xyz;
   vec3 q = p - dt * v;
   vec3 nv = texture(vel, q / N).xyz * damp;
-  if (any(lessThan(q.xy, vec2(0.0))) || any(greaterThan(q.xy, N.xy))) nv = amb;   // air from outside: still, or the wind
+  if (any(lessThan(q.xy, vec2(0.0))) || any(greaterThan(q.xy, N.xy)) || q.z > N.z) nv = amb;   // air from outside (sides, top): still, or the wind
   // sponge at the side walls: pulls the flow back to the wind, so sideways drift can not build up over minutes
   // only flow coming IN is damped: smoke and jets must be able to leave through the walls
   vec2 keep = vec2(mix(0.85, 1.0, smoothstep(0.0, 4.0, p.x <  N.x * 0.5 ? p.x : N.x - p.x)),
