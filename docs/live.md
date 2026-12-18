@@ -50,6 +50,7 @@ The line under the buttons shows the grid size and the step count.
 | Follow Object | With `Follow Emitters`: the box follows this object instead of the emitters. It can be animated, parented or constrained. Leave it empty to follow the emitters. |
 | Fit Domain To Path | `Restart` makes the box big enough for the emitters' whole animation, instead of moving the box with them. |
 | Emit From | `Surface`: fuel comes from the skin of the mesh. `Volume`: from the whole inside of a closed mesh. |
+| Solid Emitters | The emitters become solid: the air flows around them and the fuel comes from a thin layer just outside them. Smoke from a hot ball then flows up around it, meets above it and narrows into a thin, stretched stream as it speeds up, like smoke from a cigarette or a hot stone. Works best with low `Cooling` (the heat keeps lifting the smoke) and emitters at least 10 voxels wide. Needs closed meshes, and not for emitters with Geometry Nodes attributes. Click `Restart` after you change it. |
 | Fuel | How much fuel the emitter gives off. |
 | Burn Rate | How fast the fuel burns. |
 | Buoyancy | How fast hot gas rises. |

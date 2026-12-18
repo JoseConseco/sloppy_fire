@@ -321,6 +321,22 @@ void main(){
 }""",
         group=(64, 1, 1),
     ),
+    # Solid Emitters: fuel comes from the layer of cells just outside the solid inside of the emitters
+    "shell": dict(
+        samplers=[("solid", "FLOAT_3D"), ("inner", "FLOAT_3D")],
+        images=[("dst", "R32F", "WRITE")],
+        consts=[("VEC3", "N")],
+        src="""
+float S(ivec3 c) { return texelFetch(inner, clamp(c, ivec3(0), ivec3(N) - 1), 0).r; }
+void main(){
+  ivec3 c = cell(); if (outside(c, N)) return;
+  float e = 0.0;
+  if (texelFetch(solid, c, 0).r < 0.5)
+    e = max(max(max(S(c + ivec3(1,0,0)), S(c - ivec3(1,0,0))), max(S(c + ivec3(0,1,0)), S(c - ivec3(0,1,0)))),
+            max(S(c + ivec3(0,0,1)), S(c - ivec3(0,0,1))));
+  imageStore(dst, c, vec4(e));
+}""",
+    ),
     # the same with the emitter attributes (Geometry Nodes): mask4 = (fuel, smoke, heat, 1), emv = (velocity in voxels/s, 1)
     # (pat.w, tf_particles, is used on the CPU: where sparks are born)
     "splat_attr": dict(
@@ -464,7 +480,7 @@ void main(){
         samplers=[("vel", "FLOAT_3D"), ("scal", "FLOAT_3D"), ("crl", "FLOAT_3D"), ("mask", "FLOAT_3D"), ("emv", "FLOAT_3D")],
         images=[("dst", "RGBA32F", "WRITE")],
         consts=[("VEC3", "N"), ("FLOAT", "dt"), ("VEC4", "frc"), ("VEC4", "wind"), ("VEC4", "turb"), ("VEC4", "jet"), ("FLOAT", "attr"),
-                ("VEC4", "shred")],
+                ("VEC4", "shred"), ("FLOAT", "push")],
         src="""
 // frc = (buoyancy, smoke weight, vorticity, flame vorticity); shred = (strength, from heat, heat range, size in voxels)
 // wind = (wind xyz in voxels/s, pull per second); turb = (strength, size in voxels, time, unused); jet = (velocity xyz, on)
@@ -494,7 +510,7 @@ void main(){
   v.xy += (wind.xy - v.xy) * min(1.0, wind.w * dt);  // the wind slowly takes the gas along
   // jet: the fuel stream carries the jet's momentum, so the flow is pulled to the jet velocity wherever fuel is
   if (jet.w > 0.5) v = mix(v, jet.xyz, max(m, clamp(s.z * 1.5, 0.0, 1.0) * min(1.0, 6.0 * dt)));
-  else if (m > 0.0 && frc.x > 0.0) v.z = max(v.z, m * frc.x * 0.6);   // fuel leaves the emitter upwards (only there: heavy smoke must fall)
+  else if (m > 0.0 && frc.x > 0.0) v.z = max(v.z, m * frc.x * push);   // fuel leaves the emitter upwards (only there: heavy smoke must fall)
   if (attr > 0.5) {                                   // tf_velocity: the gas leaves these emitter points with their own velocity
     vec4 ev = texelFetch(emv, c, 0);
     if (ev.w > 0.0) v = ev.xyz;
@@ -1317,6 +1333,11 @@ class LiveSim:
             vp, vo = _volume_points(emitters, vox)
             self.points_local = np.concatenate([self.points_local, vp])
             self.points_owner = np.concatenate([self.points_owner, vo])
+        self.solid_emit = bool(s.live_solid_emitter)
+        if self.solid_emit:                              # Solid Emitters: the inside is a wall, fuel from just outside it
+            vp, vo = _volume_points(emitters, vox, seed=4)
+            self.spoints_local = np.concatenate([self.surf.points, vp])
+            self.spoints_owner = np.concatenate([self.surf.owner, vo])
         self.attr_live = None                      # (fuel/smoke/heat/particles, velocity, colour) of the uploaded points, when emitters carry attributes
         self.spawn_rng = np.random.default_rng(5)
         self.csurf = _Surface(colliders, vox, seed=2) if colliders else None
@@ -1702,6 +1723,16 @@ class LiveSim:
             count, width = self._upload_points(self.collider_names, self.cpoints_local, self.cpoints_owner, "cpts")
             D(self._run("splat", samplers=[("pts", "cpts")], images=[("dst", "solid")], N=N, count=count, width=width),
               (count + 63) // 64, 1, 1)
+        solid_emit = self.solid_emit and not attr
+        if solid_emit:                                       # the emitters' inside is solid; fuel from the cells just outside
+            if "inner" not in self.tex:
+                self.tex["inner"] = gpu.types.GPUTexture(self.N, format="R32F")
+            D(self._run("clear", images=[("dst", "inner")], N=N), *g)
+            count, width = self._upload_points(self.emitter_names, self.spoints_local, self.spoints_owner, "spts")
+            for k in ("inner", "solid"):
+                D(self._run("splat", samplers=[("pts", "spts")], images=[("dst", k)], N=N, count=count, width=width),
+                  (count + 63) // 64, 1, 1)
+            D(self._run("shell", samplers=[("solid", "solid"), ("inner", "inner")], images=[("dst", "mask")], N=N), *g)
         scale = max(N) / 64.0  # forces are tuned at 64 voxels; keep the look when the resolution changes
         vs = self.voxel_size() * max(bpy.data.objects[self.domain_name].matrix_world.to_scale())   # metres per voxel
         amb = tuple(s.live_wind[i] / vs[i] for i in range(3))
@@ -1721,7 +1752,7 @@ class LiveSim:
         D(self._run("forces", samplers=[("vel", "vel2"), ("scal", "scal2"), ("crl", "crl"), ("mask", mk), ("emv", "emv" if attr else "mask")], images=[("dst", "vel")],
                     N=N, dt=dt, frc=(s.live_buoyancy * scale, s.live_smoke_weight * scale, s.live_vorticity * scale, s.live_flame_vorticity * scale),
                     wind=(*amb, 0.5), turb=(s.live_turbulence * scale * 4.0, s.live_turbulence_size * max(N) / 64.0, self.time, 0.0),
-                    jet=(*jet, 1.0 if any(s.live_jet) else 0.0), attr=1.0 if attr else 0.0,
+                    jet=(*jet, 1.0 if any(s.live_jet) else 0.0), attr=1.0 if attr else 0.0, push=0.0 if solid_emit else 0.6,
                     shred=(s.live_shredding * scale * 4.0, s.live_shred_heat, s.live_shred_width, s.live_shred_size * max(N) / 64.0)), *g)
         if self._ext_forces(s, dt):
             self.tex["vel"], self.tex["vel2"] = self.tex["vel2"], self.tex["vel"]
@@ -4003,7 +4034,7 @@ BASE = dict(live_flame_life=0.3, live_sharpness=1.0, live_fuel=1.0, live_burn_ra
             live_turbulence_size=8.0, live_jet=(0.0, 0.0, 0.0), live_emit_from="SURFACE", live_particles="NONE",
             live_smoke_color=(0.42, 0.41, 0.4), live_smoke_weight=2.0, live_drag=0.0, live_dissipation=1.0,
             live_emit_noise=1.0, live_emit_noise_size=1.0, live_emit_noise_speed=1.0, live_bursts=1, live_burst_gap=0.6, live_burst_random=0.5,
-            live_shredding=0.0, live_shred_heat=0.3, live_shred_width=0.5, live_shred_size=2.0)
+            live_shredding=0.0, live_shred_heat=0.3, live_shred_width=0.5, live_shred_size=2.0, live_solid_emitter=False)
 ORANGE, DEEP, YELLOW = (1.0, 0.38, 0.05), (1.0, 0.28, 0.03), (1.0, 0.55, 0.15)
 BLUE, GREEN, PURPLE, CYAN = (0.15, 0.45, 1.0), (0.3, 1.0, 0.15), (0.7, 0.2, 1.0), (0.2, 0.9, 1.0)
 # explosions: the fuel burns for a moment inside a growing shell of dark smoke; the Inferno ramp shows the fire's structure
@@ -4589,7 +4620,7 @@ class TURBOFIRE_PT_live_sim(_LiveSub, bpy.types.Panel):
             layout = layout.column()
             layout.active = False
         layout.prop(s, p)
-    props = ("live_resolution", "live_width", "live_height", "live_follow", "live_follow_object", "live_fit_path", "live_emit_from", "live_fuel", "live_burn_rate", "live_buoyancy", "live_smoke_weight", "live_drag", "live_dissipation", "live_vorticity",
+    props = ("live_resolution", "live_width", "live_height", "live_follow", "live_follow_object", "live_fit_path", "live_emit_from", "live_solid_emitter", "live_fuel", "live_burn_rate", "live_buoyancy", "live_smoke_weight", "live_drag", "live_dissipation", "live_vorticity",
              "live_flame_vorticity", "live_shredding", "live_shred_heat", "live_shred_width", "live_shred_size", "live_cooling", "live_flame_life", "live_smoke_amount", "live_expansion", "live_emit_duration", "live_bursts", "live_burst_gap", "live_burst_random", "live_emit_noise", "live_emit_noise_size", "live_emit_noise_speed", "live_sharpness", "live_limiter")
 
 
@@ -4998,6 +5029,10 @@ LIVE_PROPS = dict(
     live_emit_from=bpy.props.EnumProperty(name="Emit From", items=[("SURFACE", "Surface", "Fuel comes off the surface of the mesh"),
                                           ("VOLUME", "Volume", "Fuel comes from the whole inside of the mesh (needs a closed mesh)")],
                                           default="SURFACE", description="Where the fuel comes from. Restart to apply"),
+    live_solid_emitter=bpy.props.BoolProperty(name="Solid Emitters", default=False,
+                                              description="The emitters are solid: the air flows around them and the fuel comes from a thin layer "
+                                                          "on the outside. Smoke from a hot ball then meets above it and narrows as it speeds up. "
+                                                          "Needs closed meshes. Restart to apply"),
     live_wind=bpy.props.FloatVectorProperty(name="Wind", description="Air movement in metres per second", subtype="VELOCITY", size=3,
                                             default=(0.0, 0.0, 0.0), soft_min=-20.0, soft_max=20.0),
     live_turbulence=bpy.props.FloatProperty(name="Turbulence", description="Random gusts that break up flames and smoke", default=0.0, min=0.0, soft_max=10.0),
