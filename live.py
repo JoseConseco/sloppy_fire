@@ -39,6 +39,10 @@ struct TFForces {
   vec4 bx[8];      // its Z axis (voxel space, unit), w: strength (voxels / s^2; drag: linear per second)
   vec4 bf[8];      // x: falloff power, y: max distance (voxels, 0: none), z: min distance (voxels), w: flow (per second)
   vec4 bs[8];      // x: shape (0 point, 1 plane, 2 tube), y: turbulence size (voxels), z: seed, w: drag quadratic (per voxel)
+  vec4 rc[4];      // ring force: centre (voxels), w: ring radius (voxels)
+  vec4 rn[4];      // its axis (unit), w: reach around the ring (voxels)
+  vec4 rf[4];      // x: roll around the ring (voxels / s^2, positive: up through the middle), y: spin around the axis
+  vec4 rcnt;       // x: ring forces
 };
 """
 
@@ -134,6 +138,20 @@ void main(){
     vec3 t = cross(F.ea[i].xyz, r);
     float fall = sin(3.14159 * d / R);                  // 0 at the centre and the rim, strongest between
     a += normalize(t + vec3(1e-6)) * F.ea[i].w * fall;
+  }
+  for (int i = 0; i < 4; i++) {                       // ring forces: roll the gas around a ring (smoke ring, portal), spin it around the axis
+    if (float(i) >= F.rcnt.x) break;
+    vec3 n = F.rn[i].xyz, r = p - F.rc[i].xyz;
+    vec3 pl = r - n * dot(r, n);
+    float rl = length(pl);
+    vec3 radial = rl > 1e-3 ? pl / rl : normalize(cross(n, abs(n.x) < 0.9 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0)));
+    vec3 rr = r - radial * F.rc[i].w;                   // from the nearest point of the ring
+    float d = length(rr), R = F.rn[i].w;
+    if (d >= R) continue;
+    vec3 t = cross(n, radial);                          // along the ring
+    float fall = 1.0 - smoothstep(0.0, R, d);
+    if (d > 1e-3) a += cross(t, rr) / d * F.rf[i].x * sin(3.14159 * d / R);
+    a += t * F.rf[i].y * fall;
   }
   for (int i = 0; i < 8; i++) {                       // Blender force fields (Wind, Vortex, Force, Turbulence, Drag)
     if (float(i) >= F.cnt.z) break;
@@ -1402,10 +1420,11 @@ class LiveSim:
         vox = 1.0 / min(vs)
         to_vox = (Matrix.Diagonal((*(self.Nf[i] / self.bsize[i] for i in range(3)), 1.0)) @ Matrix.Translation(-self.bmin)
                   @ domain.matrix_world.inverted())                             # world -> voxels
-        d = np.zeros(16 * 2 + 4 + 8 * 3 * 4 + 16 * 2 * 4 + 4 + 8 * 4 * 4, np.float32)
+        d = np.zeros(16 * 2 + 4 + 8 * 3 * 4 + 16 * 2 * 4 + 4 + 8 * 4 * 4 + 4 * 3 * 4 + 4, np.float32)
         o_la, o_lb, o_lf, o_ec, o_ea = 36, 36 + 32, 36 + 64, 36 + 96, 36 + 96 + 64
         o_cnt = o_ea + 64
-        nl = ne = 0
+        nl = ne = nr = 0
+        rings = []
         field = None
         for o in objs:
             f = o.turbo_fire_force
@@ -1417,6 +1436,8 @@ class LiveSim:
                 d[o_lb + nl * 4:o_lb + nl * 4 + 4] = (*b, f.strength * vox)
                 d[o_lf + nl * 4] = f.flow * vox
                 nl += 1
+            elif f.kind == "RING" and len(rings) < 4:
+                rings.append((o, f))
             elif f.kind == "EDDIES":
                 for e in self._eddies(o, f, dt):
                     if ne >= 16:
@@ -1451,8 +1472,19 @@ class LiveSim:
                                                 fd.distance_min * vox if fd.use_min_distance else 0.0, fd.flow if kind != 5 else 0.0)
             shape = 2.0 if fd.falloff_type == "TUBE" else 1.0 if fd.shape == "PLANE" else 0.0
             d[o_bs + i * 4:o_bs + i * 4 + 4] = (shape, max(fd.size, 1e-3) * vox, (fd.seed % 97) * 7.31, fd.quadratic_drag / vox if kind == 5 else 0.0)
+        o_rc = o_bs + 32
+        o_rn, o_rf, o_rcnt = o_rc + 16, o_rc + 32, o_rc + 48
+        for o, f in rings:                                  # the ring is the empty's circle (radius = its Size x scale), in its XY plane
+            m = o.matrix_world
+            n = (to_vox.to_3x3() @ (m.to_3x3() @ Vector((0.0, 0.0, 1.0)))).normalized()
+            rad = o.empty_display_size * max(m.to_scale()[0], m.to_scale()[1])
+            d[o_rc + nr * 4:o_rc + nr * 4 + 4] = (*(to_vox @ m.translation), rad * vox)
+            d[o_rn + nr * 4:o_rn + nr * 4 + 4] = (*n, f.radius * vox)
+            d[o_rf + nr * 4:o_rf + nr * 4 + 2] = (f.strength * vox, f.flow * vox)
+            nr += 1
+        d[o_rcnt] = nr
         d[o_cnt:o_cnt + 4] = (nl, ne, len(bfields), vox)
-        if not (nl or ne or bfields or field is not None):
+        if not (nl or ne or nr or bfields or field is not None):
             return False
         ubo = _UBOS.get(("forces", self.domain_name))
         if ubo is None:
@@ -2565,6 +2597,7 @@ class TURBOFIRE_OT_live_start(bpy.types.Operator):
         domain.hide_render = True
         for o in emitters:
             o[LIVE_TAG + "_emitter"] = domain.name
+        _preset_forces(context, s, domain)
         new_sim(domain, s, refit=True)
         _ensure_draw_handler()
         bpy.ops.object.select_all(action="DESELECT")
@@ -2583,6 +2616,11 @@ def _new_emitter(context, s):
     import bmesh
 
     cat = s.live_preset_category
+    over = PRESETS.get(s.live_preset, (0, 0, 0, {}))[3]
+    if over.get("emitter"):
+        ob = _shaped_emitter(context, over["emitter"])
+        ob.scale = (over.get("emitter_scale", 1.0),) * 3
+        return ob
     name = {"FIRE": "Fire Emitter", "EXPLOSION": "Blast Emitter", "SMOKE": "Smoke Emitter", "JET": "Jet Nozzle", "CLOUD": "Cloud Emitter",
             "LIQUID": "Liquid Spout"}.get(cat, "Emitter")
     bm = bmesh.new()
@@ -2612,6 +2650,88 @@ def _new_emitter(context, s):
     context.collection.objects.link(ob)
     ob.location = context.scene.cursor.location + Vector((0.0, 0.0, lift))
     return ob
+
+
+def _shaped_emitter(context, shape):
+    """The emitter a preset asks for: RING (a flat torus: portals, fire rings) or DISC (a thin round pad on the ground: tornadoes)"""
+    import bmesh
+
+    bm = bmesh.new()
+    if shape == "RING":
+        name, lift, R, r, nu, nv = "Ring Emitter", 0.1, 0.7, 0.07, 48, 8
+        grid = [[bm.verts.new(((R + r * math.cos(v * 2 * math.pi / nv)) * math.cos(u * 2 * math.pi / nu),
+                               (R + r * math.cos(v * 2 * math.pi / nv)) * math.sin(u * 2 * math.pi / nu),
+                               r * math.sin(v * 2 * math.pi / nv))) for v in range(nv)] for u in range(nu)]
+        for u in range(nu):
+            for v in range(nv):
+                bm.faces.new((grid[u][v], grid[(u + 1) % nu][v], grid[(u + 1) % nu][(v + 1) % nv], grid[u][(v + 1) % nv]))
+    else:
+        name, lift = "Disc Emitter", 0.03
+        bmesh.ops.create_cone(bm, cap_ends=True, segments=32, radius1=0.5, radius2=0.5, depth=0.06)
+    me = bpy.data.meshes.new(name)
+    bm.to_mesh(me)
+    bm.free()
+    for poly in me.polygons:
+        poly.use_smooth = True
+    ob = bpy.data.objects.new(name, me)
+    context.collection.objects.link(ob)
+    ob.location = context.scene.cursor.location + Vector((0.0, 0.0, lift))
+    return ob
+
+
+PRESET_FORCE_TAG = LIVE_TAG + "_preset_force"   # on force objects a preset made: the name of their live domain
+
+
+def _preset_forces(context, s, domain):
+    """Remove the forces the last preset made for this fire, make the ones the current preset lists ("forces": [dict(kind=..)]).
+    They sit at the first emitter (sizes and offsets in multiples of its radius) and are parented to it, so they move with it.
+    kind: RING / LINE / EDDIES (Turbo Fire forces) or a Blender field type (VORTEX, FORCE, TURBULENCE, WIND)"""
+    for o in [o for o in bpy.data.objects if o.get(PRESET_FORCE_TAG) == domain.name]:
+        bpy.data.objects.remove(o)
+    specs = PRESETS.get(s.live_preset, (0, 0, 0, {}))[3].get("forces", [])
+    em = next((bpy.data.objects[n] for n in domain.get("emitters", []) if n in bpy.data.objects), None)
+    if not specs or em is None:
+        return
+    bb = [em.matrix_world @ Vector(c) for c in em.bound_box]
+    lo = Vector([min(c[i] for c in bb) for i in range(3)])
+    hi = Vector([max(c[i] for c in bb) for i in range(3)])
+    rad = max(hi.x - lo.x, hi.y - lo.y) / 2.0 or 0.5
+    base = Vector(((lo.x + hi.x) / 2.0, (lo.y + hi.y) / 2.0, lo.z))
+    colls = list(domain.users_collection) or [context.scene.collection]
+    for k, sp in enumerate(specs):
+        kind = sp["kind"]
+        ob = bpy.data.objects.new(f"TF {s.live_preset.title()} {kind.title()}", None)
+        for c in colls:
+            c.objects.link(ob)
+        ob[PRESET_FORCE_TAG] = domain.name
+        ob.hide_render = True
+        ob.location = base + Vector(sp.get("offset", (0.0, 0.0, 0.0))) * rad
+        ob.rotation_euler = sp.get("rotation", (0.0, 0.0, 0.0))
+        ob.empty_display_size = sp.get("size", 1.0) * rad
+        if kind in ("RING", "LINE", "EDDIES"):
+            ob.empty_display_type = {"LINE": "SINGLE_ARROW", "RING": "CIRCLE"}.get(kind, "CUBE")
+            f = ob.turbo_fire_force
+            f.kind = kind
+            f.strength, f.flow = sp.get("strength", 4.0), sp.get("flow", 0.0)
+            f.radius = sp.get("reach", 0.5) * rad
+        else:
+            ob.empty_display_type = "PLAIN_AXES"
+            with context.temp_override(object=ob, active_object=ob, selected_objects=[ob], selected_editable_objects=[ob]):
+                bpy.ops.object.forcefield_toggle()             # an empty made in code has no field settings until this
+            fd = ob.field
+            fd.type = kind
+            fd.strength, fd.flow = sp.get("strength", 4.0), sp.get("flow", 0.0)
+            fd.falloff_type = sp.get("falloff", "SPHERE")
+            fd.falloff_power = sp.get("power", 0.0)
+            if "max_distance" in sp:
+                fd.use_max_distance, fd.distance_max = True, sp["max_distance"] * rad
+            if kind == "TURBULENCE":
+                fd.size = sp.get("noise_size", 0.5) * rad
+            fc = s.live_field_collection
+            if fc is not None and ob.name not in fc.objects:
+                fc.objects.link(ob)
+        ob.parent = em
+        ob.matrix_parent_inverse = em.matrix_world.inverted()
 
 
 class TURBOFIRE_OT_live_play(bpy.types.Operator):
@@ -2646,12 +2766,13 @@ class TURBOFIRE_OT_live_play(bpy.types.Operator):
 class TurboFireForce(bpy.types.PropertyGroup):
     kind: bpy.props.EnumProperty(name="Force", items=[("NONE", "None", ""), ("LINE", "Line Force", "Pushes the flow away from a line (negative: pulls it in), Flow carries it along"),
                                                        ("EDDIES", "Eddies", "Short-lived swirls that drift around inside the box"),
+                                                       ("RING", "Ring Force", "Rolls the flow around a ring (smoke rings, portals) and spins it around the ring's axis"),
                                                        ("FIELD", "Vector Field", "A .fga vector field, inside the box")], default="NONE")
     strength: bpy.props.FloatProperty(name="Strength", default=4.0, soft_min=-30.0, soft_max=30.0,
-                                      description="Line Force: push away (negative pulls in), m/s². Eddies: swirl, m/s². Vector Field: scales its velocities")
+                                      description="Line Force: push away (negative pulls in), m/s². Eddies: swirl, m/s². Ring Force: roll around the ring, up through the middle (negative: down), m/s². Vector Field: scales its velocities")
     radius: bpy.props.FloatProperty(name="Radius", default=1.0, min=0.01, soft_max=10.0, subtype="DISTANCE", unit="LENGTH",
-                                    description="Line Force: how far from the line it reaches. Eddies: size of one swirl")
-    flow: bpy.props.FloatProperty(name="Flow", default=0.0, soft_min=-30.0, soft_max=30.0, description="Carry the flow along the line (its arrow), m/s²")
+                                    description="Line Force: how far from the line it reaches. Eddies: size of one swirl. Ring Force: how far from the ring it reaches")
+    flow: bpy.props.FloatProperty(name="Flow", default=0.0, soft_min=-30.0, soft_max=30.0, description="Line Force: carry the flow along the line (its arrow). Ring Force: spin the flow around the ring's axis (negative: the other way). m/s²")
     count: bpy.props.IntProperty(name="Most At Once", default=6, min=1, max=16, description="How many eddies there are at the same time")
     life: bpy.props.FloatProperty(name="Life", default=1.5, min=0.1, soft_max=10.0, subtype="TIME_ABSOLUTE", description="Seconds one eddy lasts")
     filepath: bpy.props.StringProperty(name="File", subtype="FILE_PATH", description="The .fga vector field file")
@@ -2666,12 +2787,12 @@ class TURBOFIRE_OT_live_add_force(bpy.types.Operator):
     bl_label = "Add Force"
     bl_description = "Add a force object for the live fire at the 3D cursor"
     bl_options = {"REGISTER", "UNDO"}
-    kind: bpy.props.EnumProperty(items=[("LINE", "Line Force", ""), ("EDDIES", "Eddies", ""), ("FIELD", "Vector Field", "")])
+    kind: bpy.props.EnumProperty(items=[("LINE", "Line Force", ""), ("EDDIES", "Eddies", ""), ("RING", "Ring Force", ""), ("FIELD", "Vector Field", "")])
 
     def execute(self, context):
-        name = {"LINE": "TF Line Force", "EDDIES": "TF Eddies", "FIELD": "TF Vector Field"}[self.kind]
+        name = {"LINE": "TF Line Force", "EDDIES": "TF Eddies", "RING": "TF Ring Force", "FIELD": "TF Vector Field"}[self.kind]
         ob = bpy.data.objects.new(name, None)
-        ob.empty_display_type = "SINGLE_ARROW" if self.kind == "LINE" else "CUBE"
+        ob.empty_display_type = {"LINE": "SINGLE_ARROW", "RING": "CIRCLE"}.get(self.kind, "CUBE")
         ob.empty_display_size = 1.0
         ob.location = context.scene.cursor.location
         context.collection.objects.link(ob)
@@ -2679,6 +2800,8 @@ class TURBOFIRE_OT_live_add_force(bpy.types.Operator):
         f.kind = self.kind
         if self.kind == "EDDIES":
             f.strength, f.radius = 6.0, 0.5
+        elif self.kind == "RING":
+            f.strength, f.radius, f.flow = 6.0, 0.5, 0.0
         elif self.kind == "FIELD":
             f.strength = 1.0
         for o in context.selected_objects:
@@ -2752,6 +2875,11 @@ def _draw_force(layout, ob):
     elif f.kind == "EDDIES":
         for p in ("strength", "radius", "count", "life"):
             col.prop(f, p)
+    elif f.kind == "RING":
+        col.prop(f, "strength", text="Roll")
+        col.prop(f, "flow", text="Spin")
+        col.prop(f, "radius", text="Reach")
+        col.label(text="The ring is the empty's circle: scale the empty to size it", icon="INFO")
     elif f.kind == "FIELD":
         for p in ("filepath", "strength", "steer", "push", "z_fastest"):
             col.prop(f, p)
@@ -3062,6 +3190,8 @@ class TURBOFIRE_OT_live_remove(bpy.types.Operator):
         for o in bpy.data.objects:
             if o.get(LIVE_TAG + "_emitter") == name:
                 del o[LIVE_TAG + "_emitter"]
+        for o in [o for o in bpy.data.objects if o.get(PRESET_FORCE_TAG) == name]:
+            bpy.data.objects.remove(o)
         remove_preview(name)
         mesh = domain.data
         bpy.data.objects.remove(domain)
@@ -3780,6 +3910,11 @@ PRESETS = {  # id: (category, name, description, overrides)
                                                            live_flame_color=BLUE, live_width=1.0, live_height=2.5)),
     "FIRE_PIT": ("FIRE", "Fire Pit", "Wide, low fire", dict(FIRE_RAMP, live_fuel=1.3, live_buoyancy=16.0, live_flame_vorticity=9.0, live_cooling=1.6, live_width=2.0, live_height=3.0, live_particles="EMBERS", live_particle_rate=50.0)),
     # ---- explosions
+    "FIRE_RING": ("FIRE", "Ring of Fire", "Flames rise from a ring on the ground and lean in", dict(emitter="RING", emitter_scale=2.0, live_fuel=1.3, live_buoyancy=18.0, live_flame_vorticity=8.0,
+                  live_smoke_amount=0.8, live_width=2.2, live_height=3.5, forces=[dict(kind="RING", size=1.0, reach=0.7, strength=2.0)])),
+    "FIRE_TORNADO": ("FIRE", "Fire Tornado", "A spinning column of fire", dict(emitter="DISC", live_fuel=1.6, live_burn_rate=1.0, live_buoyancy=26.0, live_flame_vorticity=6.0,
+                     live_flame_life=0.45, live_smoke_amount=1.5, live_width=3.0, live_height=7.0, live_particles="EMBERS", live_particle_rate=150.0,
+                     forces=[dict(kind="VORTEX", strength=6.0, falloff="TUBE", power=0.0, max_distance=1.6), dict(kind="RING", size=1.6, reach=1.6, strength=8.0)])),
     "FIREBALL": ("EXPLOSION", "Fireball", "A rolling ball of fire", dict(EXPLODE, live_particles="SPARKS", live_particle_size=0.004)),
     "SMALL_BLAST": ("EXPLOSION", "Small Blast", "Quick, small explosion", dict(EXPLODE, live_fuel=1.8, live_emit_duration=0.2, live_expansion=1.4, live_cooling=1.2, live_particles="SPARKS", live_particle_rate=200.0, live_particle_speed=4.5, live_particle_size=0.004)),
     "BIG_BLAST": ("EXPLOSION", "Big Blast", "Large explosion with a big smoke cloud", dict(EXPLODE, live_fuel=3.0, live_expansion=1.8, live_smoke_amount=2.5, live_dissipation=0.8,
@@ -3819,6 +3954,12 @@ PRESETS = {  # id: (category, name, description, overrides)
                                                                              live_brightness=0.0, live_smoke_density=0.4, live_jet=(2.5, 0.0, 0.0), live_turbulence=1.5,
                                                                              live_width=2.5, live_height=2.5)),
     # ---- jets
+    "TORNADO": ("SMOKE", "Tornado", "A spinning column of grey smoke, sucked in at the ground", dict(emitter="DISC", live_fuel=0.6, live_burn_rate=0.4, live_buoyancy=16.0, live_cooling=4.0,
+                live_smoke_amount=3.0, live_brightness=0.0, live_smoke_density=0.9, live_vorticity=1.0, live_smoke_color=(0.5, 0.48, 0.46), live_width=3.5, live_height=9.0,
+                forces=[dict(kind="VORTEX", strength=6.0, falloff="TUBE", power=0.0, max_distance=1.8), dict(kind="RING", size=1.8, reach=1.8, strength=8.0)])),
+    "DUST_DEVIL": ("SMOKE", "Dust Devil", "A small, thin whirl of dust", dict(emitter="DISC", live_fuel=0.5, live_burn_rate=0.4, live_buoyancy=12.0, live_cooling=4.0,
+                   live_smoke_amount=2.0, live_brightness=0.0, live_smoke_density=0.6, live_vorticity=1.5, live_smoke_color=(0.72, 0.6, 0.45), live_dissipation=1.5,
+                   live_width=2.5, live_height=6.0, forces=[dict(kind="VORTEX", strength=5.0, falloff="TUBE", power=0.0, max_distance=1.6), dict(kind="RING", size=1.4, reach=1.4, strength=6.0)])),
     "ROCKET": ("JET", "Rocket Engine", "Fire blasting down", dict(live_fuel=2.0, live_burn_rate=2.5, live_buoyancy=4.0, live_cooling=1.5, live_smoke_amount=1.5,
                                                                live_brightness=0.9, live_jet=(0.0, 0.0, -10.0), live_flame_color=YELLOW, live_width=2.0, live_height=5.0, live_particles="SPARKS", live_particle_rate=80.0, live_particle_size=0.004, live_particle_follow=3.0, live_particle_gravity=2.0)),
     "BURNER": ("JET", "Jet Burner", "Roaring flame shooting up", dict(FIRE_RAMP, live_fuel=1.5, live_burn_rate=2.0, live_cooling=1.5, live_smoke_amount=0.3, live_jet=(0.0, 0.0, 6.0),
@@ -3851,6 +3992,9 @@ PRESETS = {  # id: (category, name, description, overrides)
     "ICE_FIRE": ("MAGIC", "Ice Fire", "Pale blue-white flames", dict(live_buoyancy=30.0, live_flame_color=(0.6, 0.85, 1.0), live_smoke_amount=0.0, live_brightness=1.2, live_cooling=1.6)),
     "GOLD": ("MAGIC", "Golden Fire", "Bright yellow, calm", dict(live_flame_color=YELLOW, live_flame_vorticity=4.0, live_smoke_amount=0.2, live_brightness=1.0, live_particles="SPARKS", live_particle_rate=40.0, live_particle_speed=1.5, live_particle_gravity=1.0)),
     # ---- clouds: a thermal of white smoke that rises, cools and billows
+    "PORTAL": ("MAGIC", "Magic Portal", "A ring of purple fire swirling around its middle", dict(emitter="RING", live_fuel=1.2, live_burn_rate=1.0, live_buoyancy=14.0,
+               live_flame_vorticity=6.0, live_smoke_amount=0.6, live_smoke_color=(0.3, 0.2, 0.4), live_flame_color=PURPLE, live_brightness=1.6, live_width=2.2, live_height=2.5,
+               forces=[dict(kind="RING", size=1.0, reach=0.8, strength=4.0, flow=10.0)])),
     "CUMULUS": ("CLOUD", "Cumulus Cloud", "A puffy fair-weather cloud", dict(CLOUDY)),
     "CRISP_CUMULUS": ("CLOUD", "Crisp Cumulus", "Hard-edged cauliflower billows", dict(CLOUDY, live_turbulence=2.0, live_turbulence_size=3.0,
                                                                                     live_smoke_density=2.5, live_sharpness=1.0)),
@@ -3984,7 +4128,7 @@ def _apply_preset(self, context):
         return
     over = PRESETS[self.live_preset][3]
     for k, v in {**BASE, **over}.items():
-        if k not in ("look", "after", "ramp"):
+        if k not in ("look", "after", "ramp", "forces", "emitter", "emitter_scale"):
             setattr(self, k, v)
     look = _preset_look(self.live_preset)
     _apply_look(self, look)
@@ -3994,6 +4138,10 @@ def _apply_preset(self, context):
         _ramps(create=True)
         _set_ramp(_ramp_nodes()[0], over["ramp"])
     self["live_look"] = list(LOOKS).index(look)       # show it as picked, without applying it twice
+    for name in list(SIMS):                           # the preset's own force objects
+        dom = bpy.data.objects.get(name)
+        if dom is not None:
+            _preset_forces(bpy.context, self, dom)
     _restart_all(self)
 
 
@@ -4139,7 +4287,7 @@ class TURBOFIRE_PT_live_forces(_LiveSub, bpy.types.Panel):
         box.operator(TURBOFIRE_OT_live_emitter_nodes.bl_idname, icon="GEOMETRY_NODES")
         self.layout.label(text="Add Force:")
         row = self.layout.row(align=True)
-        for k, t, i in (("LINE", "Line", "FORCE_FORCE"), ("EDDIES", "Eddies", "FORCE_VORTEX"), ("FIELD", "Field", "FORCE_MAGNETIC")):
+        for k, t, i in (("LINE", "Line", "FORCE_FORCE"), ("EDDIES", "Eddies", "FORCE_VORTEX"), ("RING", "Ring", "MESH_CIRCLE"), ("FIELD", "Field", "FORCE_MAGNETIC")):
             row.operator(TURBOFIRE_OT_live_add_force.bl_idname, text=t, icon=i).kind = k
         row = self.layout.grid_flow(row_major=True, columns=3, even_columns=True, align=True)
         for k, t, i in (("WIND", "Wind", "FORCE_WIND"), ("VORTEX", "Vortex", "FORCE_VORTEX"), ("FORCE", "Force", "FORCE_FORCE"),
