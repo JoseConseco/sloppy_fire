@@ -362,9 +362,9 @@ void main(){
                   ("trail", "FLOAT_3D")],
         images=[("dst", "RGBA32F", "WRITE")],
         consts=[("VEC3", "N"), ("FLOAT", "dt"), ("VEC4", "emit"), ("VEC4", "burn"), ("FLOAT", "sharp"), ("VEC4", "trl"), ("FLOAT", "revert"), ("FLOAT", "diss"),
-                ("FLOAT", "fl_life"), ("FLOAT", "attr")],
+                ("FLOAT", "fl_life"), ("FLOAT", "attr"), ("VEC4", "enoise")],
         src="""
-// emit = (fuel amount, emit temperature, smoke amount at emitter, time)
+// emit = (fuel amount, emit temperature, smoke amount at emitter, time); enoise = (amount, size, speed, 0)
 // burn = (burn rate, heat released, smoke from burning, cooling)
 void main(){
   ivec3 c = cell(); if (outside(c, N)) return;
@@ -391,9 +391,11 @@ void main(){
   if (attr < 0.5) mk = vec4(mk.r);
   float m = mk.a;
   // flickering emission: the emitter gives off fuel in moving patches
-  vec3 pn = p * (64.0 / max(N.x, max(N.y, N.z)));   // patch size follows the box, not the voxels: the same flicker at any resolution
-  float n = noise(pn * 0.35 + vec3(0.0, 0.0, -emit.w * 3.0)) * 0.7 + noise(pn * 0.9 - vec3(0.0, 0.0, emit.w * 5.0)) * 0.3;
-  float e = m * smoothstep(0.25, 0.75, n);
+  vec3 pn = p * (64.0 / max(N.x, max(N.y, N.z))) / max(enoise.y, 0.05);   // patch size follows the box, not the voxels
+  float tn = emit.w * enoise.z;
+  float n = noise(pn * 0.35 + vec3(0.0, 0.0, -tn * 3.0)) * 0.7 + noise(pn * 0.9 - vec3(0.0, 0.0, tn * 5.0)) * 0.3;
+  float sn = smoothstep(0.25, 0.75, n);
+  float e = m * (enoise.x >= 1.0 ? sn : mix(1.0, sn, max(enoise.x, 0.0)));   // (exactly sn at 1: presets unchanged)
   s.z = max(s.z, e * mk.r * emit.x);                // fuel
   s.y = max(s.y, e * mk.b * emit.y);                // hot: ignites
   s.x = max(s.x, e * mk.g * emit.z);
@@ -928,13 +930,20 @@ def _corner_values(me, name, idx, loops, polys):
     vals[:, :width] = raw.reshape(-1, width)
     if a.domain == "POINT":
         return vals[idx]
+    if loops is None:                                      # edges / points: only point attributes
+        return None
     if a.domain == "CORNER":
         return vals[loops]
     return np.repeat(vals[polys][:, None, :], 3, axis=1)
 
 
+EMITTER_TYPES = ("MESH", "CURVE", "FONT", "SURFACE", "POINTCLOUD")   # objects that can burn: meshes, curves, text, surfaces, point clouds
+
+
 def _mesh_key(me):
-    return (len(me.vertices), len(me.loops), len(me.polygons))
+    if isinstance(me, bpy.types.PointCloud):
+        return (len(me.points),)
+    return (len(me.vertices), len(me.loops), len(me.polygons), len(me.edges))
 
 
 def _eval_tris(o, deps, attrs=False, topo=False):
@@ -942,6 +951,16 @@ def _eval_tris(o, deps, attrs=False, topo=False):
     attrs: returns (triangles, {name: (ntri, 3, 4)} of the GN_ATTRS the mesh has, topology), topology = with topo,
     (mesh key, vertex, loop, polygon index of each triangle corner) for _read_points, else None"""
     ev = o.evaluated_get(deps)
+    if ev.type == "POINTCLOUD":                            # points: each one a "triangle" (a, a, a)
+        pc = ev.data
+        co = np.empty(len(pc.points) * 3, np.float32)
+        pc.attributes["position"].data.foreach_get("vector", co)
+        idx = np.repeat(np.arange(len(pc.points), dtype=np.int32)[:, None], 3, axis=1)
+        tl = co.reshape(-1, 3)[idx]
+        if not attrs:
+            return tl
+        att = {n: v for n in GN_ATTRS if (v := _corner_values(pc, n, idx, None, None)) is not None}
+        return tl, att, (_mesh_key(pc), idx, None, None) if topo else None
     me = ev.to_mesh()
     try:
         me.calc_loop_triangles()
@@ -951,6 +970,20 @@ def _eval_tris(o, deps, attrs=False, topo=False):
         idx = np.empty(nt * 3, np.int32)
         me.loop_triangles.foreach_get("vertices", idx)
         idx = idx.reshape(-1, 3)
+        if nt == 0 and len(me.vertices):                   # no faces: a curve, edges, loose vertices -> (a, b, b) / (a, a, a)
+            ne = len(me.edges)
+            if ne:
+                ev_ = np.empty(ne * 2, np.int32)
+                me.edges.foreach_get("vertices", ev_)
+                ev_ = ev_.reshape(-1, 2)
+                idx = np.stack([ev_[:, 0], ev_[:, 1], ev_[:, 1]], axis=1)
+            else:
+                idx = np.repeat(np.arange(len(me.vertices), dtype=np.int32)[:, None], 3, axis=1)
+            tl = co.reshape(-1, 3)[idx]
+            if not attrs:
+                return tl
+            att = {n: v for n in GN_ATTRS if (v := _corner_values(me, n, idx, None, None)) is not None}
+            return tl, att, (_mesh_key(me), idx, None, None) if topo else None
         tl = co.reshape(-1, 3)[idx]
         if not attrs:
             return tl
@@ -978,14 +1011,18 @@ def _read_points(o, deps, cache, u, v):
     at the sampled triangles' corners (cache = (mesh key, vertex, loop, polygon index of those corners)).
     Returns (points (n, 3), {name: (n, 3, 4)}) or None when the mesh changed (sample it again)"""
     ev = o.evaluated_get(deps)
-    if ev.type != "MESH" or cache is None:
+    if ev.type not in ("MESH", "POINTCLOUD") or cache is None:
         return None
     me = ev.data
     key, vi, li, pi = cache
     if _mesh_key(me) != key:
         return None
-    co = np.empty(len(me.vertices) * 3, np.float32)
-    me.vertices.foreach_get("co", co)
+    if ev.type == "POINTCLOUD":
+        co = np.empty(len(me.points) * 3, np.float32)
+        me.attributes["position"].data.foreach_get("vector", co)
+    else:
+        co = np.empty(len(me.vertices) * 3, np.float32)
+        me.vertices.foreach_get("co", co)
     t = co.reshape(-1, 3)[vi]
     pts = t[:, 0] + (t[:, 1] - t[:, 0]) * u[:, None] + (t[:, 2] - t[:, 0]) * v[:, None]
     att = {}
@@ -1019,17 +1056,25 @@ def _point_attrs(att, tri, u, v):
     return pat, pvel, pcol, ppv, plife
 
 
-def _tri_area(tl, o):
+def _tri_area(tl, o, voxel=None):
+    """Sampling weight of each triangle: its area. Edges (a, b, b) by length, points (a, a, a) the same each, as if they were
+    a strip / patch one voxel wide (voxel: metres)"""
     tw = tl @ np.array(o.matrix_world.to_3x3(), np.float32).T          # world size counts, not local
-    return 0.5 * np.linalg.norm(np.cross(tw[:, 1] - tw[:, 0], tw[:, 2] - tw[:, 0]), axis=1)
+    area = 0.5 * np.linalg.norm(np.cross(tw[:, 1] - tw[:, 0], tw[:, 2] - tw[:, 0]), axis=1)
+    if voxel is not None and len(area) and not area.any():
+        ln = np.linalg.norm(tw[:, 1] - tw[:, 0], axis=1)
+        area = np.where(ln > 0.0, ln * voxel * 0.5, voxel * voxel * 0.5).astype(np.float32)
+    return area
 
 
-def _sample_tris(area, count, rng):
-    """count area-weighted random (triangle, u, v)"""
+def _sample_tris(area, count, rng, tl=None):
+    """count area-weighted random (triangle, u, v). tl: edges given as (a, b, b) get points spread evenly along them"""
     tri = rng.choice(len(area), size=count, p=area / area.sum())
     u, v = rng.random((2, count)).astype(np.float32)
     flip = u + v > 1
     u[flip], v[flip] = 1 - u[flip], 1 - v[flip]
+    if tl is not None and len(tl) and not (np.abs(tl[:, 2] - tl[:, 1]) > 0).any():   # edges: u + v -> even along a..b
+        u, v = (u + v) ** 2, np.zeros_like(v)
     return tri, u, v
 
 
@@ -1056,12 +1101,13 @@ class _Surface:
 
     def __init__(self, objs, voxel, seed=1):
         self.rng = np.random.default_rng(seed)
+        self.voxel = voxel
         deps = bpy.context.evaluated_depsgraph_get()
         per, atts = [], []
         tops = []
         for o in objs:
             tl, att, tp = _eval_tris(o, deps, attrs=True, topo=_deforms(o))
-            per.append((tl, _tri_area(tl, o)))
+            per.append((tl, _tri_area(tl, o, voxel)))
             atts.append(att)
             tops.append(tp)
         total = sum(float(a.sum()) for _tl, a in per)
@@ -1075,7 +1121,7 @@ class _Surface:
                 tri = np.zeros(0, int)
                 u = v = np.zeros(0, np.float32)
             else:
-                tri, u, v = _sample_tris(a, n, self.rng)
+                tri, u, v = _sample_tris(a, n, self.rng, tl)
             pts.append(_bary(tl, tri, u, v) if len(tri) else np.zeros((0, 3), np.float32))
             pa.append(_point_attrs(atts[k], tri, u, v))
             own.append(np.full(len(tri), k))
@@ -1117,7 +1163,7 @@ class _Surface:
                 if len(tl) == 0:
                     continue
                 if len(tl) != self.ntri[k]:                   # the topology changed: sample again
-                    self.tri[k], self.u[k], self.v[k] = _sample_tris(_tri_area(tl, o), len(self.tri[k]), self.rng)
+                    self.tri[k], self.u[k], self.v[k] = _sample_tris(_tri_area(tl, o, self.voxel), len(self.tri[k]), self.rng, tl)
                     self.ntri[k] = len(tl)
                 self.cache[k] = _corners(tp, self.tri[k])
                 points[rows] = _bary(tl, self.tri[k], self.u[k], self.v[k])
@@ -1182,7 +1228,10 @@ def _volume_points(objs, voxel, seed=3):
     pts, owners = [], []
     for k, o in enumerate(objs):
         ev = o.evaluated_get(deps)
-        bvh = BVHTree.FromObject(ev, deps)
+        try:
+            bvh = BVHTree.FromObject(ev, deps)
+        except (TypeError, ValueError, RuntimeError):         # point clouds and the like: no inside
+            continue
         bb = np.array([list(c) for c in o.bound_box], np.float32)
         lo, hi = bb.min(0), bb.max(0)
         size_w = (hi - lo) * np.array(o.matrix_world.to_scale(), np.float32)
@@ -1604,7 +1653,8 @@ class LiveSim:
         trl = (1.0 if trail else 0.0, 0.0, 0.0, 0.0)
         D(self._run("advect_scal", samplers=[("vel", "vel2"), ("scal", "scal"), ("mask", mk), ("hat", "hat"), ("solid", "solid"),
                                               ("trail", "trail" if trail else "mask")],
-                    images=[("dst", "scal2")], N=N, dt=dt, sharp=s.live_sharpness, trl=trl, revert=1.0 if s.live_limiter == "REVERT" else 0.0, diss=s.live_dissipation, fl_life=max(s.live_flame_life, 0.01), attr=1.0 if attr else 0.0, emit=(s.live_fuel * on, on, 0.08 * s.live_smoke_amount * on, self.time), burn=(s.live_burn_rate, 0.6, 0.25 * s.live_smoke_amount, s.live_cooling)), *g)
+                    images=[("dst", "scal2")], N=N, dt=dt, sharp=s.live_sharpness, trl=trl, revert=1.0 if s.live_limiter == "REVERT" else 0.0, diss=s.live_dissipation, fl_life=max(s.live_flame_life, 0.01), attr=1.0 if attr else 0.0,
+                    enoise=(s.live_emit_noise, s.live_emit_noise_size, s.live_emit_noise_speed, 0.0), emit=(s.live_fuel * on, on, 0.08 * s.live_smoke_amount * on, self.time), burn=(s.live_burn_rate, 0.6, 0.25 * s.live_smoke_amount, s.live_cooling)), *g)
         D(self._run("curl", samplers=[("vel", "vel2")], images=[("dst", "crl")], N=N), *g)
         D(self._run("forces", samplers=[("vel", "vel2"), ("scal", "scal2"), ("crl", "crl"), ("mask", mk), ("emv", "emv" if attr else "mask")], images=[("dst", "vel")],
                     N=N, dt=dt, frc=(s.live_buoyancy * scale, s.live_smoke_weight * scale, s.live_vorticity * scale, s.live_flame_vorticity * scale),
@@ -2469,7 +2519,7 @@ def sc_objs(context):
 
 def _fresh_selection(context):
     """Selected meshes that are not part of a live fire yet (Start makes a new fire from them)"""
-    return [o for o in context.selected_objects if o.type == "MESH"
+    return [o for o in context.selected_objects if o.type in EMITTER_TYPES
             and not any(o.get(LIVE_TAG + k) for k in ("", "_emitter", "_baked"))]
 
 
@@ -2493,7 +2543,7 @@ class TURBOFIRE_OT_live_start(bpy.types.Operator):
 
     def execute(self, context):
         s = context.scene.turbo_fire
-        emitters = [o for o in context.selected_objects if o.type == "MESH" and not o.get(LIVE_TAG)]
+        emitters = [o for o in context.selected_objects if o.type in EMITTER_TYPES and not o.get(LIVE_TAG)]
         if not emitters:
             emitters = [_new_emitter(context, s)]
         domain = bpy.data.objects.new(f"{emitters[0].name}_LiveFire", bpy.data.meshes.new("TurboFireLive"))
@@ -3564,7 +3614,7 @@ class TURBOFIRE_OT_live_emitters(bpy.types.Operator):
                 del o[LIVE_TAG + "_emitter"]
         else:
             skip = set(names) | set(domain.get("colliders", [])) | {domain.name}
-            new = [o for o in context.selected_objects if o.type == "MESH" and o.name not in skip and not o.get(LIVE_TAG)]
+            new = [o for o in context.selected_objects if o.type in EMITTER_TYPES and o.name not in skip and not o.get(LIVE_TAG)]
             if not new:
                 self.report({"WARNING"}, "Select the meshes to set on fire, then the fire domain")
                 return {"CANCELLED"}
@@ -3612,7 +3662,8 @@ BASE = dict(live_flame_life=0.3, live_sharpness=1.0, live_fuel=1.0, live_burn_ra
             live_smoke_amount=1.0, live_brightness=0.6, live_smoke_density=0.5, live_expansion=0.0, live_emit_duration=0.0,
             live_flame_color=(1.0, 0.38, 0.05), live_width=1.5, live_height=4.0, live_wind=(0.0, 0.0, 0.0), live_turbulence=0.0,
             live_turbulence_size=8.0, live_jet=(0.0, 0.0, 0.0), live_emit_from="SURFACE", live_particles="NONE",
-            live_smoke_color=(0.42, 0.41, 0.4), live_smoke_weight=2.0, live_drag=0.0, live_dissipation=1.0)
+            live_smoke_color=(0.42, 0.41, 0.4), live_smoke_weight=2.0, live_drag=0.0, live_dissipation=1.0,
+            live_emit_noise=1.0, live_emit_noise_size=1.0, live_emit_noise_speed=1.0)
 ORANGE, DEEP, YELLOW = (1.0, 0.38, 0.05), (1.0, 0.28, 0.03), (1.0, 0.55, 0.15)
 BLUE, GREEN, PURPLE, CYAN = (0.15, 0.45, 1.0), (0.3, 1.0, 0.15), (0.7, 0.2, 1.0), (0.2, 0.9, 1.0)
 # explosions: the fuel burns for a moment inside a growing shell of dark smoke; the Inferno ramp shows the fire's structure
@@ -4045,7 +4096,7 @@ class TURBOFIRE_PT_live_sim(_LiveSub, bpy.types.Panel):
             layout.active = False
         layout.prop(s, p)
     props = ("live_resolution", "live_width", "live_height", "live_follow", "live_follow_object", "live_fit_path", "live_emit_from", "live_fuel", "live_burn_rate", "live_buoyancy", "live_smoke_weight", "live_drag", "live_dissipation", "live_vorticity",
-             "live_flame_vorticity", "live_cooling", "live_flame_life", "live_smoke_amount", "live_expansion", "live_emit_duration", "live_sharpness", "live_limiter")
+             "live_flame_vorticity", "live_cooling", "live_flame_life", "live_smoke_amount", "live_expansion", "live_emit_duration", "live_emit_noise", "live_emit_noise_size", "live_emit_noise_speed", "live_sharpness", "live_limiter")
 
 
 class TURBOFIRE_PT_live_forces(_LiveSub, bpy.types.Panel):
@@ -4379,6 +4430,12 @@ LIVE_PROPS = dict(
     live_slice_soft=bpy.props.FloatProperty(name="Softness", default=0.02, min=0.0, max=0.5, subtype="FACTOR"),
     live_box_gizmo=bpy.props.BoolProperty(name="Box Handles", default=True, update=lambda self, context: _redraw(),
                                           description="Handles on the faces of the selected fire's box: drag one to move that side of the box"),
+    live_emit_noise=bpy.props.FloatProperty(name="Emission Noise", default=1.0, min=0.0, max=1.0, subtype="FACTOR",
+                                            description="The emitter gives off fuel in moving patches: a flickering fire. 0: the same everywhere, all the time"),
+    live_emit_noise_size=bpy.props.FloatProperty(name="Noise Size", default=1.0, min=0.05, soft_max=5.0,
+                                                 description="Size of the emission patches (1 = as before, larger: bigger tongues of fire)"),
+    live_emit_noise_speed=bpy.props.FloatProperty(name="Noise Speed", default=1.0, min=0.0, soft_max=5.0,
+                                                  description="How fast the emission patches move (0: they stand still)"),
     live_field_collection=bpy.props.PointerProperty(name="Field Collection", type=bpy.types.Collection,
                                                     description="Only the force fields in this collection move the fire. Empty: every Wind, Vortex, Force, "
                                                                 "Turbulence and Drag field in the scene"),

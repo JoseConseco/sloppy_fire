@@ -70,6 +70,9 @@ The line under the buttons shows the grid size and the step count.
 | Smoke Amount | How much smoke the fire makes. |
 | Expansion | Burning gas pushes outwards, like a fireball. Use 0 for a normal fire. |
 | Emit For | Seconds the emitter gives off fuel. 0 means all the time. A short time makes an explosion. |
+| Emission Noise | The emitter gives off fuel in moving patches, so the fire flickers. 0: the same amount everywhere, all the time (a bigger, steadier fire). |
+| Noise Size | Size of those patches. Larger gives bigger tongues of fire. |
+| Noise Speed | How fast the patches move. 0: they stand still. |
 | Sharpness | Keeps small details in flames and smoke. 0 is softer and a little faster. |
 | Limiter | How `Sharpness` is kept in bounds. `Clamp` gives crisp detail. `Revert` is smoother, with fewer specks. |
 
@@ -116,7 +119,9 @@ In both cases the box stays as you made it: `Restart`, presets and `Quality` no 
 
 ### Emitters, Forces & Colliders
 
-**Emitters.** The box lists the meshes that burn. To add more, select them and click `Add Selected as Emitters`. The `X` next to a name stops that mesh from burning.
+**Emitters.** The box lists the objects that burn. To add more, select them and click `Add Selected as Emitters`. The `X` next to a name stops that object from burning.
+
+An emitter can be a mesh, a curve, a text or a point cloud. A curve without a bevel burns along its line, a mesh without faces along its edges (or at its vertices), a point cloud at its points. A Geometry Nodes tree that makes points on a mesh object needs `Points to Vertices` at the end, so the points stay in the mesh.
 
 **Wind and jets.**
 
