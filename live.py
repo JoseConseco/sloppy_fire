@@ -1693,7 +1693,7 @@ class LiveSim:
         jw = bpy.data.objects[self.domain_name].matrix_world.to_quaternion().inverted() @ jw   # into the box's axes
         jet = tuple(jw[i] / vs[i] for i in range(3))
         D(self._run("advect_vel", samplers=[("vel", "vel")], images=[("dst", "vel2")], N=N, dt=dt, damp=0.998 * math.exp(-s.live_drag * dt), amb=amb), *g)
-        on = 1.0 if s.live_emit_duration <= 0.0 or self.time < s.live_emit_duration else 0.0   # burst: emit only at the start
+        on = _emit_on(s, self.time)                         # bursts: emit only now and then (and some bursts stronger)
         D(self._run("advect_sl", samplers=[("vel", "vel2"), ("scal", "scal")], images=[("dst", "hat")], N=N, dt=dt), *g)
         trail = "trail" in self.tex and any(_trails(ps) for _k, ps in particle_systems(s))
         trl = (1.0 if trail else 0.0, 0.0, 0.0, 0.0)
@@ -1716,7 +1716,7 @@ class LiveSim:
         D(self._run("project", samplers=[("vel", "vel"), ("prs", a), ("solid", "solid")], images=[("dst", "vel2")], N=N), *g)
         self.tex["vel"], self.tex["vel2"] = self.tex["vel2"], self.tex["vel"]
         self.tex["scal"], self.tex["scal2"] = self.tex["scal2"], self.tex["scal"]
-        self._dye_step(dt, on)
+        self._dye_step(dt, 1.0 if on > 0.0 else 0.0)
         systems = particle_systems(s)
         trails = [x for x in systems if _trails(x[1])]
         if trails:
@@ -2701,6 +2701,25 @@ def _shaped_emitter(context, shape):
         for u in range(nu):
             for v in range(nv):
                 bm.faces.new((grid[u][v], grid[(u + 1) % nu][v], grid[(u + 1) % nu][(v + 1) % nv], grid[u][(v + 1) % nv]))
+    elif shape in ("CLUSTER", "PUFFS"):
+        # several balls of different sizes: blasts that go off in several places, clouds made of puffs (flat bottom)
+        import random
+        rng = random.Random(7)
+        if shape == "CLUSTER":
+            name, lift, n, spread, rr = "Cluster Emitter", 0.35, 6, (0.5, 0.5, 0.2), (0.14, 0.32)
+        else:
+            name, lift, n, spread, rr = "Cloud Puffs", 2.0, 9, (1.1, 0.55, 0.15), (0.28, 0.55)
+        for i in range(n):
+            r = rng.uniform(*rr) if i else rr[1]
+            c = Vector((0.0, 0.0, 0.0)) if i == 0 else Vector(rng.uniform(-1, 1) * spread[j] for j in range(3))
+            if shape == "PUFFS":
+                c.z += r * 0.5 - rr[1] * 0.5                       # bottoms near one height
+            geom = bmesh.ops.create_icosphere(bm, subdivisions=2, radius=r)
+            bmesh.ops.translate(bm, vec=c, verts=geom["verts"])
+        if shape == "PUFFS":
+            floor = -rr[1] * 0.35
+            for v in bm.verts:                                     # a flat base, like real cumulus
+                v.co.z = max(v.co.z, floor)
     else:
         name, lift = "Disc Emitter", 0.03
         bmesh.ops.create_cone(bm, cap_ends=True, segments=32, radius1=0.5, radius2=0.5, depth=0.06)
@@ -3865,7 +3884,7 @@ BASE = dict(live_flame_life=0.3, live_sharpness=1.0, live_fuel=1.0, live_burn_ra
             live_flame_color=(1.0, 0.38, 0.05), live_width=1.5, live_height=4.0, live_wind=(0.0, 0.0, 0.0), live_turbulence=0.0,
             live_turbulence_size=8.0, live_jet=(0.0, 0.0, 0.0), live_emit_from="SURFACE", live_particles="NONE",
             live_smoke_color=(0.42, 0.41, 0.4), live_smoke_weight=2.0, live_drag=0.0, live_dissipation=1.0,
-            live_emit_noise=1.0, live_emit_noise_size=1.0, live_emit_noise_speed=1.0)
+            live_emit_noise=1.0, live_emit_noise_size=1.0, live_emit_noise_speed=1.0, live_bursts=1, live_burst_gap=0.6, live_burst_random=0.5)
 ORANGE, DEEP, YELLOW = (1.0, 0.38, 0.05), (1.0, 0.28, 0.03), (1.0, 0.55, 0.15)
 BLUE, GREEN, PURPLE, CYAN = (0.15, 0.45, 1.0), (0.3, 1.0, 0.15), (0.7, 0.2, 1.0), (0.2, 0.9, 1.0)
 # explosions: the fuel burns for a moment inside a growing shell of dark smoke; the Inferno ramp shows the fire's structure
@@ -3878,6 +3897,9 @@ EXPLODE = dict(look="INFERNO", after=dict(live_smoke_mode="FLAT", live_glow_stre
 CLOUDY = dict(live_fuel=1.0, live_burn_rate=0.5, live_buoyancy=5.0, live_vorticity=0.5, live_flame_vorticity=0.0, live_cooling=1.5,
               live_smoke_amount=5.0, live_brightness=0.0, live_smoke_density=1.4, live_smoke_color=(0.93, 0.94, 0.96), live_emit_from="VOLUME",
               live_emit_duration=1.5, live_turbulence=1.0, live_turbulence_size=4.0, live_width=2.0, live_height=2.5, live_dissipation=0.08)
+# puffy clouds: a cluster of puffs with a flat base, a short emission, no weight and little lift: the puffs swell into billows
+PUFFY = dict(CLOUDY, emitter="PUFFS", live_smoke_weight=0.0, live_buoyancy=0.6, live_emit_duration=0.4, live_expansion=2.0, live_vorticity=5.0,
+             live_turbulence=2.5, live_turbulence_size=2.0, live_sharpness=1.0, live_smoke_density=2.5)
 LIQUID = dict(live_fuel=0.5, live_burn_rate=0.3, live_buoyancy=0.0, live_vorticity=1.0, live_flame_vorticity=0.0, live_cooling=6.0,
               live_smoke_amount=6.0, live_brightness=0.0, live_smoke_density=2.5, live_smoke_weight=250.0, live_width=6.0, live_height=6.0, live_dissipation=0.08)
 
@@ -3991,6 +4013,23 @@ PRESETS = {  # id: (category, name, description, overrides)
     "GAS_BLAST": ("EXPLOSION", "Gas Explosion", "Bright flash, little smoke", dict(EXPLODE, after=dict(live_smoke_mode="FLAT", live_glow_strength=0.8, live_white_core=0.6), live_burn_rate=1.2, live_smoke_amount=0.3, live_brightness=4.0, live_emit_duration=0.4)),
     "GRENADE": ("EXPLOSION", "Grenade", "Short, smoky pop", dict(EXPLODE, live_fuel=1.5, live_emit_duration=0.15, live_expansion=2.0, live_cooling=1.2, live_smoke_amount=3.5, live_smoke_density=0.8, live_dissipation=0.4, live_particles="SPARKS", live_particle_rate=400.0, live_particle_speed=6.0, live_particle_size=0.004)),
     "FUEL_TANK": ("EXPLOSION", "Fuel Tank", "Long burn, black smoke", dict(EXPLODE, live_emit_duration=1.2, live_smoke_amount=4.0, live_smoke_density=0.9, live_smoke_color=(0.04, 0.04, 0.04), live_dissipation=0.6, live_flame_color=DEEP, live_particles="EMBERS", live_particle_rate=150.0, live_particle_speed=1.5)),
+    "TNT": ("EXPLOSION", "TNT", "Several charges go off almost together: a lumpy, uneven blast",
+            dict(EXPLODE, emitter="CLUSTER", live_emit_duration=0.15, live_bursts=3, live_burst_gap=0.14, live_burst_random=0.9, live_fuel=2.0,
+                 live_expansion=1.3, live_smoke_amount=2.0, live_dissipation=1.3, live_smoke_color=(0.08, 0.06, 0.05), live_particles="SPARKS", live_particle_rate=500.0, live_particle_speed=6.0,
+                 live_particle_spread=1.0, live_particle_size=0.004)),
+    "COOK_OFF": ("EXPLOSION", "Cook-Off", "Ammunition going off: pops at different places, one after another",
+                 dict(EXPLODE, emitter="CLUSTER", live_emit_duration=0.08, live_bursts=7, live_burst_gap=0.6, live_burst_random=1.0, live_fuel=1.4,
+                      live_expansion=2.4, live_burn_rate=1.8, live_cooling=1.8, live_emit_noise=1.0, live_emit_noise_size=0.5, live_emit_noise_speed=6.0, live_smoke_amount=2.0,
+                      live_particles="SPARKS", live_particle_rate=1200.0, live_particle_speed=7.0, live_particle_spread=1.0, live_particle_life=0.8,
+                      live_particle_size=0.003, live_width=5.0, live_height=6.0)),
+    "PYROCLASTIC": ("EXPLOSION", "Pyroclastic Flow", "A heavy, hot ash cloud that rolls along the ground",
+                    dict(EXPLODE, look="DAYLIGHT", emitter="CLUSTER", live_smoke_color=(0.3, 0.28, 0.26), live_smoke_density=1.6, live_brightness=0.6,
+                         live_fuel=1.5, live_buoyancy=5.0, live_smoke_weight=9.0, live_expansion=2.6, live_emit_duration=1.4, live_smoke_amount=4.0,
+                         live_dissipation=0.3, live_cooling=2.0, live_vorticity=7.0, live_width=7.0, live_height=2.5)),
+    "GRAIN_DUST": ("EXPLOSION", "Grain Dust Blast", "Dust that catches fire: a short flash in a big pale cloud",
+                   dict(EXPLODE, look="DAYLIGHT", emitter="CLUSTER", live_smoke_color=(0.8, 0.75, 0.64), live_smoke_density=0.7, live_brightness=1.5,
+                        live_cooling=3.0, live_smoke_amount=6.0, live_buoyancy=12.0, live_dissipation=0.3, live_emit_duration=0.2, live_bursts=4,
+                        live_burst_gap=0.18, live_burst_random=0.8, live_expansion=3.2)),
     "DUST_BLAST": ("EXPLOSION", "Dust Explosion", "A cloud of dust", dict(EXPLODE, look="DAYLIGHT", live_smoke_color=(0.5, 0.42, 0.32), live_brightness=0.0, live_smoke_amount=3.5, live_cooling=3.0, live_buoyancy=4.0, live_dissipation=0.4)),
     "NAPALM": ("EXPLOSION", "Napalm", "Wide, low burst of fire", dict(EXPLODE, live_buoyancy=10.0, live_emit_duration=1.0, live_flame_vorticity=12.0, live_width=6.0, live_height=4.0, live_particles="EMBERS", live_particle_rate=200.0, live_particle_speed=1.5)),
     "BURNING_DEBRIS": ("EXPLOSION", "Burning Debris", "A blast that throws burning chunks: each one trails fire and smoke",
@@ -4074,12 +4113,14 @@ PRESETS = {  # id: (category, name, description, overrides)
     "PORTAL": ("MAGIC", "Magic Portal", "A ring of purple fire swirling around its middle", dict(emitter="RING", live_fuel=1.2, live_burn_rate=1.0, live_buoyancy=14.0,
                live_flame_vorticity=6.0, live_smoke_amount=0.6, live_smoke_color=(0.3, 0.2, 0.4), live_flame_color=PURPLE, live_brightness=1.6, live_width=2.2, live_height=2.5,
                forces=[dict(kind="RING", size=1.0, reach=0.8, strength=4.0, flow=10.0)])),
-    "CUMULUS": ("CLOUD", "Cumulus Cloud", "A puffy fair-weather cloud", dict(CLOUDY)),
-    "CRISP_CUMULUS": ("CLOUD", "Crisp Cumulus", "Hard-edged cauliflower billows", dict(CLOUDY, live_turbulence=2.0, live_turbulence_size=3.0,
-                                                                                    live_smoke_density=2.5, live_sharpness=1.0)),
-    "CUMULONIMBUS": ("CLOUD", "Cumulonimbus", "A tall tower of cloud", dict(CLOUDY, live_buoyancy=9.0, live_emit_duration=3.0, live_cooling=0.8, live_width=1.6,
+    "CUMULUS": ("CLOUD", "Cumulus Cloud", "A puffy fair-weather cloud", dict(PUFFY)),
+    "CRISP_CUMULUS": ("CLOUD", "Crisp Cumulus", "Hard-edged cauliflower billows", dict(PUFFY, live_buoyancy=2.0, live_emit_duration=1.0, live_expansion=0.6,
+                                                                                    live_vorticity=3.0, live_turbulence=2.0, live_turbulence_size=1.5, live_cooling=0.6)),
+    "ERODED_CLOUD": ("CLOUD", "Eroded Cloud", "A puff whose edges are torn into wisps", dict(PUFFY, live_dissipation=0.3, live_turbulence=4.5,
+                                                                                         live_turbulence_size=1.0)),
+    "CUMULONIMBUS": ("CLOUD", "Cumulonimbus", "A tall tower of cloud", dict(CLOUDY, emitter="PUFFS", live_smoke_weight=0.0, live_buoyancy=9.0, live_emit_duration=3.0, live_cooling=0.8, live_width=1.6,
                                                                         live_height=5.0)),
-    "THUNDERHEAD": ("CLOUD", "Thunderhead", "A dark storm tower", dict(CLOUDY, live_smoke_color=(0.42, 0.44, 0.48), live_buoyancy=10.0, live_emit_duration=3.0,
+    "THUNDERHEAD": ("CLOUD", "Thunderhead", "A dark storm tower", dict(CLOUDY, emitter="PUFFS", live_smoke_weight=0.0, live_smoke_color=(0.42, 0.44, 0.48), live_buoyancy=10.0, live_emit_duration=3.0,
                                                                     live_cooling=0.8, live_smoke_density=2.0, live_width=1.8, live_height=5.0)),
     "STRATUS": ("CLOUD", "Stratus Layer", "A flat grey sheet", dict(CLOUDY, live_smoke_color=(0.8, 0.81, 0.83), live_buoyancy=1.0, live_emit_duration=0.0,
                                                                   live_wind=(0.6, 0.0, 0.0), live_smoke_amount=2.0, live_width=3.0, live_height=1.2)),
@@ -4333,13 +4374,16 @@ class TURBOFIRE_PT_live_sim(_LiveSub, bpy.types.Panel):
         super().draw(context)
 
     def draw_prop(self, context, layout, s, p):
+        if p in ("live_burst_gap", "live_burst_random", "live_bursts") and (s.live_emit_duration <= 0.0 or (p != "live_bursts" and s.live_bursts < 2)):
+            layout = layout.column()
+            layout.active = False
         domain = find_live_domain(context)
         if p in ("live_width", "live_height", "live_fit_path") and domain is not None and domain.get(LIVE_TAG + "_manual_box"):
             layout = layout.column()
             layout.active = False
         layout.prop(s, p)
     props = ("live_resolution", "live_width", "live_height", "live_follow", "live_follow_object", "live_fit_path", "live_emit_from", "live_fuel", "live_burn_rate", "live_buoyancy", "live_smoke_weight", "live_drag", "live_dissipation", "live_vorticity",
-             "live_flame_vorticity", "live_cooling", "live_flame_life", "live_smoke_amount", "live_expansion", "live_emit_duration", "live_emit_noise", "live_emit_noise_size", "live_emit_noise_speed", "live_sharpness", "live_limiter")
+             "live_flame_vorticity", "live_cooling", "live_flame_life", "live_smoke_amount", "live_expansion", "live_emit_duration", "live_bursts", "live_burst_gap", "live_burst_random", "live_emit_noise", "live_emit_noise_size", "live_emit_noise_speed", "live_sharpness", "live_limiter")
 
 
 class TURBOFIRE_PT_live_forces(_LiveSub, bpy.types.Panel):
@@ -4719,6 +4763,12 @@ LIVE_PROPS = dict(
     live_light_dir=bpy.props.FloatVectorProperty(name="Light Direction", subtype="DIRECTION", size=3, default=(0.45, -0.55, 0.7),
                                                  description="Where the key light comes from (viewport) when no scene lamp lights the smoke"),
     live_expansion=bpy.props.FloatProperty(name="Expansion", description="Burning gas pushes outwards: a fireball. 0 for normal fire", default=0.0, min=0.0, soft_max=12.0),
+    live_bursts=bpy.props.IntProperty(name="Bursts", default=1, min=1, soft_max=12,
+                                      description="With Emit For: how many times the emitters go off (a chain of explosions, a cook-off)"),
+    live_burst_gap=bpy.props.FloatProperty(name="Burst Gap", default=0.6, min=0.0, soft_max=3.0, subtype="TIME_ABSOLUTE", unit="TIME_ABSOLUTE",
+                                           description="Seconds from one burst to the next"),
+    live_burst_random=bpy.props.FloatProperty(name="Burst Random", default=0.5, min=0.0, max=1.0, subtype="FACTOR",
+                                              description="Each burst a little earlier or later, stronger or weaker"),
     live_emit_duration=bpy.props.FloatProperty(name="Emit For", description="Seconds the emitter gives off fuel. 0 = all the time; short for an explosion", default=0.0, min=0.0, soft_max=5.0, subtype="TIME_ABSOLUTE", unit="TIME_ABSOLUTE"),
     live_flame_color=bpy.props.FloatVectorProperty(name="Flame Color", subtype="COLOR", size=3, default=(1.0, 0.38, 0.05), min=0.0, max=1.0),
     live_preset_category=bpy.props.EnumProperty(name="Category", items=CATEGORIES, default="FIRE", update=_set_category,
@@ -4816,6 +4866,22 @@ PARTICLE_PROPS = ("live_particles", "live_particle_rate", "live_particle_speed",
                   "live_particle_trail_smoke", "live_particle_trail_heat", "live_particle_trail_fuel",
                   "live_particle_style", "live_particle_color_mode", "live_particle_color", "live_particle_color_end", "live_particle_brightness",
                   "live_particle_streak", "live_particle_size", "live_particle_size_random", "live_particle_size_end")
+def _emit_on(s, t):
+    """How strongly the emitters give off fuel at fire time t: 1 all the time without Emit For; with it, Bursts bursts of
+    Emit For seconds, Burst Gap apart. Burst Random moves each burst in time and makes it stronger or weaker (the same every run)"""
+    d = s.live_emit_duration
+    if d <= 0.0:
+        return 1.0
+    gap, rnd = max(s.live_burst_gap, d), s.live_burst_random
+    for k in range(max(1, s.live_bursts)):
+        h = math.sin((k + 1) * 12.9898) * 43758.5453
+        r1, r2 = h - math.floor(h), (h * 7.31) - math.floor(h * 7.31)
+        start = k * gap + (0.0 if k == 0 else (r1 - 0.5) * gap * rnd)
+        if start <= t < start + d:
+            return 1.0 if k == 0 else max(0.1, 1.0 + (r2 - 0.5) * 1.6 * rnd)
+    return 0.0
+
+
 def _trails(ps):
     """does this particle system leave anything in the simulation"""
     return ps.live_particles != "NONE" and (ps.live_particle_trail_smoke > 0.0 or ps.live_particle_trail_heat > 0.0 or ps.live_particle_trail_fuel > 0.0)

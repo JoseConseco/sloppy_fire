@@ -169,7 +169,8 @@ def main():
                 for k, v in eval(os.environ["TF_THUMBS_OVER"]).items():
                     setattr(s, k, v)
             burst = s.live_emit_duration > 0.0
-            steps = int(min(60, s.live_emit_duration * 24 + 26)) if burst else (130 if cat in ("SMOKE", "CLOUD", "LIQUID") else 100)
+            last = (s.live_bursts - 1) * max(s.live_burst_gap, s.live_emit_duration) * 0.5   # several bursts: into the middle of them
+            steps = int(min(60, (s.live_emit_duration + last) * 24 + 26)) if burst else (130 if cat in ("SMOKE", "CLOUD", "LIQUID") else 100)
             if cat == "CLOUD":
                 steps = 300                                   # 12.5 s: before that every cloud is the same young puff
             if cat == "LIQUID":

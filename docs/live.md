@@ -9,7 +9,7 @@ The live mode simulates fire, smoke and sparks on your graphics card, right in t
 
 1. Select the mesh that should burn. You can also select nothing: Turbo Fire then makes a new emitter at the 3D cursor that suits the preset.
 2. Open the sidebar with `N` and click the `Turbo Fire` tab. The `Live GPU Fire` panel is at the top.
-3. Pick a `Category` and a `Preset`. Click the picture under them to see all the presets of the category as pictures. There are 83 presets in seven categories: Fire, Explosions, Smoke & Steam, Jets, Magic, Clouds and Liquids. With nothing selected, `Live GPU Fire` makes an emitter at the 3D cursor that suits the category: a bed for fire, a ball for explosions, a flat blob in the air for clouds, a small spout for liquids.
+3. Pick a `Category` and a `Preset`. Click the picture under them to see all the presets of the category as pictures. There are 88 presets in seven categories: Fire, Explosions, Smoke & Steam, Jets, Magic, Clouds and Liquids. With nothing selected, `Live GPU Fire` makes an emitter at the 3D cursor that suits the category: a bed for fire, a ball for explosions, a flat blob in the air for clouds, a small spout for liquids.
 4. Pick the `Quality`. `Mid` is a good start. `High` and `Ultra` need a strong graphics card.
 5. Click `Live GPU Fire`. The fire starts burning at once.
 6. Change the settings in the panels below. Most settings act while the fire burns. Settings that say "Restart to apply" start the fire again.
@@ -63,6 +63,9 @@ The line under the buttons shows the grid size and the step count.
 | Smoke Amount | How much smoke the fire makes. |
 | Expansion | Burning gas pushes outwards, like a fireball. Use 0 for a normal fire. |
 | Emit For | Seconds the emitter gives off fuel. 0 means all the time. A short time makes an explosion. |
+| Bursts | With `Emit For`: how many times the emitter goes off. Several bursts make a chain of explosions or a cook-off. |
+| Burst Gap | Seconds from one burst to the next. |
+| Burst Random | Each burst comes a little earlier or later, and is stronger or weaker. The same every time you play. |
 | Emission Noise | The emitter gives off fuel in moving patches, so the fire flickers. 0: the same amount everywhere, all the time (a bigger, steadier fire). |
 | Noise Size | Size of those patches. Larger gives bigger tongues of fire. |
 | Noise Speed | How fast the patches move. 0: they stand still. |
@@ -158,7 +161,7 @@ Every field in the scene moves the fire. To choose which ones, put them in a col
 <video style="width:100%;max-width:1218px" autoplay muted loop playsinline preload="metadata" poster="video/tf_fields_poster.jpg" src="video/tf_fields.mp4"></video>
 *The same fire with no field, and with a `Wind`, a `Vortex` and a `Turbulence` field.*
 
-**Presets with their own forces.** Some presets bring forces with them: `Magic Portal` and `Ring of Fire` a `Ring Force`, `Fire Tornado`, `Tornado` and `Dust Devil` a `Vortex` field and a `Ring Force` that lifts the column. They are made at the first emitter and are parented to it, so they move with it. Another preset replaces them, and `Remove` deletes them with the fire. With nothing selected, these presets also make an emitter of the right shape (a ring for the portal and the ring of fire, a flat disc for the tornadoes).
+**Presets with their own forces.** Some presets bring forces with them: `Magic Portal` and `Ring of Fire` a `Ring Force`, `Fire Tornado`, `Tornado` and `Dust Devil` a `Vortex` field and a `Ring Force` that lifts the column. They are made at the first emitter and are parented to it, so they move with it. Another preset replaces them, and `Remove` deletes them with the fire. With nothing selected, these presets also make an emitter of the right shape (a ring for the portal and the ring of fire, a flat disc for the tornadoes, a cluster of balls for `TNT`, `Cook-Off`, `Pyroclastic Flow` and `Grain Dust Blast`, and a group of puffs with a flat base for the puffy clouds).
 
 **Colliders.** Select the meshes that should block the fire and click `Use Selected as Colliders`. Fire and smoke flow around them. Particles bounce off them. Click `X` to remove all colliders.
 
