@@ -74,7 +74,7 @@ The emitters can move and change shape. Turbo Fire follows armatures, shape keys
 
 #### Size the box by hand
 
-Turbo Fire sizes the box from the emitters (`Domain Width` and `Domain Height`). To give it another size, select the box and drag one of the handles on its faces (red: X, green: Y, blue: Z): that side of the box moves, and the fire starts again in the new box when you let go. `Ctrl Z` undoes it. You can also go to Edit Mode, move its vertices and go back to Object Mode. `Box Handles` in the `Advanced` panel hides the handles.
+Turbo Fire sizes the box from the emitters (`Domain Width` and `Domain Height`). To give it another size, select the box and drag one of the handles on its faces (red: X, green: Y, blue: Z). An X or Y handle moves both opposite sides, so the box grows around its centre; the top and the bottom move alone. The fire starts again in the new box when you let go. `Ctrl Z` undoes it. You can also go to Edit Mode, move its vertices and go back to Object Mode. `Box Handles` in the `Advanced` panel hides the handles. Turn off `Symmetric` there to move one side at a time.
 
 In both cases the box stays as you made it: `Restart`, presets and `Quality` no longer change it. `Fit Box To Emitters` at the top of the `Simulation` panel goes back to the automatic size.
 

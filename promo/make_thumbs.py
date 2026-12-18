@@ -16,11 +16,15 @@ live = sys.modules["bl_ext.user_default.turbo_fire.live"]
 sprites = sys.modules["bl_ext.user_default.turbo_fire.sprites"]
 OUT = os.environ.get("TF_THUMBS_OUT") or os.path.join(os.path.dirname(live.__file__), "thumbs")
 SIZE, SS = 160, 2                  # rendered at SIZE * SS, then averaged down: clean edges
+# the viewport draws the fire's values straight to the screen (no view transform, no sRGB curve): RAW saves them the same way,
+# so a thumbnail looks like the fire in the viewport. TF_THUMBS_RAW=0: through the scene's view transform like a render instead
+RAW = os.environ.get("TF_THUMBS_RAW", "1") != "0"
 ONLY = os.environ.get("TF_THUMBS_ONLY", "")
 AZIM, ELEV, FOV = 248.6, 12.0, 32.0   # the camera of the test scene: in front of the log, a little to the side and above
 SMALL = ("TORCH", "BLOWTORCH")                                    # one flame, not a row along a log
 WICK = ("CANDLE", "LANTERN", "INCENSE")                           # a thin cylinder: one small flame or thread
 DOWN = ("ROCKET", "THRUSTER")                                     # jets that point down: the log up in the air
+LIGHT = ("BLACK_SMOKE", "FUEL_TANK", "INK_DROP", "INK_STREAM", "MUD")   # dark smoke and inks: on mid grey, or they vanish
 
 
 def scene_setup(cat, shape):
@@ -77,10 +81,11 @@ def view_34(lo, hi):
     return proj @ cam.inverted(), eye
 
 
-def background(w, h, persp, floor_z):
-    """A dark gradient with a vignette and a faint floor grid (0.25 m) seen through the same camera"""
+def background(w, h, persp, floor_z, light=False):
+    """A dark (light: mid grey) gradient with a vignette and a faint floor grid (0.25 m) seen through the same camera"""
     yy = np.linspace(0, 1, h)[:, None]
-    top, bot = np.array((0.006, 0.006, 0.008)), np.array((0.03, 0.03, 0.034))
+    top, bot = ((np.array((0.3, 0.3, 0.31)), np.array((0.44, 0.44, 0.45))) if light else
+                (np.array((0.07, 0.07, 0.076)), np.array((0.15, 0.15, 0.16)))) if RAW else (np.array((0.006, 0.006, 0.008)), np.array((0.03, 0.03, 0.034)))
     bg = np.broadcast_to((bot + (top - bot) * yy[..., None]), (h, w, 3)).astype(np.float32).copy()
     xx = np.linspace(-1, 1, w)[None, :]
     bg *= (1.0 - 0.35 * (xx ** 2 + (yy * 2 - 1) ** 2) / 2)[..., None]
@@ -105,7 +110,7 @@ def background(w, h, persp, floor_z):
     for dx, dy, k in ((0, 0, (1 - fx) * (1 - fy)), (1, 0, fx * (1 - fy)), (0, 1, (1 - fx) * fy), (1, 1, fx * fy)):
         np.add.at(g, (y0 + dy, x0 + dx), k * wt)
     g = np.clip(g * (w / 640.0), 0, 1)
-    return bg + g[..., None] * np.array((0.06, 0.06, 0.068), np.float32)
+    return bg + g[..., None] * (np.array((0.1, 0.1, 0.11), np.float32) if RAW else np.array((0.06, 0.06, 0.068), np.float32))
 
 
 def set_view(sc):
@@ -157,10 +162,10 @@ def main():
             W = SIZE * SS
             px = sprites._render(dom.name, sim, dom, s, persp, eye, W, W)
             floor = min(c[2] for c in (dom.matrix_world @ Vector(v) for v in dom.bound_box)) if shape == "DOWN" else 0.0
-            px[..., :3] += background(W, W, persp, floor) * (1.0 - px[..., 3:4])   # the colours are premultiplied
+            px[..., :3] += background(W, W, persp, floor, key in LIGHT) * (1.0 - px[..., 3:4])   # the colours are premultiplied
             px[..., 3] = 1.0
             px = px.reshape(SIZE, SS, SIZE, SS, 4).mean(axis=(1, 3))
-            sprites._save(os.path.join(OUT, f"{key}{os.environ.get('TF_THUMBS_SUFFIX', '')}.png"), px, "PNG", True, sc)
+            sprites._save(os.path.join(OUT, f"{key}{os.environ.get('TF_THUMBS_SUFFIX', '')}.png"), px, "PNG", not RAW, sc)
             print("THUMB", key, steps, sim.N)
     finally:
         sc.view_settings.view_transform, sc.view_settings.look, sc.view_settings.exposure = keep

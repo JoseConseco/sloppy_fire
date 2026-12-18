@@ -2359,11 +2359,14 @@ class TURBOFIRE_GGT_domain_box(bpy.types.GizmoGroup):
         lo, hi = co[:, axis].min(), co[:, axis].max()
         span = max(hi - lo, 1e-6)
         d = value / max(ob.matrix_world.to_scale()[axis], 1e-6)       # world -> the mesh's units
-        side = (co[:, axis] < lo + span * 1e-3) if sign < 0 else (co[:, axis] > hi - span * 1e-3)
-        if sign < 0:
-            co[side, axis] = min(lo - d, hi - span * 0.05)          # keep at least a sliver of the box
+        low, high = co[:, axis] < lo + span * 1e-3, co[:, axis] > hi - span * 1e-3
+        if axis < 2 and bpy.context.scene.turbo_fire.live_box_symmetric:   # X, Y: both sides move, the centre stays
+            d = max(d, -span * 0.475)                               # keep at least a sliver of the box
+            co[low, axis], co[high, axis] = lo - d, hi + d
+        elif sign < 0:
+            co[low, axis] = min(lo - d, hi - span * 0.05)
         else:
-            co[side, axis] = max(hi + d, lo + span * 0.05)
+            co[high, axis] = max(hi + d, lo + span * 0.05)
         ob.data.vertices.foreach_set("co", co.ravel())
         ob.data.update()
         _BOX_GIZMO_USED[0] = True
@@ -3709,7 +3712,7 @@ class TURBOFIRE_PT_live_particles(_LiveSub, bpy.types.Panel):
 
 class TURBOFIRE_PT_live_advanced(_LiveSub, bpy.types.Panel):
     bl_label = "Advanced"
-    props = ("live_speed", "live_substeps", "live_pressure_iterations", "live_bake_step", "live_show_status", "live_box_gizmo")
+    props = ("live_speed", "live_substeps", "live_pressure_iterations", "live_bake_step", "live_show_status", "live_box_gizmo", "live_box_symmetric")
 
 
 LIVE_PROPS = dict(
@@ -3804,6 +3807,8 @@ LIVE_PROPS = dict(
     live_slice_soft=bpy.props.FloatProperty(name="Softness", default=0.02, min=0.0, max=0.5, subtype="FACTOR"),
     live_box_gizmo=bpy.props.BoolProperty(name="Box Handles", default=True, update=lambda self, context: _redraw(),
                                           description="Handles on the faces of the selected fire's box: drag one to move that side of the box"),
+    live_box_symmetric=bpy.props.BoolProperty(name="Symmetric", default=True,
+                                              description="Dragging an X or Y handle moves the opposite side too: the box grows around its centre. The top and bottom always move alone"),
     live_show_status=bpy.props.BoolProperty(name="Status Line", default=True, update=lambda self, context: _redraw(),
                                             description="Show at the bottom left of the 3D View whether the live fire plays (Esc pauses it)"),
     live_show_bake=bpy.props.BoolProperty(name="Baked Playback", default=True, update=_set_show_bake,
