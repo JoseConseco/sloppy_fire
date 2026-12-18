@@ -1,22 +1,22 @@
 WEBVTT
 
-00:00.250 --> 00:02.250
+00:00.250 --> 00:02.241
 Select the mesh that should burn.
 
-00:02.600 --> 00:06.552
+00:02.600 --> 00:05.847
 In the Turbo Fire tab, click the picture to see the presets.
 
-00:06.950 --> 00:09.459
+00:06.200 --> 00:08.476
 Pick one. Here, a bonfire.
 
-00:09.850 --> 00:16.633
+00:08.850 --> 00:13.650
 Click Live GPU Fire. The fire burns at once, right in the viewport.
 
-00:17.000 --> 00:22.071
+00:14.050 --> 00:18.095
 You can change it while it burns. Pick another preset, for example, Inferno.
 
-00:22.450 --> 00:24.975
+00:18.450 --> 00:21.151
 The panels below change the fire while it plays.
 
-00:25.350 --> 00:27.633
+00:21.550 --> 00:24.302
 To render it, click Bake to VDB.
