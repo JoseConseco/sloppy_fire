@@ -2,7 +2,7 @@
 
 Turbo Fire is a Blender extension for fire, smoke, explosions, clouds and liquids. The fire runs on your graphics card, right in the viewport: you see it at once, and you can change it while it burns.
 
-There are 75 presets in seven categories (fire, explosions, smoke, jets, magic, clouds and liquids), particles, force objects, coloured smoke and volume filters. Bake the fire to OpenVDB to render it in Cycles or EEVEE, or export sprite sheets for game engines. See [Live GPU Fire](live.md).
+There are 83 presets in seven categories (fire, explosions, smoke, jets, magic, clouds and liquids), particles, force objects, coloured smoke and volume filters. Bake the fire to OpenVDB to render it in Cycles or EEVEE, or export sprite sheets for game engines. See [Live GPU Fire](live.md).
 
 <video style="width:100%;max-width:1280px" autoplay muted loop playsinline preload="metadata" poster="video/tf_overview_poster.jpg" src="video/tf_overview.mp4"></video>
 *The Rocket Engine preset, live in the viewport. The `Live GPU Fire` panel is in the `Turbo Fire` tab of the sidebar.*

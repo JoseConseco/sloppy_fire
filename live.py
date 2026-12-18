@@ -2141,8 +2141,7 @@ def _draw_sim(name, sim, dom, s, persp, cam_world, vp, dtex, mode=0.0, fdt=0.0, 
             dots = pset.live_particle_style == "DOT"
             ps.uniform_float("col0", (*pset.live_particle_color, 1.0 if pset.live_particle_color_mode == "CUSTOM" else 0.0))
             ps.uniform_float("col1", (*pset.live_particle_color_end, 1.0 if dots else 0.0))
-            rv3d = bpy.context.region_data
-            pxm = rv3d.window_matrix[1][1] * vp[3] * 0.5 if rv3d else 500.0
+            pxm = Vector(persp[1][:3]).length * vp[3] * 0.5   # pixels per metre at 1 m depth (the projection's vertical scale)
             ps.uniform_float("psz", (pxm, pset.live_particle_size, pset.live_particle_size_random, pset.live_particle_size_end))
             gpu.state.blend_set("ADDITIVE" if kind == 0.0 else "ALPHA")
             if dots:
@@ -4071,7 +4070,7 @@ PRESETS = {  # id: (category, name, description, overrides)
                         live_particles="EMBERS", live_particle_rate=300.0, live_particle_speed=0.8, live_particle_life=3.0, live_particle_spread=1.0,
                         live_particle_gravity=-0.2, live_particle_flutter=4.0, live_particle_style="DOT", live_particle_color_mode="CUSTOM",
                         live_particle_color=(0.4, 0.95, 1.0), live_particle_color_end=(1.0, 0.3, 0.9), live_particle_brightness=0.6,
-                        live_particle_size=0.012, live_particle_size_random=0.7, live_particle_size_end=0.1)),
+                        live_particle_size=0.006, live_particle_size_random=0.7, live_particle_size_end=0.1)),
     "PORTAL": ("MAGIC", "Magic Portal", "A ring of purple fire swirling around its middle", dict(emitter="RING", live_fuel=1.2, live_burn_rate=1.0, live_buoyancy=14.0,
                live_flame_vorticity=6.0, live_smoke_amount=0.6, live_smoke_color=(0.3, 0.2, 0.4), live_flame_color=PURPLE, live_brightness=1.6, live_width=2.2, live_height=2.5,
                forces=[dict(kind="RING", size=1.0, reach=0.8, strength=4.0, flow=10.0)])),

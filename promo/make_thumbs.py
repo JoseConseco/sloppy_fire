@@ -21,8 +21,8 @@ SIZE, SS = 160, 2                  # rendered at SIZE * SS, then averaged down: 
 RAW = os.environ.get("TF_THUMBS_RAW", "1") != "0"
 ONLY = os.environ.get("TF_THUMBS_ONLY", "")
 AZIM, ELEV, FOV = 248.6, 12.0, 32.0   # the camera of the test scene: in front of the log, a little to the side and above
-SMALL = ("TORCH", "BLOWTORCH")                                    # one flame, not a row along a log
-WICK = ("CANDLE", "LANTERN", "INCENSE")                           # a thin cylinder: one small flame or thread
+SMALL = ("TORCH", "BLOWTORCH")                                  # one flame, not a row along a log
+WICK = ("CANDLE", "LANTERN", "INCENSE", "SPARKLER", "FAIRY_DUST")                         # a thin cylinder: one small flame or thread
 DOWN = ("ROCKET", "THRUSTER")                                     # jets that point down: the log up in the air
 LIGHT = ("BLACK_SMOKE", "FUEL_TANK", "INK_DROP", "INK_STREAM", "MUD")   # dark smoke and inks: on mid grey, or they vanish
 
@@ -32,7 +32,10 @@ def scene_setup(cat, shape):
     for o in list(bpy.data.objects):
         bpy.data.objects.remove(o)
     s = bpy.context.scene.turbo_fire
-    if cat in ("CLOUD", "LIQUID"):
+    if shape == "OWN":                        # the preset makes its own emitter (a ring, a disc)
+        bpy.context.scene.cursor.location = (0, 0, 0)
+        em = live._new_emitter(bpy.context, s)
+    elif cat in ("CLOUD", "LIQUID"):
         s["live_preset_category"] = [c[0] for c in live.CATEGORIES].index(cat)   # no preset change yet
         bpy.context.scene.cursor.location = (0, 0, 0)
         em = live._new_emitter(bpy.context, s)
@@ -149,6 +152,10 @@ def main():
                 continue
             want = cat if cat in ("CLOUD", "LIQUID", "EXPLOSION") and key != "DAM_BREAK" else "LOG"
             want = "SMALL" if key in SMALL else "WICK" if key in WICK else "DOWN" if key in DOWN else want
+            if _over.get("emitter"):
+                s.live_preset_category = cat
+                s.live_preset = key                   # _new_emitter reads the preset's shape
+                want, shape = "OWN", None
             if want != shape:
                 dom, shape = scene_setup(cat, want), want
             s.live_preset_category = cat
@@ -173,6 +180,9 @@ def main():
                 for _k in range(s.live_substeps):
                     sim.step(s, 1.0 / 24.0 * s.live_speed / s.live_substeps)
             lo, hi = content_box(sim, dom, s) or (dom.matrix_world @ Vector(dom.bound_box[0]), dom.matrix_world @ Vector(dom.bound_box[6]))
+            if s.live_particles != "NONE":            # the particles fly beyond the gas: frame at least 0.6 m
+                c, h = (lo + hi) * 0.5, Vector(max(0.3, (hi[i] - lo[i]) * 0.5) for i in range(3))
+                lo, hi = c - h, c + h
             persp, eye = view_34(lo, hi)
             W = SIZE * SS
             px = sprites._render(dom.name, sim, dom, s, persp, eye, W, W)
