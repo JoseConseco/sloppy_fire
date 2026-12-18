@@ -2796,6 +2796,12 @@ def _shaped_emitter(context, shape):
             floor = -rr[1] * 0.35
             for v in bm.verts:                                     # a flat base, like real cumulus
                 v.co.z = max(v.co.z, floor)
+    elif shape == "TIP":                                   # a tiny glowing tip: cigarette, incense, a smoking wick (thin wisps)
+        name, lift = "Smoke Tip", 0.3
+        bmesh.ops.create_uvsphere(bm, u_segments=12, v_segments=8, radius=0.012)
+    elif shape == "BOWL":                                  # a raised round pad: fog that pours over the rim (dry ice)
+        name, lift = "Fog Bowl", 0.6
+        bmesh.ops.create_cone(bm, cap_ends=True, segments=32, radius1=0.3, radius2=0.3, depth=0.08)
     elif shape in ("SHEET", "GROUND_SHEET"):                 # a long, thin sheet across the wind: cirrus streaks, a fog bank
         name, lift = ("Cloud Sheet", 2.0) if shape == "SHEET" else ("Fog Sheet", 0.1)
         bmesh.ops.create_cube(bm, size=1.0)
@@ -4214,22 +4220,24 @@ PRESETS = {  # id: (category, name, description, overrides)
     "FOG": ("SMOKE", "Low Fog", "Fog creeping along the ground", dict(live_smoke_color=(0.75, 0.77, 0.8), live_fuel=0.6, live_burn_rate=0.2, live_buoyancy=0.5, live_dissipation=0.15, live_vorticity=1.0, live_cooling=8.0,
                                                                    live_smoke_amount=5.0, live_brightness=0.0, live_smoke_density=0.7, live_wind=(0.4, 0.0, 0.0),
                                                                    live_width=5.0, live_height=1.5)),
-    "INCENSE": ("SMOKE", "Incense", "A thin, curling thread of smoke", dict(live_fuel=0.3, live_burn_rate=0.3, live_buoyancy=8.0, live_dissipation=0.6, live_vorticity=0.5, live_cooling=5.0,
-                                                                         live_smoke_amount=1.2, live_brightness=0.0, live_smoke_density=0.6, live_width=1.0, live_height=6.0)),
+    "INCENSE": ("SMOKE", "Incense", "A thin, curling thread of smoke from a glowing tip", dict(emitter="TIP", live_fuel=0.3, live_smoke_color=(0.75, 0.74, 0.72),
+                  live_burn_rate=0.3, live_buoyancy=40.0, live_cooling=0.5, live_dissipation=0.1, live_brightness=0.0, live_turbulence=0.0,
+                  live_vorticity=1.0, live_smoke_amount=1.0, live_width=4.0, live_height=6.0, live_smoke_density=0.4)),
     "EXHAUST": ("SMOKE", "Exhaust Pipe", "Puffs of exhaust out of a pipe", dict(live_fuel=0.6, live_burn_rate=0.5, live_buoyancy=3.0, live_dissipation=1.0, live_cooling=4.0, live_smoke_amount=3.0,
                                                                              live_brightness=0.0, live_smoke_density=0.4, live_jet=(2.5, 0.0, 0.0), live_turbulence=1.5,
                                                                              live_width=2.5, live_height=2.5)),
     # ---- jets
-    "CIGARETTE": ("SMOKE", "Cigarette Smoke", "A thin bluish thread that curls and breaks up", dict(live_smoke_color=(0.6, 0.62, 0.68), live_fuel=0.2,
-                  live_burn_rate=0.3, live_buoyancy=6.0, live_dissipation=0.5, live_vorticity=0.8, live_cooling=5.0, live_smoke_amount=0.8, live_brightness=0.0,
-                  live_smoke_density=0.5, live_turbulence=0.3, live_turbulence_size=6.0, live_width=1.2, live_height=6.0)),
+    "CIGARETTE": ("SMOKE", "Cigarette Smoke", "A thin bluish wisp that curls and opens out as it rises", dict(emitter="TIP", live_smoke_color=(0.6, 0.62, 0.68),
+                  live_fuel=0.3, live_burn_rate=0.3, live_buoyancy=40.0, live_cooling=0.5, live_dissipation=0.1, live_brightness=0.0, live_turbulence=0.0,
+                  live_vorticity=1.0, live_smoke_amount=1.0, live_width=4.0, live_height=6.0, live_smoke_density=0.45)),
     "VOLCANO_ASH": ("SMOKE", "Volcano Ash Plume", "A towering plume of dark ash, glowing at the base, ash falling",
                     dict(look="INFERNO", live_smoke_color=(0.12, 0.11, 0.1), live_fuel=1.5, live_buoyancy=30.0, live_smoke_amount=6.0, live_smoke_density=1.5,
                          live_vorticity=6.0, live_dissipation=0.2, live_brightness=0.4, live_jet=(0.0, 0.0, 6.0), live_width=3.0, live_height=8.0,
                          live_particles="ASH", live_particle_rate=200.0)),
-    "DRY_ICE": ("SMOKE", "Dry Ice Fog", "Cold white fog that pours down and spreads on the floor", dict(live_smoke_color=(0.9, 0.92, 0.95), live_fuel=0.6,
-                live_burn_rate=0.2, live_buoyancy=0.0, live_smoke_weight=20.0, live_cooling=8.0, live_smoke_amount=4.0, live_brightness=0.0, live_smoke_density=0.8,
-                live_dissipation=0.3, live_vorticity=1.0, live_width=5.0, live_height=1.5)),
+    "DRY_ICE": ("SMOKE", "Dry Ice Fog", "Cold white fog that spills over the rim of a bowl and creeps across the floor", dict(emitter="BOWL",
+                live_smoke_color=(0.9, 0.92, 0.95), live_fuel=0.6, live_burn_rate=0.2, live_buoyancy=0.0, live_smoke_weight=20.0, live_cooling=8.0,
+                live_smoke_amount=4.0, live_brightness=0.0, live_smoke_density=0.5, live_dissipation=0.45, live_vorticity=2.0, live_turbulence=1.5,
+                live_turbulence_size=2.0, live_width=5.0, live_height=1.5)),
     "SANDSTORM": ("SMOKE", "Sandstorm", "Sand driven by a strong, gusty wind", dict(live_smoke_color=(0.62, 0.5, 0.35), live_fuel=0.8, live_burn_rate=0.3,
                   live_cooling=6.0, live_smoke_amount=4.0, live_brightness=0.0, live_smoke_density=0.8, live_dissipation=0.2,
                   live_wind=(4.0, 0.0, 0.0), live_turbulence=4.0, live_turbulence_size=3.0, live_width=4.0, live_height=3.5, live_buoyancy=2.5)),
