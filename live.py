@@ -900,35 +900,67 @@ def _corner_values(me, name, idx, loops, polys):
     return np.repeat(vals[polys][:, None, :], 3, axis=1)
 
 
-def _eval_tris(o, deps, attrs=False):
+def _mesh_key(me):
+    return (len(me.vertices), len(me.loops), len(me.polygons))
+
+
+def _eval_tris(o, deps, attrs=False, topo=False):
     """(ntri, 3, 3) triangles of the evaluated mesh (modifiers, shape keys, armature), in the object's local space.
-    attrs: also {name: (ntri, 3, 4)} of the GN_ATTRS the mesh has"""
+    attrs: returns (triangles, {name: (ntri, 3, 4)} of the GN_ATTRS the mesh has, topology), topology = with topo,
+    (mesh key, vertex, loop, polygon index of each triangle corner) for _read_points, else None"""
     ev = o.evaluated_get(deps)
     me = ev.to_mesh()
     try:
         me.calc_loop_triangles()
         co = np.empty(len(me.vertices) * 3, np.float32)
         me.vertices.foreach_get("co", co)
-        idx = np.empty(len(me.loop_triangles) * 3, np.int32)
+        nt = len(me.loop_triangles)
+        idx = np.empty(nt * 3, np.int32)
         me.loop_triangles.foreach_get("vertices", idx)
         idx = idx.reshape(-1, 3)
         tl = co.reshape(-1, 3)[idx]
         if not attrs:
             return tl
-        att = {}
-        if any(me.attributes.get(n) is not None for n in GN_ATTRS):
-            nt = len(me.loop_triangles)
+        att, tp = {}, None
+        has = any(me.attributes.get(n) is not None for n in GN_ATTRS)
+        if has or (topo and nt):
             loops = np.empty(nt * 3, np.int32)
             me.loop_triangles.foreach_get("loops", loops)
+            loops = loops.reshape(-1, 3)
             polys = np.empty(nt, np.int32)
             me.loop_triangles.foreach_get("polygon_index", polys)
-            for n in GN_ATTRS:
-                v = _corner_values(me, n, idx, loops.reshape(-1, 3), polys)
+            if topo:
+                tp = (_mesh_key(me), idx, loops, polys)
+            for n in GN_ATTRS if has else ():
+                v = _corner_values(me, n, idx, loops, polys)
                 if v is not None:
                     att[n] = v
-        return tl, att
+        return tl, att, tp
     finally:
         ev.to_mesh_clear()
+
+
+def _read_points(o, deps, cache, u, v):
+    """Fast path for a deforming emitter whose topology did not change: only the vertex positions and the attributes
+    at the sampled triangles' corners (cache = (mesh key, vertex, loop, polygon index of those corners)).
+    Returns (points (n, 3), {name: (n, 3, 4)}) or None when the mesh changed (sample it again)"""
+    ev = o.evaluated_get(deps)
+    if ev.type != "MESH" or cache is None:
+        return None
+    me = ev.data
+    key, vi, li, pi = cache
+    if _mesh_key(me) != key:
+        return None
+    co = np.empty(len(me.vertices) * 3, np.float32)
+    me.vertices.foreach_get("co", co)
+    t = co.reshape(-1, 3)[vi]
+    pts = t[:, 0] + (t[:, 1] - t[:, 0]) * u[:, None] + (t[:, 2] - t[:, 0]) * v[:, None]
+    att = {}
+    for n in GN_ATTRS:
+        a = _corner_values(me, n, vi, li, pi)
+        if a is not None:
+            att[n] = a
+    return pts, att
 
 
 def _point_attrs(att, tri, u, v):
@@ -971,6 +1003,14 @@ def _deforms(o):
     return bool(o.modifiers) or getattr(getattr(o, "data", None), "shape_keys", None) is not None
 
 
+def _corners(tp, tri):
+    """(mesh key, vertex, loop, polygon index) of the corners of the sampled triangles only"""
+    if tp is None or len(tri) == 0:
+        return None
+    key, idx, loops, polys = tp
+    return key, idx[tri], loops[tri], polys[tri]
+
+
 class _Surface:
     """Random points on the surfaces of some objects, kept as (triangle, u, v), so a deforming mesh can move them along"""
 
@@ -978,10 +1018,12 @@ class _Surface:
         self.rng = np.random.default_rng(seed)
         deps = bpy.context.evaluated_depsgraph_get()
         per, atts = [], []
+        tops = []
         for o in objs:
-            tl, att = _eval_tris(o, deps, attrs=True)
+            tl, att, tp = _eval_tris(o, deps, attrs=True, topo=_deforms(o))
             per.append((tl, _tri_area(tl, o)))
             atts.append(att)
+            tops.append(tp)
         total = sum(float(a.sum()) for _tl, a in per)
         count = int(np.clip(total / (voxel * voxel) * 6, 4000, 600000)) if total > 0 else 0   # ~6 points per voxel patch
         pts, own, self.tri, self.u, self.v, self.ntri, pa = [], [], [], [], [], [], []
@@ -1001,6 +1043,7 @@ class _Surface:
             self.u.append(u)
             self.v.append(v)
             self.ntri.append(len(tl))
+        self.cache = [_corners(tp, tri) for tp, tri in zip(tops, self.tri)]
         self.points = np.concatenate(pts).astype(np.float32) if pts else np.zeros((0, 3), np.float32)
         self.owner = np.concatenate(own) if own else np.zeros(0, int)
         self.pat, self.pvel, self.pcol = ((np.concatenate([x[j] for x in pa]) if pa else np.zeros((0, 4), np.float32)) for j in range(3))
@@ -1023,17 +1066,24 @@ class _Surface:
                 continue
             self.stamps[name] = stamp
             deps = deps or bpy.context.evaluated_depsgraph_get()
-            tl, att = _eval_tris(o, deps, attrs=True)
-            if len(tl) == 0:
-                continue
-            if len(tl) != self.ntri[k]:                       # the topology changed: sample again
-                self.tri[k], self.u[k], self.v[k] = _sample_tris(_tri_area(tl, o), len(self.tri[k]), self.rng)
-                self.ntri[k] = len(tl)
             rows = np.flatnonzero(self.owner == k)
-            points[rows] = _bary(tl, self.tri[k], self.u[k], self.v[k])
+            fast = _read_points(o, deps, self.cache[k], self.u[k], self.v[k])
+            if fast is not None:                              # same topology: only what the points sit on
+                points[rows], att = fast
+                tri = np.arange(len(rows))
+            else:
+                tl, att, tp = _eval_tris(o, deps, attrs=True, topo=True)
+                if len(tl) == 0:
+                    continue
+                if len(tl) != self.ntri[k]:                   # the topology changed: sample again
+                    self.tri[k], self.u[k], self.v[k] = _sample_tris(_tri_area(tl, o), len(self.tri[k]), self.rng)
+                    self.ntri[k] = len(tl)
+                self.cache[k] = _corners(tp, self.tri[k])
+                points[rows] = _bary(tl, self.tri[k], self.u[k], self.v[k])
+                tri = self.tri[k]
             self.has_attr[k] = bool(att)                      # attributes can come and go (a node tree being edited)
             self.attr_names[k] = sorted(att)
-            self.pat[rows], self.pvel[rows], self.pcol[rows] = _point_attrs(att, self.tri[k], self.u[k], self.v[k])
+            self.pat[rows], self.pvel[rows], self.pcol[rows] = _point_attrs(att, tri, self.u[k], self.v[k])
 
 
 _GEOM_STAMP = {}   # object name -> count of geometry updates seen (edits, posing an armature)
@@ -2071,12 +2121,30 @@ def _redraw():
 _PLAYING = set()
 
 
+_TIMELINE_T = [0.0]   # fire time not yet turned into timeline frames (Play Timeline)
+
+
+def _advance_timeline(scene, s, dt):
+    """Play Timeline: move the timeline along with the fire (dt seconds of fire time), so animated emitters,
+    Geometry Nodes simulation zones and Scene Time follow it. Not while the timeline plays by itself"""
+    if not s.live_play_timeline or any(w.screen and w.screen.is_animation_playing for w in bpy.context.window_manager.windows):
+        return
+    fps = scene.render.fps / scene.render.fps_base
+    _TIMELINE_T[0] += dt
+    n = int(_TIMELINE_T[0] * fps + 1e-6)
+    if n:
+        _TIMELINE_T[0] -= n / fps
+        f = scene.frame_current + n
+        scene.frame_set(scene.frame_start if f > scene.frame_end else f)
+
+
 def _tick():
     if not _PLAYING:
         return None
     scene = bpy.context.scene
     s = scene.turbo_fire
     dt = 1.0 / 24.0 * s.live_speed
+    _advance_timeline(scene, s, dt)
     for name in list(_PLAYING):
         sim = SIMS.get(name)
         if sim is None or name not in bpy.data.objects:
@@ -2455,6 +2523,7 @@ class TURBOFIRE_OT_live_step(bpy.types.Operator):
         _PLAYING.discard(domain.name)
         _ensure_draw_handler()
         s = context.scene.turbo_fire
+        _advance_timeline(context.scene, s, 1.0 / 24.0 * s.live_speed)
         for _ in range(s.live_substeps):
             sim.step(s, 1.0 / 24.0 * s.live_speed / s.live_substeps)
         _redraw()
@@ -2597,6 +2666,9 @@ class TURBOFIRE_OT_live_reset(bpy.types.Operator):
 
     def execute(self, context):
         domain = find_live_domain(context)
+        if context.scene.turbo_fire.live_play_timeline:    # simulation zones start again with the fire
+            _TIMELINE_T[0] = 0.0
+            context.scene.frame_set(context.scene.frame_start)
         new_sim(domain, context.scene.turbo_fire, refit=True)
         _ensure_draw_handler()
         _redraw()
@@ -3891,7 +3963,7 @@ class TURBOFIRE_PT_live_particles(_LiveSub, bpy.types.Panel):
 
 class TURBOFIRE_PT_live_advanced(_LiveSub, bpy.types.Panel):
     bl_label = "Advanced"
-    props = ("live_speed", "live_substeps", "live_pressure_iterations", "live_bake_step", "live_show_status", "live_box_gizmo", "live_box_symmetric")
+    props = ("live_speed", "live_play_timeline", "live_substeps", "live_pressure_iterations", "live_bake_step", "live_show_status", "live_box_gizmo", "live_box_symmetric")
 
 
 LIVE_PROPS = dict(
@@ -3986,6 +4058,9 @@ LIVE_PROPS = dict(
     live_slice_soft=bpy.props.FloatProperty(name="Softness", default=0.02, min=0.0, max=0.5, subtype="FACTOR"),
     live_box_gizmo=bpy.props.BoolProperty(name="Box Handles", default=True, update=lambda self, context: _redraw(),
                                           description="Handles on the faces of the selected fire's box: drag one to move that side of the box"),
+    live_play_timeline=bpy.props.BoolProperty(name="Play Timeline", default=False,
+                                              description="While the live fire plays, move the timeline along with it: animated emitters, Geometry Nodes "
+                                                          "simulation zones and Scene Time follow the fire. Restart goes back to the first frame"),
     live_box_symmetric=bpy.props.BoolProperty(name="Symmetric", default=True,
                                               description="Dragging an X or Y handle moves the opposite side too: the box grows around its centre. The top and bottom always move alone"),
     live_show_status=bpy.props.BoolProperty(name="Status Line", default=True, update=lambda self, context: _redraw(),

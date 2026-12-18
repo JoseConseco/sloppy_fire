@@ -87,7 +87,9 @@ An emitter can tell Turbo Fire, point by point, how much fire it gives off, wher
 
 The attributes can be on the points, the faces or the face corners. A point without an attribute uses 1, no velocity of its own and the smoke's own colour. The `Emitters` box shows which attributes an emitter uses.
 
-An attribute that changes over time, for example from `Scene Time`, follows the timeline: play the timeline as well as the fire.
+An attribute that changes over time, for example from `Scene Time` or a simulation zone, follows the timeline. Turn on `Play Timeline` in the `Advanced` panel: the timeline then moves along with the fire, so a simulation zone runs in step with it. For example, a zone can blow the emitter apart and every piece keeps burning while it flies. `Restart` goes back to the first frame.
+
+A light emitter costs almost nothing. With a heavy one (hundreds of thousands of faces) most of the time goes into Blender evaluating its modifiers each frame. Turbo Fire itself reads only the faces its points sit on.
 
 #### Size the box by hand
 
@@ -268,6 +270,7 @@ Particles keep flying after they leave the box, until their life ends.
 | Setting | What it does |
 | --- | --- |
 | Speed | Simulation time per step. 1 is real time at 24 frames per second. |
+| Play Timeline | While the live fire plays, the timeline moves along with it. Animated emitters, Geometry Nodes simulation zones and `Scene Time` follow the fire. `Restart` goes back to the first frame. Off by default. Does nothing while the timeline plays by itself. |
 | Substeps | Steps per update. More gives finer, livelier detail and is slower. New scenes start with 4. |
 | Pressure Iterations | More keeps the flow tighter. It costs speed. |
 | Frame Step | The bake writes a VDB file only every this many frames. The frames between show the last written frame, and use no extra disk space. The simulation still runs every frame. |
