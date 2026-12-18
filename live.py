@@ -2626,6 +2626,7 @@ class TURBOFIRE_OT_live_start(bpy.types.Operator):
         emitters = [o for o in context.selected_objects if o.type in EMITTER_TYPES and not o.get(LIVE_TAG)]
         if not emitters:
             emitters = [_new_emitter(context, s)]
+            emitters[0][AUTO_EMITTER] = _emitter_shape(s)       # made by us: a preset may reshape it
         domain = bpy.data.objects.new(f"{emitters[0].name}_LiveFire", bpy.data.meshes.new("TurboFireLive"))
         context.collection.objects.link(domain)
         domain[LIVE_TAG] = True
@@ -2645,6 +2646,41 @@ class TURBOFIRE_OT_live_start(bpy.types.Operator):
         sim = SIMS[domain.name]
         self.report({"INFO"}, f"Live fire on the GPU, grid {sim.N[0]} x {sim.N[1]} x {sim.N[2]}")
         return {"FINISHED"}
+
+
+AUTO_EMITTER = LIVE_TAG + "_auto_emitter"   # on emitters Turbo Fire made itself: the shape they have
+
+
+def _emitter_shape(s):
+    """The emitter shape the current preset asks for: its own (RING, CLUSTER ..) or its category's"""
+    return PRESETS.get(s.live_preset, (0, 0, 0, {}))[3].get("emitter") or s.live_preset_category
+
+
+def _reshape_auto_emitter(context, s, domain):
+    """A fire whose only emitter Turbo Fire made: give it the shape the new preset wants (a ring for the portal ..).
+    The user's own emitters are never changed"""
+    names = [n for n in domain.get("emitters", []) if n in bpy.data.objects]
+    if len(names) != 1:
+        return
+    ob = bpy.data.objects[names[0]]
+    want = _emitter_shape(s)
+    if ob.type != "MESH" or AUTO_EMITTER not in ob or ob[AUTO_EMITTER] == want:
+        return
+    cur = context.scene.cursor.location.copy()
+    lift = {"CLOUD": 2.0, "LIQUID": 1.5, "EXPLOSION": 0.4, "JET": 0.15, "MAGIC": 0.25, "FIRE": 0.1, "SMOKE": 0.1,
+            "RING": 0.1, "DISC": 0.03, "CLUSTER": 0.35, "PUFFS": 2.0}               # how high _new_emitter puts each shape
+    old = lift.get(ob[AUTO_EMITTER], 0.0) * ob.scale.x
+    context.scene.cursor.location = ob.location - Vector((0.0, 0.0, old))   # where it was made
+    try:
+        tmp = _new_emitter(context, s)
+    finally:
+        context.scene.cursor.location = cur
+    old_me = ob.data
+    ob.data, ob.location, ob.scale = tmp.data, tmp.location, tmp.scale
+    bpy.data.objects.remove(tmp)
+    if old_me.users == 0:
+        bpy.data.meshes.remove(old_me)
+    ob[AUTO_EMITTER] = want
 
 
 def _new_emitter(context, s):
@@ -2763,6 +2799,11 @@ def _preset_forces(context, s, domain):
         ob.location = base + Vector(sp.get("offset", (0.0, 0.0, 0.0))) * rad
         ob.rotation_euler = sp.get("rotation", (0.0, 0.0, 0.0))
         ob.empty_display_size = sp.get("size", 1.0) * rad
+        if sp.get("full_height"):                              # a line up the whole box: from the base to near its top
+            top = hi.z + s.live_height * max(hi - lo)            # the room above the emitter the box will get (it may not be sized yet)
+            half = max(0.1, (top - base.z) * 0.45)
+            ob.location.z = base.z + half
+            ob.empty_display_size = half
         if kind in ("RING", "LINE", "EDDIES"):
             ob.empty_display_type = {"LINE": "SINGLE_ARROW", "RING": "CIRCLE"}.get(kind, "CUBE")
             f = ob.turbo_fire_force
@@ -3993,6 +4034,21 @@ PRESETS = {  # id: (category, name, description, overrides)
                                                            live_flame_color=BLUE, live_width=1.0, live_height=2.5)),
     "FIRE_PIT": ("FIRE", "Fire Pit", "Wide, low fire", dict(FIRE_RAMP, live_fuel=1.3, live_buoyancy=16.0, live_flame_vorticity=9.0, live_cooling=1.6, live_width=2.0, live_height=3.0, live_particles="EMBERS", live_particle_rate=50.0)),
     # ---- explosions
+    "MATCH": ("FIRE", "Match", "A tiny, calm flame on a match head", dict(live_fuel=0.7, live_burn_rate=0.8, live_buoyancy=14.0, live_vorticity=0.0,
+              live_flame_vorticity=1.0, live_cooling=3.5, live_smoke_amount=0.25, live_brightness=0.9, live_smoke_density=0.3, live_flame_color=YELLOW,
+              live_width=1.0, live_height=3.0)),
+    "ROAD_FLARE": ("FIRE", "Road Flare", "A fierce red flame with pink smoke and sparks",
+                   dict(live_fuel=1.2, live_burn_rate=2.5, live_buoyancy=18.0, live_flame_color=(1.0, 0.08, 0.05), live_smoke_color=(0.85, 0.45, 0.45),
+                        live_smoke_amount=2.0, live_brightness=1.6, live_width=1.5, live_height=5.0, live_particles="SPARKS", live_particle_rate=120.0,
+                        live_particle_speed=1.5, live_particle_gravity=6.0, live_particle_size=0.003)),
+    "GRINDER_SPARKS": ("FIRE", "Grinder Sparks", "A spray of sparks from an angle grinder, to the side",
+                       dict(live_fuel=0.2, live_smoke_amount=0.1, live_brightness=0.4, live_buoyancy=6.0, live_jet=(6.0, 0.0, 1.0), live_width=4.0, live_height=2.0,
+                            live_particles="SPARKS", live_particle_rate=1500.0, live_particle_speed=3.0, live_particle_life=0.7, live_particle_spread=0.2,
+                            live_particle_start_flow=1.0, live_particle_follow=0.1, live_particle_bounce=0.5, live_particle_streak=0.03,
+                            live_particle_color_mode="CUSTOM", live_particle_color=(1.0, 0.95, 0.75), live_particle_color_end=(1.0, 0.3, 0.02),
+                            live_particle_brightness=1.5, live_particle_size=0.003, live_particle_size_random=0.5)),
+    "BARREL_FIRE": ("FIRE", "Barrel Fire", "Flames licking out of an oil drum, dark smoke", dict(FIRE_RAMP, live_fuel=1.4, live_flame_vorticity=10.0, live_smoke_amount=1.5,
+                    live_smoke_color=(0.12, 0.11, 0.1), live_smoke_density=0.8, live_width=1.2, live_height=5.0, live_particles="EMBERS", live_particle_rate=60.0)),
     "SPARKLER": ("FIRE", "Sparkler", "A tiny flame that throws bright sparks every way",
                  dict(live_fuel=0.5, live_buoyancy=10.0, live_smoke_amount=0.2, live_brightness=1.2, live_flame_color=YELLOW, live_width=2.5, live_height=3.0,
                       live_particles="SPARKS", live_particle_rate=900.0, live_particle_speed=3.0, live_particle_life=0.5, live_particle_spread=1.0,
@@ -4003,7 +4059,8 @@ PRESETS = {  # id: (category, name, description, overrides)
                   live_smoke_amount=0.8, live_width=2.2, live_height=3.5, forces=[dict(kind="RING", size=1.0, reach=0.7, strength=2.0)])),
     "FIRE_TORNADO": ("FIRE", "Fire Tornado", "A spinning column of fire", dict(emitter="DISC", live_fuel=1.6, live_burn_rate=1.0, live_buoyancy=26.0, live_flame_vorticity=6.0,
                      live_flame_life=0.45, live_smoke_amount=1.5, live_width=3.0, live_height=7.0, live_particles="EMBERS", live_particle_rate=150.0,
-                     forces=[dict(kind="VORTEX", strength=6.0, falloff="TUBE", power=0.0, max_distance=1.6), dict(kind="RING", size=1.6, reach=1.6, strength=8.0)])),
+                     forces=[dict(kind="VORTEX", strength=6.0, falloff="TUBE", power=0.0, max_distance=1.6), dict(kind="RING", size=1.6, reach=1.6, strength=8.0),
+                             dict(kind="LINE", full_height=True, reach=1.0, strength=-2.0, flow=4.0)])),
     "FIREBALL": ("EXPLOSION", "Fireball", "A rolling ball of fire", dict(EXPLODE, live_particles="SPARKS", live_particle_size=0.004)),
     "SMALL_BLAST": ("EXPLOSION", "Small Blast", "Quick, small explosion", dict(EXPLODE, live_fuel=1.8, live_emit_duration=0.2, live_expansion=1.4, live_cooling=1.2, live_particles="SPARKS", live_particle_rate=200.0, live_particle_speed=4.5, live_particle_size=0.004)),
     "BIG_BLAST": ("EXPLOSION", "Big Blast", "Large explosion with a big smoke cloud", dict(EXPLODE, live_fuel=3.0, live_expansion=1.8, live_smoke_amount=2.5, live_dissipation=0.8,
@@ -4032,6 +4089,31 @@ PRESETS = {  # id: (category, name, description, overrides)
                         live_burst_gap=0.18, live_burst_random=0.8, live_expansion=3.2)),
     "DUST_BLAST": ("EXPLOSION", "Dust Explosion", "A cloud of dust", dict(EXPLODE, look="DAYLIGHT", live_smoke_color=(0.5, 0.42, 0.32), live_brightness=0.0, live_smoke_amount=3.5, live_cooling=3.0, live_buoyancy=4.0, live_dissipation=0.4)),
     "NAPALM": ("EXPLOSION", "Napalm", "Wide, low burst of fire", dict(EXPLODE, live_buoyancy=10.0, live_emit_duration=1.0, live_flame_vorticity=12.0, live_width=6.0, live_height=4.0, live_particles="EMBERS", live_particle_rate=200.0, live_particle_speed=1.5)),
+    "C4": ("EXPLOSION", "C4", "A sharp white-hot flash, a fast shock and grey smoke",
+           dict(EXPLODE, after=dict(live_smoke_mode="FLAT", live_glow_strength=0.8, live_white_core=0.7), live_emit_duration=0.1, live_expansion=2.8,
+                live_burn_rate=2.0, live_smoke_color=(0.35, 0.34, 0.33), live_smoke_amount=2.5, live_dissipation=0.6, live_particles="SPARKS",
+                live_particle_rate=6000.0, live_particle_speed=9.0, live_particle_spread=1.0, live_particle_size=0.003)),
+    "HOLLYWOOD": ("EXPLOSION", "Hollywood Explosion", "A huge, slow, bright orange fireball rolling up into black smoke",
+                  dict(EXPLODE, live_fuel=3.0, live_burn_rate=0.4, live_emit_duration=0.6, live_expansion=1.2, live_brightness=3.5, live_flame_color=ORANGE,
+                       live_smoke_color=(0.03, 0.03, 0.03), live_smoke_amount=3.5, live_buoyancy=26.0, live_width=5.0, live_height=7.0)),
+    "OIL_BARREL": ("EXPLOSION", "Oil Barrel", "A column of fire shoots up and turns into black smoke",
+                   dict(EXPLODE, live_fuel=2.5, live_emit_duration=0.5, live_jet=(0.0, 0.0, 8.0), live_expansion=1.0, live_smoke_color=(0.03, 0.03, 0.03),
+                        live_smoke_amount=4.0, live_smoke_density=0.9, live_width=3.0, live_height=8.0)),
+    "FIREWORK": ("EXPLOSION", "Firework Shell", "A burst of coloured sparks with a little smoke",
+                 dict(EXPLODE, look="DEFAULT", live_fuel=0.15, live_smoke_amount=0.2, live_smoke_color=(0.5, 0.5, 0.52), live_brightness=2.0, live_emit_duration=0.08,
+                      live_expansion=1.0, live_buoyancy=4.0, live_width=6.0, live_height=6.0, live_particles="SPARKS", live_particle_rate=6000.0,
+                      live_particle_speed=4.0, live_particle_spread=1.0, live_particle_life=2.0, live_particle_gravity=1.5, live_particle_follow=0.05,
+                      live_particle_start_flow=0.0, live_particle_ground="NONE", live_particle_streak=0.06, live_particle_color_mode="CUSTOM",
+                      live_particle_color=(1.0, 0.95, 0.7), live_particle_color_end=(1.0, 0.15, 0.6), live_particle_brightness=3.0, live_particle_size=0.008)),
+    "GUNPOWDER": ("EXPLOSION", "Gunpowder", "A bright pop in a big puff of white smoke",
+                  dict(EXPLODE, look="DAYLIGHT", live_smoke_color=(0.85, 0.85, 0.82), live_brightness=1.5, live_emit_duration=0.12, live_expansion=2.0,
+                       live_smoke_amount=4.0, live_dissipation=0.25, live_buoyancy=6.0, live_cooling=3.0)),
+    "LANDMINE": ("EXPLOSION", "Anti-Tank Mine", "Earth and debris thrown straight up from the ground",
+                 dict(EXPLODE, look="DAYLIGHT", emitter="DISC", live_smoke_color=(0.35, 0.27, 0.2), live_jet=(0.0, 0.0, 12.0), live_emit_duration=0.15,
+                      live_expansion=1.5, live_fuel=1.5, live_brightness=1.0, live_smoke_amount=5.0, live_smoke_density=0.9, live_buoyancy=6.0, live_vorticity=8.0,
+                      live_turbulence=3.0, live_turbulence_size=2.0,
+                      live_smoke_weight=6.0, live_dissipation=0.3, live_width=3.0, live_height=6.0, live_particles="DEBRIS", live_particle_rate=3000.0,
+                      live_particle_speed=10.0, live_particle_spread=0.2, live_particle_size=0.02, live_particle_size_random=0.7)),
     "BURNING_DEBRIS": ("EXPLOSION", "Burning Debris", "A blast that throws burning chunks: each one trails fire and smoke",
                        dict(EXPLODE, live_emit_duration=0.2, live_expansion=1.6, live_width=5.0, live_height=5.0, live_particles="DEBRIS",
                             live_particle_rate=180.0, live_particle_speed=7.0, live_particle_life=3.5, live_particle_spread=0.7,
@@ -4065,12 +4147,25 @@ PRESETS = {  # id: (category, name, description, overrides)
                                                                              live_brightness=0.0, live_smoke_density=0.4, live_jet=(2.5, 0.0, 0.0), live_turbulence=1.5,
                                                                              live_width=2.5, live_height=2.5)),
     # ---- jets
-    "TORNADO": ("SMOKE", "Tornado", "A spinning column of grey smoke, sucked in at the ground", dict(emitter="DISC", live_fuel=0.6, live_burn_rate=0.4, live_buoyancy=16.0, live_cooling=4.0,
+    "CIGARETTE": ("SMOKE", "Cigarette Smoke", "A thin bluish thread that curls and breaks up", dict(live_smoke_color=(0.6, 0.62, 0.68), live_fuel=0.2,
+                  live_burn_rate=0.3, live_buoyancy=6.0, live_dissipation=0.5, live_vorticity=0.8, live_cooling=5.0, live_smoke_amount=0.8, live_brightness=0.0,
+                  live_smoke_density=0.5, live_turbulence=0.3, live_turbulence_size=6.0, live_width=1.2, live_height=6.0)),
+    "VOLCANO_ASH": ("SMOKE", "Volcano Ash Plume", "A towering plume of dark ash, glowing at the base, ash falling",
+                    dict(look="INFERNO", live_smoke_color=(0.12, 0.11, 0.1), live_fuel=1.5, live_buoyancy=30.0, live_smoke_amount=6.0, live_smoke_density=1.5,
+                         live_vorticity=6.0, live_dissipation=0.2, live_brightness=0.4, live_jet=(0.0, 0.0, 6.0), live_width=3.0, live_height=8.0,
+                         live_particles="ASH", live_particle_rate=200.0)),
+    "DRY_ICE": ("SMOKE", "Dry Ice Fog", "Cold white fog that pours down and spreads on the floor", dict(live_smoke_color=(0.9, 0.92, 0.95), live_fuel=0.6,
+                live_burn_rate=0.2, live_buoyancy=0.0, live_smoke_weight=20.0, live_cooling=8.0, live_smoke_amount=4.0, live_brightness=0.0, live_smoke_density=0.8,
+                live_dissipation=0.3, live_vorticity=1.0, live_width=5.0, live_height=1.5)),
+    "SANDSTORM": ("SMOKE", "Sandstorm", "Sand driven by a strong, gusty wind", dict(live_smoke_color=(0.62, 0.5, 0.35), live_fuel=0.8, live_burn_rate=0.3,
+                  live_cooling=6.0, live_smoke_amount=4.0, live_brightness=0.0, live_smoke_density=0.8, live_dissipation=0.2,
+                  live_wind=(4.0, 0.0, 0.0), live_turbulence=4.0, live_turbulence_size=3.0, live_width=4.0, live_height=3.5, live_buoyancy=2.5)),
+    "TORNADO": ("SMOKE", "Tornado", "A spinning column of grey smoke, sucked in at the ground", dict(emitter="DISC", live_fuel=0.6, live_burn_rate=0.4, live_buoyancy=16.0, live_cooling=1.5, live_dissipation=0.4,
                 live_smoke_amount=3.0, live_brightness=0.0, live_smoke_density=0.9, live_vorticity=1.0, live_smoke_color=(0.5, 0.48, 0.46), live_width=3.5, live_height=9.0,
-                forces=[dict(kind="VORTEX", strength=6.0, falloff="TUBE", power=0.0, max_distance=1.8), dict(kind="RING", size=1.8, reach=1.8, strength=8.0)])),
-    "DUST_DEVIL": ("SMOKE", "Dust Devil", "A small, thin whirl of dust", dict(emitter="DISC", live_fuel=0.5, live_burn_rate=0.4, live_buoyancy=12.0, live_cooling=4.0,
-                   live_smoke_amount=2.0, live_brightness=0.0, live_smoke_density=0.6, live_vorticity=1.5, live_smoke_color=(0.72, 0.6, 0.45), live_dissipation=1.5,
-                   live_width=2.5, live_height=6.0, forces=[dict(kind="VORTEX", strength=5.0, falloff="TUBE", power=0.0, max_distance=1.6), dict(kind="RING", size=1.4, reach=1.4, strength=6.0)])),
+                forces=[dict(kind="VORTEX", strength=6.0, falloff="TUBE", power=0.0, max_distance=1.8), dict(kind="LINE", full_height=True, reach=1.1, strength=-2.0, flow=8.0)])),
+    "DUST_DEVIL": ("SMOKE", "Dust Devil", "A small, thin whirl of dust", dict(emitter="DISC", live_fuel=0.5, live_burn_rate=0.4, live_buoyancy=12.0, live_cooling=2.0,
+                   live_smoke_amount=2.0, live_brightness=0.0, live_smoke_density=0.6, live_vorticity=1.5, live_smoke_color=(0.72, 0.6, 0.45), live_dissipation=0.6,
+                   live_width=2.5, live_height=6.0, forces=[dict(kind="VORTEX", strength=5.0, falloff="TUBE", power=0.0, max_distance=1.6), dict(kind="LINE", full_height=True, reach=0.9, strength=-2.0, flow=7.0)])),
     "ROCKET": ("JET", "Rocket Engine", "Fire blasting down", dict(live_fuel=2.0, live_burn_rate=2.5, live_buoyancy=4.0, live_cooling=1.5, live_smoke_amount=1.5,
                                                                live_brightness=0.9, live_jet=(0.0, 0.0, -10.0), live_flame_color=YELLOW, live_width=2.0, live_height=5.0, live_particles="SPARKS", live_particle_rate=80.0, live_particle_size=0.004, live_particle_follow=3.0, live_particle_gravity=2.0)),
     "BURNER": ("JET", "Jet Burner", "Roaring flame shooting up", dict(FIRE_RAMP, live_fuel=1.5, live_burn_rate=2.0, live_cooling=1.5, live_smoke_amount=0.3, live_jet=(0.0, 0.0, 6.0),
@@ -4085,6 +4180,9 @@ PRESETS = {  # id: (category, name, description, overrides)
                                                                            live_smoke_amount=1.5, live_turbulence=1.0, live_width=2.5, live_height=5.0)),
     "THRUSTER": ("JET", "Thruster", "Blue engine jet", dict(live_fuel=1.2, live_burn_rate=2.5, live_buoyancy=0.0, live_cooling=2.0, live_smoke_amount=0.0,
                                                           live_jet=(0.0, 0.0, -8.0), live_flame_color=CYAN, live_width=1.5, live_height=4.0)),
+    "STEAM_JET": ("JET", "Steam Jet", "A fast hiss of white steam from a broken pipe", dict(live_smoke_color=(0.88, 0.9, 0.92), live_fuel=0.6, live_burn_rate=0.3,
+                  live_cooling=5.0, live_brightness=0.0, live_smoke_amount=3.0, live_smoke_density=0.4, live_dissipation=1.2,
+                  live_jet=(10.0, 0.0, 0.0), live_turbulence=2.0, live_width=4.0, live_height=3.5, live_buoyancy=8.0)),
     "DRAGON": ("JET", "Dragon Breath", "Wide cone of fire", dict(FIRE_RAMP, live_fuel=2.5, live_burn_rate=1.0, live_buoyancy=5.0, live_flame_vorticity=12.0, live_cooling=0.9,
                                                                live_smoke_amount=0.8, live_jet=(7.0, 0.0, 1.0), live_turbulence=2.5, live_expansion=0.4,
                                                                live_flame_color=DEEP, live_width=3.5, live_height=3.0, live_particles="EMBERS", live_particle_rate=200.0, live_particle_follow=4.0)),
@@ -4103,6 +4201,21 @@ PRESETS = {  # id: (category, name, description, overrides)
     "ICE_FIRE": ("MAGIC", "Ice Fire", "Pale blue-white flames", dict(live_buoyancy=30.0, live_flame_color=(0.6, 0.85, 1.0), live_smoke_amount=0.0, live_brightness=1.2, live_cooling=1.6)),
     "GOLD": ("MAGIC", "Golden Fire", "Bright yellow, calm", dict(live_flame_color=YELLOW, live_flame_vorticity=4.0, live_smoke_amount=0.2, live_brightness=1.0, live_particles="SPARKS", live_particle_rate=40.0, live_particle_speed=1.5, live_particle_gravity=1.0)),
     # ---- clouds: a thermal of white smoke that rises, cools and billows
+    "ENERGY_BLAST": ("MAGIC", "Energy Blast", "A burst of blue energy throwing glowing motes",
+                     dict(look="DEFAULT", live_flame_color=CYAN, live_brightness=3.0, live_fuel=1.5, live_burn_rate=2.0, live_emit_duration=0.15, live_expansion=2.5,
+                          live_smoke_amount=0.0, live_width=4.0, live_height=4.0, live_particles="SPARKS", live_particle_rate=3000.0, live_particle_speed=6.0,
+                          live_particle_spread=1.0, live_particle_gravity=0.0, live_particle_ground="NONE", live_particle_style="DOT",
+                          live_particle_color_mode="CUSTOM", live_particle_color=(0.6, 0.95, 1.0), live_particle_color_end=(0.5, 0.2, 1.0),
+                          live_particle_size=0.006, live_particle_size_end=0.2)),
+    "FROST_BREATH": ("MAGIC", "Frost Breath", "An icy breath: cold mist that sinks, with ice flakes",
+                     dict(live_smoke_color=(0.75, 0.88, 1.0), live_fuel=0.6, live_burn_rate=0.3, live_cooling=6.0, live_brightness=0.0, live_jet=(5.0, 0.0, 0.0),
+                          live_smoke_weight=3.0, live_buoyancy=0.0, live_dissipation=0.8, live_smoke_amount=3.0, live_smoke_density=0.6, live_turbulence=2.0,
+                          live_width=3.0, live_height=1.5, live_particles="ASH", live_particle_rate=150.0, live_particle_style="DOT",
+                          live_particle_color_mode="CUSTOM", live_particle_color=(0.95, 0.98, 1.0), live_particle_color_end=(0.6, 0.8, 1.0))),
+    "DARK_ENERGY": ("MAGIC", "Dark Energy", "Purple flames wrapped in black smoke", dict(look="INFERNO", live_flame_color=PURPLE, live_smoke_color=(0.05, 0.0, 0.08),
+                    live_smoke_amount=3.0, live_smoke_density=1.2, live_brightness=1.2, live_flame_vorticity=14.0, live_vorticity=6.0, live_buoyancy=14.0,
+                    live_width=2.5, live_height=5.0, live_particles="EMBERS", live_particle_rate=80.0, live_particle_color_mode="CUSTOM",
+                    live_particle_color=(0.9, 0.5, 1.0), live_particle_color_end=(0.4, 0.0, 0.6))),
     "FAIRY_DUST": ("MAGIC", "Fairy Dust", "A soft glow that sheds floating, colour-changing motes",
                    dict(live_fuel=0.4, live_buoyancy=6.0, live_smoke_amount=0.0, live_brightness=0.8, live_flame_color=CYAN, live_flame_vorticity=3.0,
                         live_width=3.0, live_height=4.0,
@@ -4110,9 +4223,10 @@ PRESETS = {  # id: (category, name, description, overrides)
                         live_particle_gravity=-0.2, live_particle_flutter=4.0, live_particle_style="DOT", live_particle_color_mode="CUSTOM",
                         live_particle_color=(0.4, 0.95, 1.0), live_particle_color_end=(1.0, 0.3, 0.9), live_particle_brightness=0.6,
                         live_particle_size=0.006, live_particle_size_random=0.7, live_particle_size_end=0.1)),
-    "PORTAL": ("MAGIC", "Magic Portal", "A ring of purple fire swirling around its middle", dict(emitter="RING", live_fuel=1.2, live_burn_rate=1.0, live_buoyancy=14.0,
-               live_flame_vorticity=6.0, live_smoke_amount=0.6, live_smoke_color=(0.3, 0.2, 0.4), live_flame_color=PURPLE, live_brightness=1.6, live_width=2.2, live_height=2.5,
-               forces=[dict(kind="RING", size=1.0, reach=0.8, strength=4.0, flow=10.0)])),
+    "PORTAL": ("MAGIC", "Magic Portal", "A ring of purple fire swirling around its middle", dict(emitter="RING", live_fuel=1.2, live_burn_rate=0.8, live_buoyancy=3.0,
+               live_flame_vorticity=6.0, live_flame_life=0.8, live_cooling=0.8, live_smoke_amount=0.4, live_smoke_color=(0.3, 0.2, 0.4), live_flame_color=PURPLE,
+               live_brightness=1.6, live_width=2.2, live_height=1.5,
+               forces=[dict(kind="RING", size=1.0, reach=0.9, strength=-2.0, flow=16.0)])),
     "CUMULUS": ("CLOUD", "Cumulus Cloud", "A puffy fair-weather cloud", dict(PUFFY)),
     "CRISP_CUMULUS": ("CLOUD", "Crisp Cumulus", "Hard-edged cauliflower billows", dict(PUFFY, live_buoyancy=2.0, live_emit_duration=1.0, live_expansion=0.6,
                                                                                     live_vorticity=3.0, live_turbulence=2.0, live_turbulence_size=1.5, live_cooling=0.6)),
@@ -4161,12 +4275,19 @@ PRESETS = {  # id: (category, name, description, overrides)
                                                         live_flame_color=GREEN, live_smoke_color=(0.15, 0.5, 0.05), live_smoke_density=2.0)),
     "LAVA": ("LIQUID", "Lava Flow", "Glowing molten rock", dict(LIQUID, look="INFERNO", live_drag=2.0, live_fuel=2.0, live_burn_rate=0.08, live_cooling=0.3, live_brightness=1.0,
                                                              live_flame_color=DEEP, live_smoke_color=(0.3, 0.06, 0.02), live_smoke_density=2.0, live_jet=(1.5, 0.0, 0.0))),
+    "LAVA_FOUNTAIN": ("LIQUID", "Lava Fountain", "Glowing lava thrown up, falling back and pooling",
+                      dict(LIQUID, look="INFERNO", live_drag=1.0, live_fuel=2.0, live_burn_rate=0.08, live_cooling=0.3, live_brightness=1.0, live_flame_color=DEEP,
+                           live_smoke_color=(0.3, 0.06, 0.02), live_smoke_density=2.0, live_jet=(0.0, 0.0, 6.0), live_width=4.0, live_height=4.0,
+                           live_particles="EMBERS", live_particle_rate=80.0, live_particle_speed=3.0, live_particle_gravity=6.0)),
     "MOLTEN_METAL": ("LIQUID", "Molten Metal", "A white-hot pour", dict(LIQUID, look="CINEMATIC", live_drag=0.5, live_fuel=2.0, live_burn_rate=0.1, live_cooling=0.5, live_brightness=1.4,
                                                                      live_flame_color=YELLOW, live_smoke_color=(0.2, 0.15, 0.12), live_smoke_density=1.5)),
     "DAM_BREAK": ("LIQUID", "Dam Break", "A block of water collapses and surges (use a box emitter on the ground)",
                   dict(LIQUID, live_emit_from="VOLUME", live_emit_duration=0.3, live_smoke_amount=12.0, live_smoke_color=(0.5, 0.65, 0.8),
                        live_smoke_density=1.2, live_width=8.0, live_height=2.0)),
 }
+PRESETS["EMBER_TORNADO"] = ("FIRE", "Ember Tornado", "A spinning column of embers over a low fire",
+                            dict(PRESETS["FIRE_TORNADO"][3], live_fuel=0.6, live_particles="EMBERS", live_particle_rate=600.0, live_particle_follow=5.0,
+                                 live_particle_life=4.0, live_particle_brightness=1.2, live_particle_size=0.008))
 PARTICLE_KINDS = {
     "SPARKS": dict(live_particle_rate=150.0, live_particle_speed=4.0, live_particle_life=1.2, live_particle_follow=0.8, live_particle_gravity=9.8,
                    live_particle_flutter=0.0, live_particle_brightness=1.0, live_particle_streak=0.04, live_particle_size=0.008),
@@ -4266,6 +4387,7 @@ def _apply_preset(self, context):
     for name in list(SIMS):                           # the preset's own force objects
         dom = bpy.data.objects.get(name)
         if dom is not None:
+            _reshape_auto_emitter(bpy.context, self, dom)
             _preset_forces(bpy.context, self, dom)
     _restart_all(self)
 

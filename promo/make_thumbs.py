@@ -21,8 +21,8 @@ SIZE, SS = 160, 2                  # rendered at SIZE * SS, then averaged down: 
 RAW = os.environ.get("TF_THUMBS_RAW", "1") != "0"
 ONLY = os.environ.get("TF_THUMBS_ONLY", "")
 AZIM, ELEV, FOV = 248.6, 12.0, 32.0   # the camera of the test scene: in front of the log, a little to the side and above
-SMALL = ("TORCH", "BLOWTORCH")                                  # one flame, not a row along a log
-WICK = ("CANDLE", "LANTERN", "INCENSE", "SPARKLER", "FAIRY_DUST")                         # a thin cylinder: one small flame or thread
+SMALL = ("TORCH", "BLOWTORCH", "GRINDER_SPARKS", "ROAD_FLARE")                                  # one flame, not a row along a log
+WICK = ("CANDLE", "LANTERN", "INCENSE", "SPARKLER", "FAIRY_DUST", "MATCH", "CIGARETTE")                         # a thin cylinder: one small flame or thread
 DOWN = ("ROCKET", "THRUSTER")                                     # jets that point down: the log up in the air
 LIGHT = ("BLACK_SMOKE", "FUEL_TANK", "INK_DROP", "INK_STREAM", "MUD")   # dark smoke and inks: on mid grey, or they vanish
 
