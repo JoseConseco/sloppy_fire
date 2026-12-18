@@ -2668,7 +2668,7 @@ def _reshape_auto_emitter(context, s, domain):
         return
     cur = context.scene.cursor.location.copy()
     lift = {"CLOUD": 2.0, "LIQUID": 1.5, "EXPLOSION": 0.4, "JET": 0.15, "MAGIC": 0.25, "FIRE": 0.1, "SMOKE": 0.1,
-            "RING": 0.1, "DISC": 0.03, "CLUSTER": 0.35, "PUFFS": 2.0}               # how high _new_emitter puts each shape
+            "RING": 0.1, "DISC": 0.03, "CLUSTER": 0.35, "PUFFS": 2.0, "SHEET": 2.0}               # how high _new_emitter puts each shape
     old = lift.get(ob[AUTO_EMITTER], 0.0) * ob.scale.x
     context.scene.cursor.location = ob.location - Vector((0.0, 0.0, old))   # where it was made
     try:
@@ -2756,6 +2756,10 @@ def _shaped_emitter(context, shape):
             floor = -rr[1] * 0.35
             for v in bm.verts:                                     # a flat base, like real cumulus
                 v.co.z = max(v.co.z, floor)
+    elif shape == "SHEET":                                   # a long, thin sheet across the wind: wispy cirrus streaks
+        name, lift = "Cloud Sheet", 2.0
+        bmesh.ops.create_cube(bm, size=1.0)
+        bmesh.ops.scale(bm, vec=(2.0, 6.2, 0.19), verts=bm.verts)
     else:
         name, lift = "Disc Emitter", 0.03
         bmesh.ops.create_cone(bm, cap_ends=True, segments=32, radius1=0.5, radius2=0.5, depth=0.06)
@@ -3939,7 +3943,7 @@ CLOUDY = dict(live_fuel=1.0, live_burn_rate=0.5, live_buoyancy=5.0, live_vortici
               live_smoke_amount=5.0, live_brightness=0.0, live_smoke_density=1.4, live_smoke_color=(0.93, 0.94, 0.96), live_emit_from="VOLUME",
               live_emit_duration=1.5, live_turbulence=1.0, live_turbulence_size=4.0, live_width=2.0, live_height=2.5, live_dissipation=0.08)
 # puffy clouds: a cluster of puffs with a flat base, a short emission, no weight and little lift: the puffs swell into billows
-PUFFY = dict(CLOUDY, emitter="PUFFS", live_smoke_weight=0.0, live_buoyancy=0.6, live_emit_duration=0.4, live_expansion=2.0, live_vorticity=5.0,
+PUFFY = dict(CLOUDY, emitter="PUFFS", live_smoke_weight=0.0, live_buoyancy=0.6, live_emit_duration=0.4, live_expansion=2.0, live_vorticity=0.2,
              live_turbulence=2.5, live_turbulence_size=2.0, live_sharpness=1.0, live_smoke_density=2.5)
 LIQUID = dict(live_fuel=0.5, live_burn_rate=0.3, live_buoyancy=0.0, live_vorticity=1.0, live_flame_vorticity=0.0, live_cooling=6.0,
               live_smoke_amount=6.0, live_brightness=0.0, live_smoke_density=2.5, live_smoke_weight=250.0, live_width=6.0, live_height=6.0, live_dissipation=0.08)
@@ -4238,9 +4242,9 @@ PRESETS = {  # id: (category, name, description, overrides)
                                                                     live_cooling=0.8, live_smoke_density=2.0, live_width=1.8, live_height=5.0)),
     "STRATUS": ("CLOUD", "Stratus Layer", "A flat grey sheet", dict(CLOUDY, live_smoke_color=(0.8, 0.81, 0.83), live_buoyancy=1.0, live_emit_duration=0.0,
                                                                   live_wind=(0.6, 0.0, 0.0), live_smoke_amount=2.0, live_width=3.0, live_height=1.2)),
-    "CIRRUS": ("CLOUD", "Cirrus Cloud", "Thin wisps stretched by the wind", dict(CLOUDY, live_buoyancy=2.0, live_emit_duration=0.0, live_smoke_amount=1.2,
+    "CIRRUS": ("CLOUD", "Cirrus Cloud", "Thin wisps stretched by the wind", dict(CLOUDY, emitter="SHEET", live_buoyancy=2.0, live_emit_duration=0.0, live_smoke_amount=1.2,
                                                                                live_smoke_density=0.5, live_wind=(2.5, 0.0, 0.0), live_turbulence=3.0, live_turbulence_size=6.0,
-                                                                               live_width=3.0, live_height=1.5)),
+                                                                               live_width=3.0, live_height=4.0)),
     "FOG_BANK": ("CLOUD", "Fog Bank", "A thick wall of fog rolling in", dict(CLOUDY, live_buoyancy=0.5, live_emit_duration=0.0, live_smoke_weight=3.0,
                                                                           live_wind=(0.8, 0.0, 0.0), live_smoke_amount=3.0, live_width=3.0, live_height=1.0)),
     "STORM_FRONT": ("CLOUD", "Storm Front", "Dark clouds driven by a strong wind", dict(CLOUDY, live_smoke_color=(0.35, 0.37, 0.4), live_emit_duration=0.0,
