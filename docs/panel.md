@@ -1,15 +1,29 @@
-# Panel Reference
+# Mantaflow Panel
 
-This page is about the `Mantaflow Fire` panel. It is in the `Turbo Fire` tab of the 3D Viewport's sidebar (`N`), under the `Live GPU Fire` panel. The live mode has its own [page](live.md).
+The `Mantaflow Fire` panel sets up Blender's own fire simulation (Mantaflow) for you. It is in the `Turbo Fire` tab of the 3D Viewport's sidebar (`N`), under the `Live GPU Fire` panel. The live mode has its own [page](live.md).
 
-The `Mantaflow Fire` panel has two states.
+## Steps
+
+1. Select the mesh that should burn.
+2. Pick the `Style`. `Fire + Smoke` is the default.
+3. Click `Make Fire`.
+4. Click `Play` in the timeline. The fire is simulated while the timeline plays. You do not need to bake it first.
+5. Change the fire in the same panel. To start again, click `Remove Fire`.
+
+`Make Fire` makes everything that a fire needs:
+
+- a **fire domain**: a box around the mesh where the fire is simulated. The box is taller than the mesh, so the flames have room to rise,
+- the **emitter**: your mesh. It gives off fuel and smoke,
+- a **fire material**: flames glow orange and yellow, smoke is dark grey.
+
+You can select several meshes. They all burn in the same domain. The panel has two states.
 
 ## Before Make Fire
 
 Select one or more meshes. The panel shows the settings for a new fire.
 
-![The panel before Make Fire](./img/tf_panel_new.jpg)
-*Settings for a new fire. The `Make Fire` button and the tab are marked. (`TF` is a short tab name from another add-on. Normally the tab says `Turbo Fire`.)*
+![The panel before Make Fire](./img/tf_manta_new.jpg)
+*Settings for a new fire, under the `Live GPU Fire` panel. `Make Fire` is marked.*
 
 | Setting | What it does | Default |
 |---|---|---|
@@ -25,8 +39,8 @@ Select one or more meshes. The panel shows the settings for a new fire.
 
 Select the fire domain, or one of its emitters. The panel now edits this fire.
 
-![The panel after Make Fire](./img/tf_panel_edit.jpg)
-*Settings of an existing fire, at frame 45.*
+![The panel after Make Fire](./img/tf_manta_edit.jpg)
+*Settings of an existing fire, at frame 45. The domain is selected.*
 
 | Setting | What it does | Start value |
 |---|---|---|

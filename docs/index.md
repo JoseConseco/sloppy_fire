@@ -1,30 +1,21 @@
 # Turbo Fire
 
-Turbo Fire is a Blender extension. It sets any mesh on fire with one click. It has two modes:
+Turbo Fire is a Blender extension for fire, smoke, explosions, clouds and liquids. It has two modes:
 
-- **[Live GPU Fire](live.md)**: the fire runs on your graphics card, right in the viewport, with 75 presets (fire, explosions, smoke, jets, magic, clouds and liquids), up to four particle systems, force objects, coloured smoke and volume filters. Bake it to OpenVDB to render it, or export sprite sheets for game engines.
-- **Mantaflow Fire**: Blender's own fire simulation, set up for you. It is described below.
+- **[Live GPU Fire](live.md)**: the fire runs on your graphics card, right in the viewport. You see it at once, and you can change it while it burns. There are 75 presets in seven categories (fire, explosions, smoke, jets, magic, clouds and liquids), particles, force objects, coloured smoke and volume filters. Bake it to OpenVDB to render it, or export sprite sheets for game engines.
+- **[Mantaflow Fire](panel.md)**: Blender's own fire simulation, set up with one click.
 
-In the Mantaflow mode, you select a mesh and click `Make Fire`. Turbo Fire then makes everything that a fire needs:
-
-- a **fire domain**: a box around the mesh where the fire is simulated,
-- the **emitter**: your mesh. It gives off fuel and smoke,
-- a **fire material**: flames glow orange and yellow, smoke is dark grey.
-
-The fire is simulated while the timeline plays. You do not need to bake it first.
-
-![The Turbo Fire panel and a burning Suzanne](./img/tf_panel_edit.jpg)
-*The Turbo Fire tab in the sidebar, after `Make Fire`.*
+![The Live GPU Fire panel next to a burning bonfire](./img/tf_overview.jpg)
+*A live bonfire in the viewport. The `Live GPU Fire` panel is in the `Turbo Fire` tab of the sidebar.*
 
 ## Where to find it
 
-Open the sidebar of the 3D Viewport with `N`. Click the `Turbo Fire` tab on its right edge.
+Open the sidebar of the 3D Viewport with `N`. Click the `Turbo Fire` tab on its right edge. The `Live GPU Fire` panel is at the top, and the `Mantaflow Fire` panel is under it.
 
 ## Next steps
 
 1. [Install](install.md) the extension.
-2. Watch the [Getting Started](getting_started.md) video (45 seconds, with a voice-over).
-3. Try the [Live GPU Fire](live.md) mode (video with a voice-over).
-4. Read what every setting does in the [Panel Reference](panel.md).
+2. Follow [Getting Started](getting_started.md): your first live fire, with a short video.
+3. Read what every setting does on the [Live GPU Fire](live.md) page.
 
 Turbo Fire needs Blender 5.2 or newer. It is free software (GPL 3).

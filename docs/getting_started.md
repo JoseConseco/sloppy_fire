@@ -1,31 +1,32 @@
 # Getting Started
 
-This video shows the whole workflow in 45 seconds.
+Your first live fire takes four clicks.
 
-<video style="width:100%;max-width:1046px" controls preload="metadata" src="video/getting_started.mp4">
+<video style="width:100%;max-width:1280px" controls preload="metadata" poster="video/getting_started_poster.jpg" src="video/getting_started.mp4">
   <track kind="captions" src="video/getting_started.vtt" srclang="en" label="English" default>
 </video>
-*Make a fire, play it, change it, remove it. Turn on captions with the `CC` button.*
+*Select a mesh, pick a preset, start the fire, try another preset. Turn on captions with the `CC` button.*
 
 ## Steps
 
-1. Select the mesh that should burn.
+1. Select the mesh that should burn. You can also select nothing: Turbo Fire then makes a new emitter at the 3D cursor.
 2. Open the sidebar with `N` and click the `Turbo Fire` tab.
-3. Pick the `Style`. `Fire + Smoke` is the default.
-4. Click `Make Fire`.
-5. Click `Play` in the timeline (or press `Space`, if `Space` plays in your keymap). The fire is simulated while the timeline plays.
-6. Change the fire in the same panel. See the [Panel Reference](panel.md).
-7. To start again, click `Remove Fire`.
+3. Pick a `Category` and a `Preset`.
+4. Click `Live GPU Fire`. The fire burns at once, in the viewport.
+
+![The Live GPU Fire panel before a fire exists](./img/tf_start.jpg)
+*The panel before a fire exists. `Live GPU Fire` starts it.*
+
+To see every preset of the category as a picture, click the picture under `Preset`. A click on a picture picks that preset. You can pick another preset while the fire burns.
+
+![The presets of the Fire category as pictures](./img/tf_picker.jpg)
+*Click the picture under `Preset` to pick a preset from its picture.*
+
+## Next
+
+- `Pause` / `Play` stops and continues the fire. It plays with the timeline: playing the timeline plays the fire too.
+- Change the fire in the panels under the buttons: `Simulation`, `Emitters, Forces & Colliders`, `Look` and `Particles`. See [Live GPU Fire](live.md).
+- To render the fire, click `Bake to VDB`. See [Baking](live.md#baking).
 
 !!! note
-    In the video, `Resolution` is 40 to keep it fast. The default is 64.
     The tab names in the sidebar are short (`TF`) because of another add-on. In a normal Blender, the tab says `Turbo Fire`.
-
-## What Make Fire does
-
-- It adds a box around the selected meshes: the **fire domain**. The box is taller than the mesh, so the flames have room to rise.
-- It turns the selected meshes into **emitters** of fuel and smoke.
-- It gives the domain a fire material.
-- It selects the domain, so the panel now shows the settings of this fire.
-
-You can select several meshes. They all burn in the same domain.

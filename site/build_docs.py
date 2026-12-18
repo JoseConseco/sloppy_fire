@@ -72,6 +72,8 @@ def render_page(cid, text):
     sections = [(i, re.sub("<[^>]+>", "", t)) for i, t in sections]
     # figures: an image / video paragraph followed by an italic caption paragraph
     out = re.sub(r"<p>(<img [^>]+>)</p>\s*<p><em>(.*?)</em></p>", r'<figure>\1<figcaption>\2</figcaption></figure>', out, flags=re.S)
+    # the usual form: the caption line right under the image line, so both are in one paragraph
+    out = re.sub(r"<p>(<img [^>]+>)\s*<em>(.*?)</em></p>", r'<figure>\1<figcaption>\2</figcaption></figure>', out, flags=re.S)
     out = re.sub(r"(<video.*?</video>)\s*<p><em>(.*?)</em></p>", r'<figure>\1<figcaption>\2</figcaption></figure>', out, flags=re.S)
     out = re.sub(r'<video style="[^"]*"', "<video", out)
     out = re.sub(r"<table>", '<div class="tw"><table>', out).replace("</table>", "</table></div>")

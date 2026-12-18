@@ -1,5 +1,7 @@
 # Tips
 
+These tips are for the [Mantaflow](panel.md) mode. For the live mode, see [Good to know](live.md#good-to-know).
+
 ## Speed
 
 - Start with a low `Resolution` (32 - 64). Raise it for the final render.

@@ -2,15 +2,8 @@
 
 The live mode simulates fire, smoke and sparks on your graphics card, right in the viewport. You see the fire at once. There is no baking before you see it, and changes show while it burns.
 
-<video style="width:100%;max-width:1046px" controls preload="metadata" src="video/live.mp4">
-  <track kind="captions" src="video/live.vtt" srclang="en" label="English" default>
-</video>
-*Pick a preset, start it, try other presets, bake it, render it. Turn on captions with the `CC` button.*
-
-<video style="width:100%;max-width:1046px" controls preload="metadata" src="video/whatsnew.mp4">
-  <track kind="captions" src="video/whatsnew.vtt" srclang="en" label="English" default>
-</video>
-*New in 0.3: preset pictures, smoke colour per emitter, Follow Emitters, more particle systems, force objects and new looks.*
+<video style="width:100%;max-width:1280px" controls muted loop playsinline preload="metadata" poster="../media/live_fire_poster.jpg" src="../media/live_fire.mp4"></video>
+*A live fire in the viewport, as it plays. [Getting Started](getting_started.md) shows the first steps in a video with a voice-over.*
 
 ## Steps
 
@@ -22,13 +15,13 @@ The live mode simulates fire, smoke and sparks on your graphics card, right in t
 6. Change the settings in the panels below. Most settings act while the fire burns. Settings that say "Restart to apply" start the fire again.
 7. When you like the fire, click `Bake to VDB`.
 
-![The preset gallery of the Fire category](img/tf_preset_gallery.jpg)
-*Click the picture under `Preset` to pick a preset from its picture.*
-
 !!! note
     The live fire is drawn only in the viewport. To render it, bake it first. The baked fire renders in EEVEE and Cycles.
 
 ## The panel
+
+![The sidebar with the Emitters, Look and Particles panels open](./img/tf_panels.jpg)
+*Under the buttons are the panels `Simulation`, `Emitters, Forces & Colliders`, `Look`, `Particles`, `Advanced` and `Sprite Export`. Here three of them are open.*
 
 | Button | What it does |
 | --- | --- |
@@ -37,12 +30,12 @@ The live mode simulates fire, smoke and sparks on your graphics card, right in t
 | Step (the arrow next to `Play`) | Runs one frame of the simulation, so you can look at it frame by frame. |
 | `Restart` | Starts the fire again from the first step. It also fits the box around the emitters again. |
 | `New Live Fire from Selected` | Shows when you select meshes that do not burn yet while the scene already has a fire: a second fire from them. |
-
-The buttons always work on the scene's fire, whatever is selected. With more than one fire, the panel shows the name of the one it controls: select one of its emitters or its box to pick another.
 | Frame Fire (the magnifier) | Brings the whole fire box into view. |
 | `Bake to VDB` | Saves every frame of the scene's frame range. See [Baking](#baking). Press `Esc` to stop it. |
 | `Baked Playback` | Shown after a bake. See [Baked playback](#baked-playback). |
 | `Remove Live Fire` | Deletes the fire box. Your mesh is not changed. |
+
+The buttons always work on the scene's fire, whatever is selected. With more than one fire, the panel shows the name of the one it controls: select one of its emitters or its box to pick another.
 
 The line under the buttons shows the grid size and the step count.
 
@@ -110,6 +103,9 @@ A light emitter costs almost nothing. With a heavy one (hundreds of thousands of
 
 Turbo Fire sizes the box from the emitters (`Domain Width` and `Domain Height`). To give it another size, select the box and drag one of the handles on its faces (red: X, green: Y, blue: Z). An X or Y handle moves both opposite sides, so the box grows around its centre; the top and the bottom move alone. The fire starts again in the new box when you let go. `Ctrl Z` undoes it. You can also go to Edit Mode, move its vertices and go back to Object Mode. `Box Handles` in the `Advanced` panel hides the handles. Turn off `Symmetric` there to move one side at a time.
 
+![The handles on the faces of the selected fire box](./img/tf_handles.jpg)
+*Select the box to see its handles. Drag one to move that side of the box.*
+
 In both cases the box stays as you made it: `Restart`, presets and `Quality` no longer change it. `Fit Box To Emitters` at the top of the `Simulation` panel goes back to the automatic size.
 
 `Resolution` counts voxels along the longest side, so a bigger box has bigger voxels. Raise `Resolution` to keep the detail.
@@ -155,6 +151,9 @@ An emitter can be a mesh, a curve, a text or a point cloud. A curve without a be
 
 Every field in the scene moves the fire. To choose which ones, put them in a collection and pick it in `Field Collection`.
 
+![The same fire with no field, a Wind, a Vortex and a Turbulence field](./img/tf_fields.jpg)
+*The same fire with no field, and with a `Wind`, a `Vortex` and a `Turbulence` field.*
+
 **Colliders.** Select the meshes that should block the fire and click `Use Selected as Colliders`. Fire and smoke flow around them. Particles bounce off them. Click `X` to remove all colliders.
 
 ### Look
@@ -171,6 +170,9 @@ At the top are eight **look presets**. A look sets the lighting, the inner glow 
 | Cinematic | Film-like orange flames from a colour ramp, a strong glow, and warm light through the smoke. |
 | Toon | The light comes in a few flat bands, like a cartoon, and the smoke has crisp edges. |
 | Blast | Hot smoke glows. Good for explosions. |
+
+![The same fire in the eight looks](./img/tf_looks.jpg)
+*The same fire, in the same frame, in the eight looks.*
 
 A look changes only the settings below. It does not change the simulation, and the fire does not restart.
 
@@ -203,6 +205,9 @@ A look changes only the settings below. It does not change the simulation, and t
 
 The Look panel lists the emitters under `Smoke Colour per Emitter`. Tick an emitter and pick a colour: its smoke takes on that colour. Where two coloured plumes meet, the colours mix. Smoke from emitters you don't tick has the normal `Smoke Color`.
 
+![Red, blue and yellow smoke from three spheres](./img/tf_dye.jpg)
+*Three emitters with their own smoke colour. Where the plumes meet, the colours mix.*
+
 The bake keeps the colours, in the grids `dye` and `dye_weight`. In Cycles, more `Volume Bounces` (Render > Light Paths) make coloured smoke brighter.
 
 #### Scene Lights
@@ -216,6 +221,9 @@ With `Scene Lights` on (the default), the lamps of your scene light the smoke in
 - Every lamp has its own colour, strength and shadows in the smoke. Move a lamp or change its colour, and the smoke changes at once.
 
 When the scene has no visible lamp, or `Scene Lights` is off, a white key light from `Light Direction` lights the smoke. Then the panel shows `Add Render Sun`: it adds a sun lamp that shines from `Light Direction`, so the render is lit like the viewport.
+
+![White smoke without and with two coloured scene lamps](./img/tf_lights.jpg)
+*A blue and an orange point lamp light the smoke when `Scene Lights` is on.*
 
 The direction, the falloff and the colours match a render. The brightness is close, but not the same: use `Scene Light Gain` to match it by eye. This works in every shading mode, at the full speed of the simulation.
 
@@ -261,6 +269,9 @@ Filters change what you see and what you bake. They don't change the simulation,
 | Hot Smoke Thins | The smoke thins out where it is hot, so the flames show through. |
 | Slice | Keeps only a band of the volume along the box's X, Y or Z axis: a cut-away look. `From` and `To` set the band, and `Softness` fades its edges. |
 
+![A fire with no filter, with Slice and with Pixelate](./img/tf_filters.jpg)
+*No filter, `Slice` along Y, and `Pixelate` (a look setting) at 8 pixels.*
+
 #### What the bake keeps
 
 `Scene Light Gain`, `Light Intensity`, `Shadow`, `Ambient`, `Light Direction`, `Toon Steps`, `Ray Quality` and `Pixelate` change only the viewport. In a render, the lights of your scene light the smoke.
@@ -293,6 +304,9 @@ The material uses deeper colours than the viewport, because Blender's default Ag
 | Render Size | The radius of a baked particle, in metres. |
 
 Particles keep flying after they leave the box, until their life ends.
+
+![The four kinds of particles on the same fire](./img/tf_particles.jpg)
+*`Sparks`, `Embers`, `Ash` and `Debris` on the same fire. The viewport background is dark here, so the small particles show.*
 
 **More particle systems.** Click `Add Particle System` for a second, third or fourth kind of particle in the same fire, for example sparks and ash and debris from one explosion. Each system has all the settings above. The `X` removes it.
 
@@ -364,8 +378,8 @@ The passes:
 | Motion Vectors | The motion of each pixel per frame, in R and G. 0.5 means no motion. Use them for smooth frame blending. |
 | Six-Way Lightmaps | Two sheets for lit smoke in Unity's VFX Graph: light from the right, top and back with alpha, and from the left, bottom and front with the flames. |
 
-![The passes of one frame of a bonfire](img/tf_sprite_passes.jpg)
-*One frame of a bonfire in the passes. The data passes are shown without their alpha.*
+![One frame of a bonfire in every pass](./img/tf_sprites.jpg)
+*One frame of a bonfire in every pass. The colour passes are shown over a dark background, the data passes without their alpha.*
 
 Data passes (Masks, Depth, Normal, Motion Vectors, Six-Way) are linear data: turn off sRGB when you import them. A `_sprites.json` file next to the images lists the frame count, the layout, the motion vector range and the files.
 
