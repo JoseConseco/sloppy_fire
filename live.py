@@ -499,9 +499,8 @@ void main(){
     "divergence": dict(
         samplers=[("vel", "FLOAT_3D"), ("scal", "FLOAT_3D")],
         images=[("dst", "R32F", "WRITE")],
-        consts=[("VEC3", "N"), ("FLOAT", "expansion"), ("VEC4", "xenv")],
+        consts=[("VEC3", "N"), ("FLOAT", "expansion")],
         src="""
-// xenv = (1: Rise / Fade timing on, its strength now, -, -)
 // open sides and top (the flow continues past the border), closed floor
 vec3 V(ivec3 c) {
   if (c.z < 0) return vec3(0.0);
@@ -512,9 +511,7 @@ void main(){
   float d = (V(c + ivec3(1,0,0)).x - V(c - ivec3(1,0,0)).x
            + V(c + ivec3(0,1,0)).y - V(c - ivec3(0,1,0)).y
            + V(c + ivec3(0,0,1)).z - V(c - ivec3(0,0,1)).z) * 0.5;
-  vec4 sc = texelFetch(scal, c, 0);
-  // burning gas expands: the pressure solve pushes it outwards. With Expansion Rise / Fade: the hot gas, on their timing
-  d -= expansion * (xenv.x > 0.5 ? xenv.y * min(sc.y, 1.0) : sc.w);
+  d -= expansion * texelFetch(scal, c, 0).w;      // burning gas expands: the pressure solve pushes it outwards
   imageStore(dst, c, vec4(d));
 }""",
     ),
@@ -1721,8 +1718,7 @@ class LiveSim:
                     jet=(*jet, 1.0 if any(s.live_jet) else 0.0), attr=1.0 if attr else 0.0), *g)
         if self._ext_forces(s, dt):
             self.tex["vel"], self.tex["vel2"] = self.tex["vel2"], self.tex["vel"]
-        D(self._run("divergence", samplers=[("vel", "vel"), ("scal", "scal2")], images=[("dst", "div")], N=N, expansion=s.live_expansion * 2.0,
-                    xenv=_expansion_env(s, self.time)), *g)   # a rate per second: the same at any resolution (as at 128 before)
+        D(self._run("divergence", samplers=[("vel", "vel"), ("scal", "scal2")], images=[("dst", "div")], N=N, expansion=s.live_expansion * 2.0), *g)   # a rate per second: the same at any resolution (as at 128 before)
         a, b = "p", "p2"
         if s.live_expansion > 0.0:                          # keep part of the last pressure: all of it bounces back after a blast
             D(self._run("pscale", images=[("prs", "p")], N=N, k=0.7), *g)
@@ -3945,7 +3941,7 @@ BASE = dict(live_flame_life=0.3, live_sharpness=1.0, live_fuel=1.0, live_burn_ra
             live_flame_color=(1.0, 0.38, 0.05), live_width=1.5, live_height=4.0, live_wind=(0.0, 0.0, 0.0), live_turbulence=0.0,
             live_turbulence_size=8.0, live_jet=(0.0, 0.0, 0.0), live_emit_from="SURFACE", live_particles="NONE",
             live_smoke_color=(0.42, 0.41, 0.4), live_smoke_weight=2.0, live_drag=0.0, live_dissipation=1.0,
-            live_emit_noise=1.0, live_emit_noise_size=1.0, live_emit_noise_speed=1.0, live_bursts=1, live_burst_gap=0.6, live_burst_random=0.5, live_expansion_rise=0.0, live_expansion_fade=0.0)
+            live_emit_noise=1.0, live_emit_noise_size=1.0, live_emit_noise_speed=1.0, live_bursts=1, live_burst_gap=0.6, live_burst_random=0.5)
 ORANGE, DEEP, YELLOW = (1.0, 0.38, 0.05), (1.0, 0.28, 0.03), (1.0, 0.55, 0.15)
 BLUE, GREEN, PURPLE, CYAN = (0.15, 0.45, 1.0), (0.3, 1.0, 0.15), (0.7, 0.2, 1.0), (0.2, 0.9, 1.0)
 # explosions: the fuel burns for a moment inside a growing shell of dark smoke; the Inferno ramp shows the fire's structure
@@ -4526,7 +4522,7 @@ class TURBOFIRE_PT_live_sim(_LiveSub, bpy.types.Panel):
             layout.active = False
         layout.prop(s, p)
     props = ("live_resolution", "live_width", "live_height", "live_follow", "live_follow_object", "live_fit_path", "live_emit_from", "live_fuel", "live_burn_rate", "live_buoyancy", "live_smoke_weight", "live_drag", "live_dissipation", "live_vorticity",
-             "live_flame_vorticity", "live_cooling", "live_flame_life", "live_smoke_amount", "live_expansion", "live_expansion_rise", "live_expansion_fade", "live_emit_duration", "live_bursts", "live_burst_gap", "live_burst_random", "live_emit_noise", "live_emit_noise_size", "live_emit_noise_speed", "live_sharpness", "live_limiter")
+             "live_flame_vorticity", "live_cooling", "live_flame_life", "live_smoke_amount", "live_expansion", "live_emit_duration", "live_bursts", "live_burst_gap", "live_burst_random", "live_emit_noise", "live_emit_noise_size", "live_emit_noise_speed", "live_sharpness", "live_limiter")
 
 
 class TURBOFIRE_PT_live_forces(_LiveSub, bpy.types.Panel):
@@ -4906,11 +4902,6 @@ LIVE_PROPS = dict(
     live_light_dir=bpy.props.FloatVectorProperty(name="Light Direction", subtype="DIRECTION", size=3, default=(0.45, -0.55, 0.7),
                                                  description="Where the key light comes from (viewport) when no scene lamp lights the smoke"),
     live_expansion=bpy.props.FloatProperty(name="Expansion", description="Burning gas pushes outwards: a fireball. 0 for normal fire", default=0.0, min=0.0, soft_max=12.0),
-    live_expansion_rise=bpy.props.FloatProperty(name="Expansion Rise", default=0.0, min=0.0, soft_max=2.0, subtype="TIME_ABSOLUTE", unit="TIME_ABSOLUTE",
-                                                description="Seconds the expansion takes to build up (0: at once). With Rise or Fade the hot gas expands "
-                                                            "on this timing, not only where flames burn: puffs and blasts that keep moving and slow down smoothly"),
-    live_expansion_fade=bpy.props.FloatProperty(name="Expansion Fade", default=0.0, min=0.0, soft_max=4.0, subtype="TIME_ABSOLUTE", unit="TIME_ABSOLUTE",
-                                                description="Seconds the expansion takes to die away after its rise (0: it lasts as long as the gas is hot)"),
     live_bursts=bpy.props.IntProperty(name="Bursts", default=1, min=1, soft_max=12,
                                       description="With Emit For: how many times the emitters go off (a chain of explosions, a cook-off)"),
     live_burst_gap=bpy.props.FloatProperty(name="Burst Gap", default=0.6, min=0.0, soft_max=3.0, subtype="TIME_ABSOLUTE", unit="TIME_ABSOLUTE",
@@ -5014,33 +5005,6 @@ PARTICLE_PROPS = ("live_particles", "live_particle_rate", "live_particle_speed",
                   "live_particle_trail_smoke", "live_particle_trail_heat", "live_particle_trail_fuel",
                   "live_particle_style", "live_particle_color_mode", "live_particle_color", "live_particle_color_end", "live_particle_brightness",
                   "live_particle_streak", "live_particle_size", "live_particle_size_random", "live_particle_size_end")
-def _burst_start(s, t):
-    """Fire time the latest burst began (0: no bursts, or none yet)"""
-    d = s.live_emit_duration
-    if d <= 0.0:
-        return 0.0
-    gap, rnd, last = max(s.live_burst_gap, d), s.live_burst_random, 0.0
-    for k in range(max(1, s.live_bursts)):
-        h = math.sin((k + 1) * 12.9898) * 43758.5453
-        start = k * gap + (0.0 if k == 0 else (h - math.floor(h) - 0.5) * gap * rnd)
-        if start <= t:
-            last = max(last, start)
-    return last
-
-
-def _expansion_env(s, t):
-    """(on, strength) of the Expansion Rise / Fade timing at fire time t, from the start of the latest burst:
-    builds up slowly over Rise, then dies away slowly over Fade (smoothstep both ways)"""
-    r, f = s.live_expansion_rise, s.live_expansion_fade
-    if r <= 0.0 and f <= 0.0:
-        return (0.0, 1.0, 0.0, 0.0)
-    x = t - _burst_start(s, t)
-    sm = lambda e0, e1, v: 1.0 if e1 <= e0 else min(1.0, max(0.0, (v - e0) / (e1 - e0))) ** 2 * (3.0 - 2.0 * min(1.0, max(0.0, (v - e0) / (e1 - e0))))
-    up = sm(0.0, r, x) if r > 0.0 else 1.0
-    down = 1.0 - sm(r, r + f, x) if f > 0.0 else 1.0
-    return (1.0, up * down, 0.0, 0.0)
-
-
 def _emit_on(s, t):
     """How strongly the emitters give off fuel at fire time t: 1 all the time without Emit For; with it, Bursts bursts of
     Emit For seconds, Burst Gap apart. Burst Random moves each burst in time and makes it stronger or weaker (the same every run)"""
