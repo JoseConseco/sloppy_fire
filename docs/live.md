@@ -63,6 +63,7 @@ The line under the buttons shows the grid size and the step count.
 | Vorticity | Small swirls in the smoke. |
 | Flame Swirl | Extra swirls inside the flames. |
 | Cooling | How fast the gas cools. More cooling gives shorter flames. |
+| Flame Life | How long a flame keeps glowing after its fuel has burnt. Longer gives taller tongues. |
 | Smoke Amount | How much smoke the fire makes. |
 | Expansion | Burning gas pushes outwards, like a fireball. Use 0 for a normal fire. |
 | Emit For | Seconds the emitter gives off fuel. 0 means all the time. A short time makes an explosion. |
@@ -127,7 +128,9 @@ A look changes only the settings below. It does not change the simulation, and t
 | Flame Coloring | `Color`: one flame colour, darker where the gas is cooler. `Ramp`: the flames are coloured by their heat with a colour ramp. |
 | Flame Color | The colour of the hottest part of the flame (with `Color`). |
 | Ramp Start, Ramp End | The heat at the left and the right end of the flame ramp (with `Ramp`). The ramp's alpha fades the flames. |
+| Flame Colour From | `Temperature`: hot gas at the base takes the top of the colour, gas that cooled on its way up its red part, and the flames hide what is behind them: separate tongues. `Flame`: the older look, every flame along the view adds up into a brighter, solid sheet. |
 | Brightness | How bright the flames are. |
+| White Core | How white the hottest flames turn. 0 keeps the flame colour everywhere. |
 | Smoke Coloring | `Flat`: one smoke colour. `Temperature` or `Density`: the smoke is coloured by its heat or its thickness with a colour ramp. |
 | Smoke Color | The colour of the smoke (with `Flat`). |
 | Smoke Density | How thick the smoke looks. |
@@ -247,7 +250,7 @@ Particles keep flying after they leave the box, until their life ends.
 | Setting | What it does |
 | --- | --- |
 | Speed | Simulation time per step. 1 is real time at 24 frames per second. |
-| Substeps | Steps per update. More is more stable and slower. |
+| Substeps | Steps per update. More gives finer, livelier detail and is slower. New scenes start with 4. |
 | Pressure Iterations | More keeps the flow tighter. It costs speed. |
 | Frame Step | The bake writes a VDB file only every this many frames. The frames between show the last written frame, and use no extra disk space. The simulation still runs every frame. |
 | Status Line | The line at the bottom left of the 3D View: playing or paused, the step and how long one step takes. |

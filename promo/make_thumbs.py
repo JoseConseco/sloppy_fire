@@ -1,21 +1,30 @@
 """Render a thumbnail of every live preset into thumbs/<PRESET>.png (run inside Blender with the add-on enabled).
-Dev tool: python3 agent_exec.py --file promo/make_thumbs.py in the agent's nested Blender session"""
+Dev tool: python3 agent_exec.py --file promo/make_thumbs.py in the agent's nested Blender session.
+TF_THUMBS_ONLY=KEY1,KEY2 renders only those; TF_THUMBS_OUT=dir writes there instead of thumbs/.
+
+The look follows the maintainer's test scene: a log-shaped emitter, a 3/4 view slightly from above, a dark background with a faint
+floor grid, Filmic High Contrast, resolution 128 and 4 substeps."""
+import math
 import os
 import sys
 
 import bpy
 import numpy as np
+from mathutils import Matrix, Vector
 
 live = sys.modules["bl_ext.user_default.turbo_fire.live"]
 sprites = sys.modules["bl_ext.user_default.turbo_fire.sprites"]
-OUT = os.path.join(os.path.dirname(live.__file__), "thumbs")
-SIZE = 160
-BG = np.array((0.035, 0.035, 0.04), np.float32)
+OUT = os.environ.get("TF_THUMBS_OUT") or os.path.join(os.path.dirname(live.__file__), "thumbs")
+SIZE, SS = 160, 2                  # rendered at SIZE * SS, then averaged down: clean edges
 ONLY = os.environ.get("TF_THUMBS_ONLY", "")
+AZIM, ELEV, FOV = 248.6, 12.0, 32.0   # the camera of the test scene: in front of the log, a little to the side and above
+SMALL = ("TORCH", "BLOWTORCH")                                    # one flame, not a row along a log
+WICK = ("CANDLE", "LANTERN", "INCENSE")                           # a thin cylinder: one small flame or thread
+DOWN = ("ROCKET", "THRUSTER")                                     # jets that point down: the log up in the air
 
 
-def scene_setup(cat="FIRE"):
-    """An emitter shaped like the one Turbo Fire makes at the 3D cursor for this category (a 1 m cube for fire, smoke ...)"""
+def scene_setup(cat, shape):
+    """The emitter for this category: a log (fire, smoke, jets, magic), a short block (explosions), or Turbo Fire's own (clouds, liquids)"""
     for o in list(bpy.data.objects):
         bpy.data.objects.remove(o)
     s = bpy.context.scene.turbo_fire
@@ -24,7 +33,12 @@ def scene_setup(cat="FIRE"):
         bpy.context.scene.cursor.location = (0, 0, 0)
         em = live._new_emitter(bpy.context, s)
     else:
-        bpy.ops.mesh.primitive_cube_add(location=(0, 0, 0.5), scale=(0.5, 0.5, 0.5))
+        size = {"EXPLOSION": (0.3, 1.16, 0.11), "SMALL": (0.2, 0.2, 0.2)}.get(shape, (0.3, 2.0, 0.12))
+        z = 3.0 if shape == "DOWN" else size[2] / 2
+        if shape == "WICK":
+            bpy.ops.mesh.primitive_cylinder_add(radius=0.04, depth=0.12, location=(0, 0, 0.06))
+        else:
+            bpy.ops.mesh.primitive_cube_add(location=(0, 0, z), scale=(size[0] / 2, size[1] / 2, size[2] / 2))
         em = bpy.context.active_object
     bpy.ops.object.select_all(action="DESELECT")
     em.select_set(True)
@@ -34,39 +48,122 @@ def scene_setup(cat="FIRE"):
     return next(o for o in bpy.data.objects if o.get(live.LIVE_TAG))
 
 
+def content_box(sim, dom, s):
+    a = sim.read_scalars()
+    vis = (a[..., 0] * s.live_smoke_density > 0.03) | (a[..., 3] > 0.03)
+    if not vis.any():
+        return None
+    zs, ys, xs = (np.flatnonzero(vis.any(axis=ax)) for ax in ((1, 2), (0, 2), (0, 1)))
+    n = sim.N
+    box = live._box(dom, sim)
+    return (box @ Vector((xs[0] / n[0], ys[0] / n[1], zs[0] / n[2])),
+            box @ Vector(((xs[-1] + 1) / n[0], (ys[-1] + 1) / n[1], (zs[-1] + 1) / n[2])))
+
+
+def view_34(lo, hi):
+    c = (lo + hi) * 0.5
+    r = (hi - lo).length * 0.5
+    a, e = math.radians(AZIM), math.radians(ELEV)
+    d = Vector((-math.sin(a) * math.cos(e), -math.cos(a) * math.cos(e), math.sin(e)))
+    dist = r / math.sin(math.radians(FOV) / 2) * 0.92
+    eye = c + d * dist
+    fwd = (c - eye).normalized()
+    right = fwd.cross(Vector((0, 0, 1))).normalized()
+    up = right.cross(fwd)
+    cam = Matrix((right, up, -fwd)).transposed().to_4x4()
+    cam.translation = eye
+    f, near, far = 1.0 / math.tan(math.radians(FOV) / 2), 0.05, dist * 4
+    proj = Matrix(((f, 0, 0, 0), (0, f, 0, 0), (0, 0, (far + near) / (near - far), 2 * far * near / (near - far)), (0, 0, -1, 0)))
+    return proj @ cam.inverted(), eye
+
+
+def background(w, h, persp, floor_z):
+    """A dark gradient with a vignette and a faint floor grid (0.25 m) seen through the same camera"""
+    yy = np.linspace(0, 1, h)[:, None]
+    top, bot = np.array((0.006, 0.006, 0.008)), np.array((0.03, 0.03, 0.034))
+    bg = np.broadcast_to((bot + (top - bot) * yy[..., None]), (h, w, 3)).astype(np.float32).copy()
+    xx = np.linspace(-1, 1, w)[None, :]
+    bg *= (1.0 - 0.35 * (xx ** 2 + (yy * 2 - 1) ** 2) / 2)[..., None]
+    R, step = 6.0, 0.25
+    M = np.array(persp, np.float64)
+    g = np.zeros((h, w), np.float32)
+    u = np.linspace(-R, R, 4 * max(w, h))
+    segs = []
+    for t in np.arange(-R, R + 1e-6, step):
+        segs.append(np.stack([np.full_like(u, t), u], 1))
+        segs.append(np.stack([u, np.full_like(u, t)], 1))
+    xy = np.concatenate(segs)
+    P = np.concatenate([xy, np.full((len(xy), 1), floor_z), np.ones((len(xy), 1))], 1) @ M.T
+    P = P[P[:, 3] > 0.01]
+    sx = (P[:, 0] / P[:, 3] * 0.5 + 0.5) * w - 0.5
+    sy = (P[:, 1] / P[:, 3] * 0.5 + 0.5) * h - 0.5
+    inside = (sx >= 0) & (sx < w - 1) & (sy >= 0) & (sy < h - 1)
+    sx, sy, dep = sx[inside], sy[inside], P[inside, 3]
+    x0, y0 = np.floor(sx).astype(int), np.floor(sy).astype(int)
+    fx, fy = sx - x0, sy - y0
+    wt = np.clip(4.0 / dep, 0.0, 1.0)                              # far lines fade
+    for dx, dy, k in ((0, 0, (1 - fx) * (1 - fy)), (1, 0, fx * (1 - fy)), (0, 1, (1 - fx) * fy), (1, 1, fx * fy)):
+        np.add.at(g, (y0 + dy, x0 + dx), k * wt)
+    g = np.clip(g * (w / 640.0), 0, 1)
+    return bg + g[..., None] * np.array((0.06, 0.06, 0.068), np.float32)
+
+
+def set_view(sc):
+    vs = sc.view_settings
+    keep = (vs.view_transform, vs.look, vs.exposure)
+    vs.view_transform = "Filmic"
+    vs.look = next((i.identifier for i in vs.bl_rna.properties["look"].enum_items if "High Contrast" in i.identifier), "None")
+    vs.exposure = 0.0
+    return keep
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     sc = bpy.context.scene
     s = sc.turbo_fire
     sc.turbo_fire_psystems.clear()
     s.live_follow = s.live_fit_path = False
+    keep = set_view(sc)
     dom, shape = None, None
-    view = sc.view_settings.view_transform
-    sc.view_settings.view_transform = "Standard"      # small icons read better with saturated colours than with AgX
-    for key, (cat, name, _desc, _over) in live.PRESETS.items():
-        if ONLY and key not in ONLY.split(","):
-            continue
-        want = cat if cat in ("CLOUD", "LIQUID") and key != "DAM_BREAK" else "CUBE"
-        if want != shape:
-            dom, shape = scene_setup(cat), want
-        s.live_preset_category = cat
-        s.live_preset = key                       # applies the preset and restarts
-        s.live_resolution = 96
-        sim = live.new_sim(dom, s, refit=True)
-        burst = s.live_emit_duration > 0.0
-        steps = int(min(60, s.live_emit_duration * 24 + 22)) if burst else (130 if cat in ("SMOKE", "CLOUD", "LIQUID") else 90)
-        if cat == "LIQUID":
-            steps = 110 if burst else 130                 # a drop or a dam break needs time to sink or surge
-        for _ in range(steps):
-            sim.step(s, 1.0 / 24.0 * s.live_speed)
-        b = sprites._content_bounds(sim, s) or (0.0, 0.0, 1.0, 1.0)
-        persp, eye, *_ = sprites._front_view(dom, sim, b, 1.0)
-        px = sprites._render(dom.name, sim, dom, s, persp, eye, SIZE, SIZE)
-        px[..., :3] += BG * (1.0 - px[..., 3:4])     # over a dark background (the colours are premultiplied)
-        px[..., 3] = 1.0
-        sprites._save(os.path.join(OUT, f"{key}.png"), px, "PNG", True, sc)
-        print("THUMB", key, steps, sim.N)
-    sc.view_settings.view_transform = view
+    try:
+        for key, (cat, _name, _desc, _over) in live.PRESETS.items():
+            if ONLY and key not in ONLY.split(","):
+                continue
+            want = cat if cat in ("CLOUD", "LIQUID", "EXPLOSION") and key != "DAM_BREAK" else "LOG"
+            want = "SMALL" if key in SMALL else "WICK" if key in WICK else "DOWN" if key in DOWN else want
+            if want != shape:
+                dom, shape = scene_setup(cat, want), want
+            s.live_preset_category = cat
+            s.live_preset = key                       # applies the preset and restarts
+            s.live_resolution = 128
+            s.live_substeps = 4
+            if dom.get(live.LIVE_TAG + "_manual_box"):
+                del dom[live.LIVE_TAG + "_manual_box"]
+            sim = live.new_sim(dom, s, refit=True)
+            if os.environ.get("TF_THUMBS_OVER"):
+                for k, v in eval(os.environ["TF_THUMBS_OVER"]).items():
+                    setattr(s, k, v)
+            burst = s.live_emit_duration > 0.0
+            steps = int(min(60, s.live_emit_duration * 24 + 26)) if burst else (130 if cat in ("SMOKE", "CLOUD", "LIQUID") else 100)
+            if cat == "LIQUID":
+                steps = 110 if burst else 130                 # a drop or a dam break needs time to sink or surge
+            if os.environ.get("TF_THUMBS_STEPS"):
+                steps = int(os.environ["TF_THUMBS_STEPS"])
+            for _ in range(steps):
+                for _k in range(s.live_substeps):
+                    sim.step(s, 1.0 / 24.0 * s.live_speed / s.live_substeps)
+            lo, hi = content_box(sim, dom, s) or (dom.matrix_world @ Vector(dom.bound_box[0]), dom.matrix_world @ Vector(dom.bound_box[6]))
+            persp, eye = view_34(lo, hi)
+            W = SIZE * SS
+            px = sprites._render(dom.name, sim, dom, s, persp, eye, W, W)
+            floor = min(c[2] for c in (dom.matrix_world @ Vector(v) for v in dom.bound_box)) if shape == "DOWN" else 0.0
+            px[..., :3] += background(W, W, persp, floor) * (1.0 - px[..., 3:4])   # the colours are premultiplied
+            px[..., 3] = 1.0
+            px = px.reshape(SIZE, SS, SIZE, SS, 4).mean(axis=(1, 3))
+            sprites._save(os.path.join(OUT, f"{key}{os.environ.get('TF_THUMBS_SUFFIX', '')}.png"), px, "PNG", True, sc)
+            print("THUMB", key, steps, sim.N)
+    finally:
+        sc.view_settings.view_transform, sc.view_settings.look, sc.view_settings.exposure = keep
 
 
 main()
