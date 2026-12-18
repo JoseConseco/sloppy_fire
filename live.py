@@ -603,11 +603,12 @@ void main(){
         samplers=[("vel", "FLOAT_3D"), ("solid", "FLOAT_3D"), ("pts", "FLOAT_2D"), ("svel", "FLOAT_2D")],
         images=[("ppos", "RGBA32F", "READ|WRITE", "FLOAT_2D"), ("pvel", "RGBA32F", "READ|WRITE", "FLOAT_2D")],
         consts=[("VEC3", "N"), ("FLOAT", "dt"), ("FLOAT", "time"), ("IVEC4", "spawn"), ("VEC4", "motion"), ("VEC4", "birth"),
-                ("VEC4", "hit")],
+                ("VEC4", "hit"), ("VEC4", "gnd")],
         group=(64, 1, 1),
         src="""
 // spawn = (first index, how many, particle count, emitter points); motion = (follow flow /s, gravity vox/s2, flutter vox/s2, unused)
-// birth = (speed vox/s, life s, emitter point texture width, upward bias)
+// birth = (speed vox/s, life s, emitter point texture width, upward bias); hit = (bounce, friction, own velocities, start with flow)
+// gnd = (ground: 0 none / 1 box floor / 2 at height, ground z in voxels, collide with colliders, die on hit)
 float rnd(float x) { return fract(sin(x * 12.9898 + time * 78.233) * 43758.5453); }
 void main(){
   int i = int(gl_GlobalInvocationID.x);
@@ -628,7 +629,7 @@ void main(){
       if (sv.w > 0.0) v0 = sv.xyz * (0.85 + 0.3 * rnd(i + 0.6)) + d * birth.x * 0.15;
     }
     P = vec4(p, life);
-    V = vec4(v0 + texture(vel, p / N).xyz, life);
+    V = vec4(v0 + texture(vel, p / N).xyz * hit.w, life);
   } else if (P.w > 0.0) {
     bool inBox = all(greaterThanEqual(P.xyz, vec3(0.0))) && all(lessThanEqual(P.xyz, N));
     vec3 fv = inBox ? texture(vel, P.xyz / N).xyz : vec3(0.0);   // outside the box: still air, the particle flies on
@@ -640,10 +641,14 @@ void main(){
     }
     P.xyz += V.xyz * dt;
     P.w -= dt;
-    if (P.z < 0.0 && motion.w < 0.5) { P.z = 0.0; V.z = abs(V.z) * hit.x; V.xy *= 1.0 - hit.y; }   // bounce off the floor (not when the box moves)
+    if (gnd.x > 0.5 && P.z < gnd.y && (gnd.x > 1.5 || motion.w < 0.5)) {   // the ground (the box floor: not when the box moves)
+      if (gnd.w > 0.5) P.w = 0.0;
+      else { P.z = gnd.y; V.z = abs(V.z) * hit.x; V.xy *= 1.0 - hit.y; }
+    }
     vec3 far = N * 2.0 + 16.0;                                               // far outside the box: drop it
     if (any(lessThan(P.xyz, -far)) || any(greaterThan(P.xyz, N + far))) P.w = 0.0;
-    else if (inBox && texture(solid, P.xyz / N).r > 0.5) {                           // hit a collider: bounce off its surface
+    else if (gnd.z > 0.5 && inBox && texture(solid, P.xyz / N).r > 0.5 && gnd.w > 0.5) P.w = 0.0;   // die on a collider
+    else if (gnd.z > 0.5 && inBox && texture(solid, P.xyz / N).r > 0.5) {           // hit a collider: bounce off its surface
       vec3 e = vec3(1.0, 0.0, 0.0);
       vec3 g = vec3(texture(solid, (P.xyz + e.xyy) / N).r - texture(solid, (P.xyz - e.xyy) / N).r,
                     texture(solid, (P.xyz + e.yxy) / N).r - texture(solid, (P.xyz - e.yxy) / N).r,
@@ -674,18 +679,24 @@ void main(){
   if (length(tail) < 0.6) tail = (length(V.xyz) > 1e-4 ? normalize(V.xyz) : vec3(0.0, 0.0, 1.0)) * 0.6;
   vec3 p = (P.xyz - tail * end) / N.xyz;
   gl_Position = P.w > 0.0 ? mvp * vec4(p, 1.0) : vec4(2.0, 2.0, 2.0, 1.0);
+  // dots: Render Size (metres) in pixels at this depth, x the size over life (Size At End) and Size Random
+  float r = fract(sin(float(i) * 12.9898) * 43758.5453);
+  float k = mix(psz.w, 1.0, heat) * (1.0 - psz.z * r);
+  gl_PointSize = clamp(2.0 * psz.y * k * psz.x / max(gl_Position.w, 1e-3), 1.5, 48.0);
 }"""
 
 PART_FRAG = """
 void main(){
   float d = texelFetch(depth, ivec2(gl_FragCoord.xy - vp.xy), 0).r;
   if (d > 0.0 && gl_FragCoord.z > d + 1e-5) discard; // behind a mesh (0: no depth to test, Material Preview)
+  if (col1.w > 0.5 && length(gl_PointCoord - 0.5) > 0.5) discard;   // dots: round
   if (look.z > 0.5) {                                 // ash (1) / debris (2): dark bits, not glowing
     vec3 c = look.z < 1.5 ? vec3(0.42, 0.40, 0.38) : vec3(0.07, 0.055, 0.045);
+    if (col0.w > 0.5) c = mix(col1.rgb, col0.rgb, heat);
     FragColor = vec4(c * look.x * look.w * min(1.0, heat * 4.0), min(1.0, heat * 4.0));
     return;
   }
-  vec3 hot = mix(vec3(1.0, 0.25, 0.03), vec3(1.0, 0.85, 0.5), heat * heat);
+  vec3 hot = col0.w > 0.5 ? mix(col1.rgb, col0.rgb, heat) : mix(vec3(1.0, 0.25, 0.03), vec3(1.0, 0.85, 0.5), heat * heat);
   FragColor = vec4(hot * (0.3 + heat) * look.x, 1.0);
 }"""
 
@@ -917,6 +928,9 @@ def shaders():
         info.push_constant("VEC4", "N")
         info.push_constant("VEC4", "vp")
         info.push_constant("VEC4", "look")
+        info.push_constant("VEC4", "col0")     # start colour, w: colour over life on
+        info.push_constant("VEC4", "col1")     # end colour, w: dots
+        info.push_constant("VEC4", "psz")      # pixels per metre at 1 m, render size (m), size random, size at end
         info.vertex_source(PART_VERT)
         info.fragment_source(PART_FRAG)
         _SHADER_CACHE["part"] = gpu.shader.create_from_info(info)
@@ -1681,7 +1695,7 @@ class LiveSim:
         D(self._run("advect_vel", samplers=[("vel", "vel")], images=[("dst", "vel2")], N=N, dt=dt, damp=0.998 * math.exp(-s.live_drag * dt), amb=amb), *g)
         on = 1.0 if s.live_emit_duration <= 0.0 or self.time < s.live_emit_duration else 0.0   # burst: emit only at the start
         D(self._run("advect_sl", samplers=[("vel", "vel2"), ("scal", "scal")], images=[("dst", "hat")], N=N, dt=dt), *g)
-        trail = "trail" in self.tex and any(ps.live_particle_trail != "NONE" for _k, ps in particle_systems(s))
+        trail = "trail" in self.tex and any(_trails(ps) for _k, ps in particle_systems(s))
         trl = (1.0 if trail else 0.0, 0.0, 0.0, 0.0)
         D(self._run("advect_scal", samplers=[("vel", "vel2"), ("scal", "scal"), ("mask", mk), ("hat", "hat"), ("solid", "solid"),
                                               ("trail", "trail" if trail else "mask")],
@@ -1704,7 +1718,7 @@ class LiveSim:
         self.tex["scal"], self.tex["scal2"] = self.tex["scal2"], self.tex["scal"]
         self._dye_step(dt, on)
         systems = particle_systems(s)
-        trails = [x for x in systems if x[1].live_particle_trail != "NONE"]
+        trails = [x for x in systems if _trails(x[1])]
         if trails:
             if "trail" not in self.tex:
                 t = gpu.types.GPUTexture(self.N, format="RGBA32F")
@@ -1742,16 +1756,24 @@ class LiveSim:
             born = min(int(self.pfrac[k]), PCOUNT)
             self.pfrac[k] -= born
             cur = self.pcursor.get(k, 0)
+            sp = ps.live_particle_spread                       # 0.5: the bias the particles always had (1.5); 1: none (every way)
+            gmode = {"NONE": 0.0, "BOX": 1.0, "HEIGHT": 2.0}[ps.live_particle_ground]
+            gz = 0.0
+            if gmode == 2.0:                                   # world height -> voxels of the box (its Z axis)
+                dom = bpy.data.objects[self.domain_name]
+                loc = dom.matrix_world.inverted() @ Vector((dom.matrix_world.translation.x, dom.matrix_world.translation.y, ps.live_particle_ground_height))
+                gz = (loc.z - self.bmin[2]) * self.Nf[2] / self.bsize[2]
             D(self._run("particles", samplers=[("vel", "vel"), ("solid", "solid"), ("pts", spts), ("svel", svel or spts)], images=[("ppos", pp), ("pvel", pv)],
                         N=N, dt=dt, time=self.time + k * 17.3, spawn=(cur, born, PCOUNT, sn),
                         motion=(ps.live_particle_follow, ps.live_particle_gravity / vmin, ps.live_particle_flutter / vmin,
                                 1.0 if s.live_follow else 0.0),
-                        birth=(ps.live_particle_speed / vmin, ps.live_particle_life, sw, 1.5),
-                        hit=(ps.live_particle_bounce, ps.live_particle_friction, 1.0 if svel else 0.0, 0.0)), PCOUNT // 64, 1, 1)
+                        birth=(ps.live_particle_speed / vmin, ps.live_particle_life, sw, 1.5 * (1.0 - sp) / max(sp, 0.02) * 1.0),
+                        hit=(ps.live_particle_bounce, ps.live_particle_friction, 1.0 if svel else 0.0, ps.live_particle_start_flow),
+                        gnd=(gmode, gz, 1.0 if ps.live_particle_collide else 0.0, 1.0 if ps.live_particle_die else 0.0)), PCOUNT // 64, 1, 1)
             self.pcursor[k] = (cur + born) % PCOUNT
-            if ps.live_particle_trail != "NONE":              # mark the voxels the particles passed, for the next step
-                a = ps.live_particle_trail_amount
-                amt = {"SMOKE": (a * 4.0, 0.0, 0.0, 0.0), "FIRE": (a, min(1.0, a), 0.0, 0.0), "HEAT": (0.0, 0.0, min(1.0, a), 0.0)}[ps.live_particle_trail]
+            if _trails(ps):                                    # mark the voxels the particles passed, for the next step
+                sm, ht, fu = ps.live_particle_trail_smoke, ps.live_particle_trail_heat, ps.live_particle_trail_fuel
+                amt = (sm * 4.0 + fu, min(1.0, fu), min(1.0, ht), 0.0)     # smoke (per second), burning fuel, heat
                 D(self._run("ptrail", samplers=[("ppos", pp), ("pvel", pv)], images=[("dst", "trail")], N=N, count=PCOUNT, dt=dt, amt=amt),
                   PCOUNT // 64, 1, 1)
         self.frame += 1
@@ -1759,18 +1781,19 @@ class LiveSim:
         self._filters(s)                                   # after the frame count: the draw sees an up-to-date key
 
     def read_particles(self, slot=0):
-        """(alive positions in world space, heat 0..1) of particle system slot"""
+        """(alive positions in world space, heat 0..1, particle id) of particle system slot"""
         pp, pv = _pkeys(slot)
         if pp not in self.tex:
-            return np.zeros((0, 3), np.float32), np.zeros(0, np.float32)
+            return np.zeros((0, 3), np.float32), np.zeros(0, np.float32), np.zeros(0, np.float32)
         P = np.frombuffer(self.tex[pp].read(), np.float32).reshape(-1, 4)
         V = np.frombuffer(self.tex[pv].read(), np.float32).reshape(-1, 4)
         alive = P[:, 3] > 0.0
+        ids = np.nonzero(alive)[0].astype(np.float32)        # the slot: the same particle keeps it while it lives
         P, V = P[alive], V[alive]
         dom = bpy.data.objects[self.domain_name]
         local = np.array(self.bmin, np.float32) + P[:, :3] / np.array(self.Nf, np.float32) * np.array(self.bsize, np.float32)
         m = np.array(dom.matrix_world, np.float32)
-        return local @ m[:3, :3].T + m[:3, 3], np.clip(P[:, 3] / np.maximum(V[:, 3], 1e-6), 0.0, 1.0).astype(np.float32)
+        return local @ m[:3, :3].T + m[:3, 3], np.clip(P[:, 3] / np.maximum(V[:, 3], 1e-6), 0.0, 1.0).astype(np.float32), ids
 
     def voxel_size(self):
         return Vector(self.bsize[i] / self.N[i] for i in range(3))
@@ -2115,24 +2138,38 @@ def _draw_sim(name, sim, dom, s, persp, cam_world, vp, dtex, mode=0.0, fdt=0.0, 
             ps.uniform_sampler("ppos", sim.tex[pp])
             ps.uniform_sampler("pvel", sim.tex[pv])
             ps.uniform_sampler("depth", dtex)
+            dots = pset.live_particle_style == "DOT"
+            ps.uniform_float("col0", (*pset.live_particle_color, 1.0 if pset.live_particle_color_mode == "CUSTOM" else 0.0))
+            ps.uniform_float("col1", (*pset.live_particle_color_end, 1.0 if dots else 0.0))
+            rv3d = bpy.context.region_data
+            pxm = rv3d.window_matrix[1][1] * vp[3] * 0.5 if rv3d else 500.0
+            ps.uniform_float("psz", (pxm, pset.live_particle_size, pset.live_particle_size_random, pset.live_particle_size_end))
             gpu.state.blend_set("ADDITIVE" if kind == 0.0 else "ALPHA")
-            gpu.state.line_width_set(2.0 if kind < 1.5 else 3.0)
-            _part_batch(ps).draw(ps)
-            gpu.state.line_width_set(1.0)
+            if dots:
+                gpu.state.program_point_size_set(True)
+                _part_batch(ps, points=True).draw(ps)
+                gpu.state.program_point_size_set(False)
+            else:
+                gpu.state.line_width_set(2.0 if kind < 1.5 else 3.0)
+                _part_batch(ps).draw(ps)
+                gpu.state.line_width_set(1.0)
         gpu.state.blend_set("NONE")
         gpu.state.depth_test_set("NONE")
 
 
-_PART = None
+_PART = {}
 
 
-def _part_batch(sh):
-    global _PART
-    if _PART is None:
-        pid = np.repeat(np.arange(PCOUNT, dtype=np.float32), 2)
-        end = np.tile(np.array([0.0, 1.0], np.float32), PCOUNT)
-        _PART = batch_for_shader(sh, "LINES", {"pid": pid, "end": end})
-    return _PART
+def _part_batch(sh, points=False):
+    """streaks: two vertices per particle (head, tail); dots: one"""
+    if points not in _PART:
+        if points:
+            _PART[True] = batch_for_shader(sh, "POINTS", {"pid": np.arange(PCOUNT, dtype=np.float32), "end": np.zeros(PCOUNT, np.float32)})
+        else:
+            pid = np.repeat(np.arange(PCOUNT, dtype=np.float32), 2)
+            end = np.tile(np.array([0.0, 1.0], np.float32), PCOUNT)
+            _PART[False] = batch_for_shader(sh, "LINES", {"pid": pid, "end": end})
+    return _PART[points]
 
 
 BAKED = {}      # baked volume object name -> _BakedView
@@ -3369,14 +3406,16 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
         return {"FINISHED"}
 
 
-def _write_ply(path, pos, heat):
-    """Binary PLY point cloud: x, y, z and a 'heat' attribute (1 = just born, 0 = burnt out)"""
+def _write_ply(path, pos, heat, ids=None):
+    """Binary PLY point cloud: x, y, z, a 'heat' attribute (1 = just born, 0 = burnt out) and 'pid' (the particle, steady over frames)"""
     if len(pos) == 0:                      # an empty file confuses importers: one invisible point
-        pos, heat = np.zeros((1, 3), np.float32), np.zeros(1, np.float32)
-    data = np.concatenate([pos.astype(np.float32), heat.astype(np.float32)[:, None]], axis=1)
+        pos, heat, ids = np.zeros((1, 3), np.float32), np.zeros(1, np.float32), np.zeros(1, np.float32)
+    if ids is None:
+        ids = np.arange(len(pos), dtype=np.float32)
+    data = np.concatenate([pos.astype(np.float32), heat.astype(np.float32)[:, None], ids.astype(np.float32)[:, None]], axis=1)
     with open(path, "wb") as f:
         f.write(f"ply\nformat binary_little_endian 1.0\nelement vertex {len(data)}\nproperty float x\nproperty float y\n"
-                f"property float z\nproperty float heat\nend_header\n".encode())
+                f"property float z\nproperty float heat\nproperty float pid\nend_header\n".encode())
         f.write(data.tobytes())
 
 
@@ -3406,6 +3445,20 @@ def _sparks_object(domain, folder, s, tag, slot=0):
     pts = N("GeometryNodeMeshToPoints")
     pts.inputs["Radius"].default_value = s.live_particle_size
     L(imp.outputs[0], pts.inputs["Mesh"])
+    if s.live_particle_size_end != 1.0 or s.live_particle_size_random > 0.0:   # radius x mix(Size At End, 1, heat) x random
+        hn = N("GeometryNodeInputNamedAttribute"); hn.data_type = "FLOAT"; hn.inputs["Name"].default_value = "heat"
+        mr = N("ShaderNodeMapRange"); mr.inputs["To Min"].default_value = s.live_particle_size * s.live_particle_size_end
+        mr.inputs["To Max"].default_value = s.live_particle_size
+        L(hn.outputs["Attribute"], mr.inputs["Value"])
+        rv = N("FunctionNodeRandomValue"); rv.data_type = "FLOAT"
+        rv.inputs["Min"].default_value, rv.inputs["Max"].default_value = 1.0 - s.live_particle_size_random, 1.0
+        pn = N("GeometryNodeInputNamedAttribute"); pn.data_type = "INT"; pn.inputs["Name"].default_value = "pid"   # steady per particle
+        L(pn.outputs["Attribute"], rv.inputs["ID"])
+        mu = N("ShaderNodeMath"); mu.operation = "MULTIPLY"
+        L(mr.outputs["Result"], mu.inputs[0]); L(rv.outputs["Value"], mu.inputs[1])
+        L(mu.outputs[0], pts.inputs["Radius"])
+        for i, n in enumerate((hn, mr, rv, mu)):
+            n.location = (i * 180, -400)
     # the importer's 'heat' reaches Cycles as 0 on point clouds: store it again as an attribute of our own
     na = N("GeometryNodeInputNamedAttribute"); na.data_type = "FLOAT"; na.inputs["Name"].default_value = "heat"
     st = N("GeometryNodeStoreNamedAttribute"); st.data_type = "FLOAT"; st.domain = "POINT"; st.inputs["Name"].default_value = "tf_heat"
@@ -3433,17 +3486,26 @@ def _sparks_material(name, s):
     nt = mat.node_tree
     nt.nodes.clear()
     N, L = nt.nodes.new, nt.links.new
+    custom = s.live_particle_color_mode == "CUSTOM"
     if s.live_particles not in PARTICLE_GLOWS:            # ash / debris: plain dark, rough bits lit by the scene
         b = N("ShaderNodeBsdfPrincipled"); out = N("ShaderNodeOutputMaterial"); out.location = (300, 0)
         c = (0.35, 0.33, 0.31) if s.live_particles == "ASH" else (0.04, 0.032, 0.026)
         b.inputs["Base Color"].default_value = (*(min(1.0, x * s.live_particle_brightness) for x in c), 1.0)
         b.inputs["Roughness"].default_value = 0.9
+        if custom:                                         # colour over life: End (heat 0) .. Start (heat 1)
+            a = N("ShaderNodeAttribute"); a.attribute_type = "GEOMETRY"; a.attribute_name = "tf_heat"; a.location = (-500, 0)
+            ramp = N("ShaderNodeValToRGB"); ramp.location = (-280, 0)
+            el = ramp.color_ramp.elements
+            el[0].color, el[1].color = (*s.live_particle_color_end, 1.0), (*s.live_particle_color, 1.0)
+            L(a.outputs["Fac"], ramp.inputs["Fac"]); L(ramp.outputs["Color"], b.inputs["Base Color"])
         L(b.outputs[0], out.inputs["Surface"])
         return mat
     a = N("ShaderNodeAttribute"); a.attribute_type = "GEOMETRY"; a.attribute_name = "tf_heat"
     ramp = N("ShaderNodeValToRGB")
     el = ramp.color_ramp.elements
     el[0].color, el[1].color = (0.6, 0.03, 0.0, 1.0), (1.0, 0.45, 0.06, 1.0)
+    if custom:
+        el[0].color, el[1].color = (*s.live_particle_color_end, 1.0), (*s.live_particle_color, 1.0)
     mul = N("ShaderNodeMath"); mul.operation = "MULTIPLY"; mul.inputs[1].default_value = 40.0 * s.live_particle_brightness
     em = N("ShaderNodeEmission"); out = N("ShaderNodeOutputMaterial")
     L(a.outputs["Fac"], ramp.inputs["Fac"]); L(a.outputs["Fac"], mul.inputs[0])
@@ -4475,19 +4537,13 @@ class TURBOFIRE_PT_live_particles(_LiveSub, bpy.types.Panel):
     bl_label = "Particles"
 
     def draw(self, context):
-        s = context.scene.turbo_fire
-        self.props = ("live_particles",) + (() if s.live_particles == "NONE" else PARTICLE_PROPS[1:])
-        super().draw(context)
+        _draw_particles(self.layout, context.scene.turbo_fire)
         for i, ps in enumerate(context.scene.turbo_fire_psystems):
             box = self.layout.box()
             row = box.row()
             row.label(text=f"Particle System {i + 2}", icon="PARTICLES")
             row.operator(TURBOFIRE_OT_live_psystem.bl_idname, text="", icon="X", emboss=False).remove = i
-            col = box.column()
-            col.use_property_split = True
-            col.use_property_decorate = False
-            for p in PARTICLE_PROPS if ps.live_particles != "NONE" else PARTICLE_PROPS[:1]:
-                col.prop(ps, p)
+            _draw_particles(box, ps)
         if len(context.scene.turbo_fire_psystems) < 3:
             self.layout.operator(TURBOFIRE_OT_live_psystem.bl_idname, text="Add Particle System", icon="ADD")
 
@@ -4672,14 +4728,38 @@ LIVE_PROPS = dict(
     live_particle_flutter=bpy.props.FloatProperty(name="Flutter", description="Random wobble (embers)", default=0.0, min=0.0, soft_max=10.0),
     live_particle_brightness=bpy.props.FloatProperty(name="Glow", default=1.0, min=0.0, soft_max=5.0,
                                                      description="How bright sparks and embers glow (ash and debris: how light they are)"),
-    live_particle_trail=bpy.props.EnumProperty(
-        name="Trail", default="NONE",
-        items=[("NONE", "None", "The particles don't change the simulation"), ("SMOKE", "Smoke", "Each particle leaves a thin line of smoke"),
-               ("FIRE", "Fire", "Each particle burns: fire and smoke along its path (burning debris)"),
-               ("HEAT", "Heat", "Each particle heats the air: it rises and glows a little")],
-        description="What the particles leave behind in the simulation (costs a little speed)"),
-    live_particle_trail_amount=bpy.props.FloatProperty(name="Trail Amount", default=1.0, min=0.0, soft_max=4.0,
-                                                       description="How much smoke, fire or heat a particle leaves"),
+    live_particle_trail_smoke=bpy.props.FloatProperty(name="Smoke Trail", default=0.0, min=0.0, soft_max=4.0,
+                                                      description="Each particle leaves a thin line of smoke (0: none). Costs a little speed"),
+    live_particle_trail_heat=bpy.props.FloatProperty(name="Heat Trail", default=0.0, min=0.0, soft_max=1.0,
+                                                     description="Each particle heats the air it passes: it rises and glows a little (0: none)"),
+    live_particle_trail_fuel=bpy.props.FloatProperty(name="Fuel Trail", default=0.0, min=0.0, soft_max=4.0,
+                                                     description="Each particle leaves burning fuel: fire and smoke along its path, like burning debris (0: none)"),
+    live_particle_spread=bpy.props.FloatProperty(name="Spread", default=0.5, min=0.0, max=1.0, subtype="FACTOR",
+                                                 description="Directions the particles are born with: 0 = straight up, 1 = every way"),
+    live_particle_start_flow=bpy.props.FloatProperty(name="Start With Flow", default=1.0, min=0.0, max=1.0, subtype="FACTOR",
+                                                     description="How much of the gas speed where a particle is born it starts with"),
+    live_particle_ground=bpy.props.EnumProperty(name="Ground", default="BOX", items=[
+        ("BOX", "Box Floor", "The particles bounce on the floor of the box"),
+        ("HEIGHT", "At Height", "The particles bounce on a ground at Ground Height (world Z)"),
+        ("NONE", "None", "No ground: the particles fall through")], description="Where the particles hit the ground"),
+    live_particle_ground_height=bpy.props.FloatProperty(name="Ground Height", default=0.0, subtype="DISTANCE", unit="LENGTH",
+                                                        description="World height of the ground the particles bounce on"),
+    live_particle_collide=bpy.props.BoolProperty(name="Collide", default=True, description="The particles bounce off colliders"),
+    live_particle_die=bpy.props.BoolProperty(name="Die On Hit", default=False, description="A particle dies when it hits the ground or a collider"),
+    live_particle_color_mode=bpy.props.EnumProperty(name="Colour", default="KIND", items=[
+        ("KIND", "Kind", "The colour of the kind: glowing sparks and embers, grey ash, dark debris"),
+        ("CUSTOM", "Over Life", "From Start Colour when born to End Colour when it dies")], description="The colour of the particles"),
+    live_particle_color=bpy.props.FloatVectorProperty(name="Start Colour", subtype="COLOR", size=3, min=0.0, soft_max=1.0, default=(1.0, 0.85, 0.5),
+                                                      description="Colour of a particle when it is born"),
+    live_particle_color_end=bpy.props.FloatVectorProperty(name="End Colour", subtype="COLOR", size=3, min=0.0, soft_max=1.0, default=(1.0, 0.2, 0.02),
+                                                          description="Colour of a particle when it dies"),
+    live_particle_style=bpy.props.EnumProperty(name="Style", default="STREAK", items=[
+        ("STREAK", "Streaks", "Short lines along the motion"), ("DOT", "Dots", "Round dots, sized by Render Size")],
+        description="How the particles are drawn in the viewport (the render always uses round points)"),
+    live_particle_size_random=bpy.props.FloatProperty(name="Size Random", default=0.0, min=0.0, max=1.0, subtype="FACTOR",
+                                                      description="Some particles are smaller, down to (1 - this) x Render Size"),
+    live_particle_size_end=bpy.props.FloatProperty(name="Size At End", default=1.0, min=0.0, soft_max=3.0,
+                                                   description="Size when the particle dies, x Render Size (it changes over its life)"),
     live_particle_bounce=bpy.props.FloatProperty(name="Bounce", default=0.35, min=0.0, max=1.0, subtype="FACTOR",
                                                  description="How much speed a particle keeps when it bounces off the ground or a collider"),
     live_particle_friction=bpy.props.FloatProperty(name="Friction", default=0.3, min=0.0, max=1.0, subtype="FACTOR",
@@ -4708,9 +4788,43 @@ LIVE_PROPS = dict(
     live_pressure_iterations=bpy.props.IntProperty(name="Pressure Iterations", description="More keeps the flow tighter, costs speed", default=30, min=4, max=200),
 )
 
-PARTICLE_PROPS = ("live_particles", "live_particle_rate", "live_particle_speed", "live_particle_life", "live_particle_follow",
-                  "live_particle_gravity", "live_particle_flutter", "live_particle_bounce", "live_particle_friction", "live_particle_trail",
-                  "live_particle_trail_amount", "live_particle_brightness", "live_particle_streak", "live_particle_size")
+PARTICLE_PROPS = ("live_particles", "live_particle_rate", "live_particle_speed", "live_particle_life", "live_particle_spread", "live_particle_start_flow",
+                  "live_particle_follow", "live_particle_gravity", "live_particle_flutter",
+                  "live_particle_ground", "live_particle_ground_height", "live_particle_collide", "live_particle_bounce", "live_particle_friction", "live_particle_die",
+                  "live_particle_trail_smoke", "live_particle_trail_heat", "live_particle_trail_fuel",
+                  "live_particle_style", "live_particle_color_mode", "live_particle_color", "live_particle_color_end", "live_particle_brightness",
+                  "live_particle_streak", "live_particle_size", "live_particle_size_random", "live_particle_size_end")
+def _trails(ps):
+    """does this particle system leave anything in the simulation"""
+    return ps.live_particles != "NONE" and (ps.live_particle_trail_smoke > 0.0 or ps.live_particle_trail_heat > 0.0 or ps.live_particle_trail_fuel > 0.0)
+
+
+PARTICLE_GROUPS = (("Spawn", ("live_particle_rate", "live_particle_speed", "live_particle_life", "live_particle_spread", "live_particle_start_flow")),
+                   ("Motion", ("live_particle_follow", "live_particle_gravity", "live_particle_flutter")),
+                   ("Collision", ("live_particle_ground", "live_particle_ground_height", "live_particle_collide", "live_particle_bounce", "live_particle_friction",
+                                  "live_particle_die")),
+                   ("Trail", ("live_particle_trail_smoke", "live_particle_trail_heat", "live_particle_trail_fuel")),
+                   ("Look", ("live_particle_style", "live_particle_color_mode", "live_particle_color", "live_particle_color_end", "live_particle_brightness",
+                             "live_particle_streak", "live_particle_size", "live_particle_size_random", "live_particle_size_end")))
+
+
+def _draw_particles(layout, ps):
+    """The settings of one particle system, in groups; settings that do nothing now are greyed out"""
+    col = layout.column()
+    col.use_property_split = True
+    col.use_property_decorate = False
+    col.prop(ps, "live_particles")
+    if ps.live_particles == "NONE":
+        return
+    off = {"live_particle_ground_height": ps.live_particle_ground != "HEIGHT",
+           "live_particle_color": ps.live_particle_color_mode != "CUSTOM", "live_particle_color_end": ps.live_particle_color_mode != "CUSTOM",
+           "live_particle_streak": ps.live_particle_style != "STREAK"}
+    for title, props in PARTICLE_GROUPS:
+        col.label(text=title)
+        for p in props:
+            row = col.row()
+            row.active = not off.get(p, False)
+            row.prop(ps, p)
 # an extra particle system: the same settings (and names) as the main one, so one code path serves both
 TurboFireParticles = type("TurboFireParticles", (bpy.types.PropertyGroup,), {"__annotations__": {k: LIVE_PROPS[k] for k in PARTICLE_PROPS}})
 
