@@ -4240,7 +4240,7 @@ PRESETS = {  # id: (category, name, description, overrides)
                                                                         live_height=5.0)),
     "THUNDERHEAD": ("CLOUD", "Thunderhead", "A dark storm tower", dict(CLOUDY, emitter="PUFFS", live_smoke_weight=0.0, live_smoke_color=(0.42, 0.44, 0.48), live_buoyancy=10.0, live_emit_duration=3.0,
                                                                     live_cooling=0.8, live_smoke_density=2.0, live_width=1.8, live_height=5.0)),
-    "STRATUS": ("CLOUD", "Stratus Layer", "A flat grey sheet", dict(CLOUDY, live_smoke_color=(0.8, 0.81, 0.83), live_buoyancy=1.0, live_emit_duration=0.0,
+    "STRATUS": ("CLOUD", "Stratus Layer", "A flat grey sheet", dict(CLOUDY, emitter="SHEET", live_smoke_color=(0.8, 0.81, 0.83), live_buoyancy=1.0, live_emit_duration=0.0,
                                                                   live_wind=(0.6, 0.0, 0.0), live_smoke_amount=2.0, live_width=3.0, live_height=1.2)),
     "CIRRUS": ("CLOUD", "Cirrus Cloud", "Thin wisps stretched by the wind", dict(CLOUDY, emitter="SHEET", live_buoyancy=2.0, live_emit_duration=0.0, live_smoke_amount=1.2,
                                                                                live_smoke_density=0.5, live_wind=(2.5, 0.0, 0.0), live_turbulence=3.0, live_turbulence_size=6.0,
