@@ -101,10 +101,15 @@ def _content_bounds(sim, s):
     return xs[0] / n[0], zs[0] / n[2], (xs[-1] + 1) / n[0], (zs[-1] + 1) / n[2]
 
 
-def _render(name, sim, dom, s, persp, cam_world, w, h, mode=0.0, fdt=0.0, particles=True):
+def _render(name, sim, dom, s, persp, cam_world, w, h, mode=0.0, fdt=0.0, particles=True, scene_depth=None):
+    """scene_depth (h, w) window depth 0..1 of solid things (1 = nothing): the fire stops there"""
     ofs = gpu.types.GPUOffScreen(w, h, format="RGBA32F")
-    depth = gpu.types.GPUTexture((w, h), format="R32F")
-    depth.clear(format="FLOAT", value=(1.0,))
+    if scene_depth is None:
+        depth = gpu.types.GPUTexture((w, h), format="R32F")
+        depth.clear(format="FLOAT", value=(1.0,))
+    else:
+        depth = gpu.types.GPUTexture((w, h), format="R32F",
+                                     data=gpu.types.Buffer("FLOAT", w * h, np.ascontiguousarray(scene_depth, np.float32).ravel().tolist()))
     with ofs.bind():
         fb = gpu.state.active_framebuffer_get()
         fb.clear(color=(0.0, 0.0, 0.0, 0.0))

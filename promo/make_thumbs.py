@@ -97,6 +97,34 @@ def tone_curve(v, mid=CURVE):
     return np.clip(np.where(v < a, lo, hi), 0.0, 1.0)
 
 
+def ball(w, h, persp, centre, radius):
+    """Ray-trace a ball (the emitter): window depth 0..1 (1 = miss) and a dark shade, like the black emitter in the viewport"""
+    M = np.array(persp, np.float64)
+    Mi = np.linalg.inv(M)
+    xs = (np.arange(w) + 0.5) / w * 2 - 1
+    ys = (np.arange(h) + 0.5) / h * 2 - 1
+    X, Y = np.meshgrid(xs, ys)
+    def unproject(z):
+        P = np.stack([X, Y, np.full_like(X, z), np.ones_like(X)], -1) @ Mi.T
+        return P[..., :3] / P[..., 3:4]
+    o, f = unproject(-1.0), unproject(1.0)
+    d = f - o
+    d /= np.linalg.norm(d, axis=-1, keepdims=True)
+    oc = o - np.array(centre)
+    b = (oc * d).sum(-1)
+    c = (oc * oc).sum(-1) - radius * radius
+    disc = b * b - c
+    hit = disc > 0
+    t = -b - np.sqrt(np.where(hit, disc, 0.0))
+    P = o + d * t[..., None]
+    clip = np.concatenate([P, np.ones(P.shape[:2] + (1,))], -1) @ M.T
+    depth = np.where(hit, clip[..., 2] / clip[..., 3] * 0.5 + 0.5, 1.0)
+    n = (P - np.array(centre)) / radius
+    ndl = np.clip((n * np.array((0.45, -0.55, 0.7)) / np.linalg.norm((0.45, -0.55, 0.7))).sum(-1), 0, 1)
+    shade = (0.012 + 0.03 * ndl)[..., None] * np.ones(3)
+    return depth.astype(np.float32), hit, shade.astype(np.float32)
+
+
 def background(w, h, persp, floor_z, light=False):
     """A dark (light: mid grey) gradient with a vignette and a faint floor grid (0.25 m) seen through the same camera"""
     yy = np.linspace(0, 1, h)[:, None]
@@ -186,9 +214,18 @@ def main():
                 lo, hi = c - h, c + h
             persp, eye = view_34(lo, hi)
             W = SIZE * SS
-            px = sprites._render(dom.name, sim, dom, s, persp, eye, W, W)
+            hit = None
+            if cat == "MAGIC" and shape == "OWN" and not _over.get("emitter"):   # show the black ball the fire comes from
+                em = bpy.data.objects.get(dom.get("emitters", [""])[0])
+                bb = [em.matrix_world @ Vector(v) for v in em.bound_box]
+                lo_e, hi_e = Vector([min(v[i] for v in bb) for i in range(3)]), Vector([max(v[i] for v in bb) for i in range(3)])
+                zd, hit, shade = ball(W, W, persp, tuple((lo_e + hi_e) / 2), max(hi_e - lo_e) / 2)
+            px = sprites._render(dom.name, sim, dom, s, persp, eye, W, W, scene_depth=zd if hit is not None else None)
             floor = min(c[2] for c in (dom.matrix_world @ Vector(v) for v in dom.bound_box)) if shape == "DOWN" else 0.0
-            px[..., :3] += background(W, W, persp, floor, key in LIGHT) * (1.0 - px[..., 3:4])   # the colours are premultiplied
+            base = background(W, W, persp, floor, key in LIGHT)
+            if hit is not None:
+                base = np.where(hit[..., None], shade, base)
+            px[..., :3] += base * (1.0 - px[..., 3:4])   # the colours are premultiplied
             px[..., 3] = 1.0
             px = px.reshape(SIZE, SS, SIZE, SS, 4).mean(axis=(1, 3))
             if RAW:
