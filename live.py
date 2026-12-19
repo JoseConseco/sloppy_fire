@@ -782,9 +782,10 @@ struct TFView {
   vec4 look;       // brightness, smoke density, depth range 0..1, light intensity
   vec4 tint;       // flame colour
   vec4 flm;        // x: flame colour from (0 flame, 1 temperature), y: flame opacity per voxel
+  vec4 dorg;       // xy: where the depth texture starts in the viewport (it covers only the fire's part of the screen)
 };
 """
-VIEW_FIELDS = ("smk", "lgt", "rmp", "vp", "cam", "N", "look", "tint", "flm")
+VIEW_FIELDS = ("smk", "lgt", "rmp", "vp", "cam", "N", "look", "tint", "flm", "dorg")
 DRAW_FRAG = """
 // ray-march the scalar grid; cam = camera position in the box's [0,1] space
 vec3 fire(float f) {
@@ -833,7 +834,8 @@ void main(){
   float tf = min(min(tf3.x, tf3.y), tf3.z);
   // stop at the scene depth (meshes in front of / inside the fire hide what is behind them)
   vec2 ndc = (gl_FragCoord.xy - vp.xy) / vp.zw * 2.0 - 1.0;
-  float d = texelFetch(depth, ivec2(gl_FragCoord.xy - vp.xy), 0).r;
+  ivec2 dp = ivec2(gl_FragCoord.xy - vp.xy - dorg.xy);
+  float d = all(greaterThanEqual(dp, ivec2(0))) && all(lessThan(dp, textureSize(depth, 0))) ? texelFetch(depth, dp, 0).r : 1.0;
   if (d < 1.0 && d > 0.0) {                  // 0: no depth to test against (Material Preview gives none)
     vec4 hp = imvp * vec4(ndc, look.z > 0.5 ? d : d * 2.0 - 1.0, 1.0);
     tf = min(tf, dot(hp.xyz / hp.w - ro, rd));
@@ -2139,14 +2141,26 @@ def draw():
     view_inv = rv3d.view_matrix.inverted()
     vp = gpu.state.viewport_get()
     fb = gpu.state.active_framebuffer_get()
-    dbuf = fb.read_depth(*vp)   # scene depth, read back once per redraw
-    dtex = gpu.types.GPUTexture((vp[2], vp[3]), format="R32F", data=gpu.types.Buffer("FLOAT", vp[2] * vp[3], dbuf))
-    for name, sim in list(SIMS.items()):
-        dom = bpy.data.objects.get(name)
-        if dom is None or not dom.visible_get():
-            continue
+    live = [(name, sim, dom) for name, sim in list(SIMS.items()) if (dom := bpy.data.objects.get(name)) is not None and dom.visible_get()]
+    # scene depth, read back once per redraw: only the part of the screen the boxes cover (the read-back is the cost).
+    # Sparks fly out of the box and baked volumes have no box mesh: the whole viewport then
+    x0, y0, x1, y1 = 0, 0, vp[2], vp[3]
+    if not vols and not any(particle_systems(sc.turbo_fire)) and live:
+        P = rv3d.perspective_matrix
+        cs = [P @ (dom.matrix_world @ Vector(c)).to_4d() for _n, _s, dom in live for c in dom.bound_box]
+        if all(c.w > 1e-4 for c in cs):                       # (a corner behind the eye: no simple rectangle)
+            xs = [(c.x / c.w * 0.5 + 0.5) * vp[2] for c in cs]
+            ys = [(c.y / c.w * 0.5 + 0.5) * vp[3] for c in cs]
+            x0, y0 = max(0, int(min(xs)) - 2), max(0, int(min(ys)) - 2)
+            x1, y1 = min(vp[2], int(max(xs)) + 3), min(vp[3], int(max(ys)) + 3)
+    if x1 <= x0 or y1 <= y0:                                  # off screen
+        x0, y0, x1, y1 = 0, 0, 1, 1
+    dbuf = fb.read_depth(vp[0] + x0, vp[1] + y0, x1 - x0, y1 - y0)
+    dtex = gpu.types.GPUTexture((x1 - x0, y1 - y0), format="R32F", data=gpu.types.Buffer("FLOAT", (x1 - x0) * (y1 - y0), dbuf))
+    dorg = (float(x0), float(y0))
+    for name, sim, dom in live:
         cam_world = view_inv.translation if rv3d.is_perspective else view_inv.translation + view_inv.to_3x3() @ Vector((0, 0, 1e4))
-        _draw_sim(name, sim, dom, bpy.context.scene.turbo_fire, rv3d.perspective_matrix, cam_world, vp, dtex)
+        _draw_sim(name, sim, dom, bpy.context.scene.turbo_fire, rv3d.perspective_matrix, cam_world, vp, dtex, dorg=dorg)
     for vol in vols:                    # baked playback
         if vol.hide_viewport or vol.data.get(LIVE_TAG + "_none"):
             continue
@@ -2162,9 +2176,9 @@ def draw():
         _draw_sim(vol.name, bv, vol, sc.turbo_fire, rv3d.perspective_matrix, cam_world, vp, dtex, particles=False)
 
 
-def _draw_sim(name, sim, dom, s, persp, cam_world, vp, dtex, mode=0.0, fdt=0.0, particles=True):
+def _draw_sim(name, sim, dom, s, persp, cam_world, vp, dtex, mode=0.0, fdt=0.0, particles=True, dorg=(0.0, 0.0)):
     """Draw one fire into the bound framebuffer: persp = projection @ view, cam_world = the eye (far away for orthographic)"""
-    if True:
+    if True:   # (kept: the block below is indented)
         sh = shaders()["draw"]
         box = _box(dom, sim)  # [0,1]^3 -> world
         cam = box.inverted() @ cam_world
@@ -2175,7 +2189,8 @@ def _draw_sim(name, sim, dom, s, persp, cam_world, vp, dtex, mode=0.0, fdt=0.0, 
         view = dict(vp=tuple(float(v) for v in vp), cam=(*cam, 1.0), N=(*sim.Nf, max(sim.Nf)),
                     look=(s.live_brightness, s.live_smoke_density, DEPTH_ZERO_TO_ONE, 1.0 if mode > 3.5 else s.live_light_intensity),
                     tint=(*s.live_flame_color, 1.0),
-                    flm=(1.0 if s.live_flame_source == "TEMPERATURE" else 0.0, 0.3 * max(sim.Nf) / 256.0, 0.0, 0.0))
+                    flm=(1.0 if s.live_flame_source == "TEMPERATURE" else 0.0, 0.3 * max(sim.Nf) / 256.0, 0.0, 0.0),
+                    dorg=(dorg[0], dorg[1], 0.0, 0.0))
         fkey = (sim.frame, _filter_key(s))
         if getattr(sim, "filter_key", None) != fkey:         # filters changed while paused, or a new baked frame
             sim._filters(s)
