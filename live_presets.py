@@ -41,7 +41,7 @@ LOOK_BASE = dict(live_flame_source="TEMPERATURE", live_white_core=0.3, live_shad
                  live_glow_strength=1.0, live_glow_radius=6.0, live_glow_detail=0.3,
                  live_flame_mode="COLOR", live_smoke_mode="FLAT", live_ramp_start=0.1, live_ramp_end=1.0, live_toon=0,
                  live_density_contrast=0.0, live_transmit=0.0, live_emission_mask="NONE",
-                 live_smoke_ramp_end=1.0)
+                 live_smoke_ramp_end=1.0, live_flame_ramp_curve=0.0, live_smoke_ramp_curve=0.0)
 LOOKS = {  # id: (name, description, settings (the rest from LOOK_BASE), flame ramp, smoke ramp)
     "DEFAULT": ("Default", "Balanced shading and a soft inner glow", {}, None, None),
     "NIGHT": ("Night", "Dark shadows; the fire lights its smoke strongly",

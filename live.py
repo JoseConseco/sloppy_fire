@@ -1402,7 +1402,8 @@ def _draw_sim(name, sim, dom, s, persp, cam_world, vp, dtex, mode=0.0, fdt=0.0, 
     view = dict(vp=tuple(float(v) for v in vp), cam=(*cam, 1.0), N=(*sim.Nf, max(sim.Nf)),
                 look=(s.live_brightness, s.live_smoke_density, DEPTH_ZERO_TO_ONE, 1.0 if mode > 3.5 else s.live_light_intensity),
                 tint=(*s.live_flame_color, 1.0),
-                flm=(1.0 if s.live_flame_source == "TEMPERATURE" else 0.0, 0.3 * max(sim.Nf) / 256.0, 0.0, 0.0),
+                flm=(1.0 if s.live_flame_source == "TEMPERATURE" else 0.0, 0.3 * max(sim.Nf) / 256.0, s.live_flame_ramp_curve,
+                     s.live_smoke_ramp_curve),
                 dorg=(dorg[0], dorg[1], 0.0, 0.0))
     fkey = (sim.frame, _filter_key(s))
     if sim.filter_key != fkey:         # filters changed while paused, or a new baked frame
@@ -3154,6 +3155,25 @@ def _live_material(name, s, voxel, dyed=False):
         a = N("ShaderNodeAttribute"); a.attribute_type = "GEOMETRY"; a.attribute_name = nm; a.location = (-700, y)
         return a.outputs["Fac"]
 
+    def curve(x, c, y):
+        """The ramp curve of the viewport (Schlick's bias): x / ((1/a - 2)(1 - x) + 1), a = c/2 + 1/2; nothing at c = 0"""
+        if abs(c) < 1e-4:
+            return x
+        a = min(max(c * 0.5 + 0.5, 0.02), 0.98)
+        def M(op, i0, i1, dx):
+            m = N("ShaderNodeMath"); m.operation = op; m.location = (-450 + dx, y + 120); m.use_clamp = op == "DIVIDE"
+            for sock, v in ((m.inputs[0], i0), (m.inputs[1], i1)):
+                if isinstance(v, float):
+                    sock.default_value = v
+                else:
+                    L(v, sock)
+            return m.outputs[0]
+        cl = N("ShaderNodeClamp"); cl.location = (-560, y + 120); L(x, cl.inputs["Value"]); x = cl.outputs[0]
+        den = M("ADD", M("MULTIPLY", M("SUBTRACT", 1.0, x, 0), 1.0 / a - 2.0, 60), 1.0, 120)
+        out = M("DIVIDE", x, den, 180)
+        out.node.name = out.node.label = "TF Ramp Curve"
+        return out
+
     heat, flame = attr("temperature", -100), attr("flame", -400)
     ramp = N("ShaderNodeValToRGB"); ramp.location = (-250, 0)
     ramp.name = ramp.label = "TF Flame Color"
@@ -3162,25 +3182,25 @@ def _live_material(name, s, voxel, dyed=False):
         _copy_ramp(rn[0], ramp.color_ramp, deepen=2.0)                         # deeper: AgX pales bright saturated colours
         mr = N("ShaderNodeMapRange"); mr.location = (-450, 0)
         mr.inputs["From Min"].default_value, mr.inputs["From Max"].default_value = s.live_ramp_start, s.live_ramp_end
-        L(heat, mr.inputs["Value"]); L(mr.outputs["Result"], ramp.inputs["Fac"])
+        L(heat, mr.inputs["Value"]); L(curve(mr.outputs["Result"], s.live_flame_ramp_curve, -350), ramp.inputs["Fac"])
     else:
         c = s.live_flame_color
         el = ramp.color_ramp.elements
         el[0].position, el[0].color = 0.15, (*[0.5 * x ** 3 for x in c], 1.0)    # cooling gas: dark, deep
         el[1].position, el[1].color = 1.0, (*[x ** 1.1 for x in c], 1.0)         # hottest: the flame colour
         mid = el.new(0.55); mid.color = (*[x ** 2.2 for x in c], 1.0)
-        L(heat, ramp.inputs["Fac"])
+        L(curve(heat, s.live_flame_ramp_curve, -350), ramp.inputs["Fac"])
     sr = None
     if rn and s.live_smoke_mode != "FLAT":                                     # smoke coloured by temperature or density
         sr = N("ShaderNodeValToRGB"); sr.location = (-250, 300)
         sr.name = sr.label = "TF Smoke Color"
         _copy_ramp(rn[1], sr.color_ramp)
         if s.live_smoke_mode == "TEMPERATURE":
-            L(heat, sr.inputs["Fac"])
+            L(curve(heat, s.live_smoke_ramp_curve, 350), sr.inputs["Fac"])
         else:                                                                  # density 0 .. Density at Ramp End -> the ramp
             sm = N("ShaderNodeMapRange"); sm.location = (-450, 300); sm.name = sm.label = "TF Smoke Ramp Range"
             sm.inputs["From Max"].default_value = s.live_smoke_ramp_end
-            L(attr("density", 300), sm.inputs["Value"]); L(sm.outputs["Result"], sr.inputs["Fac"])
+            L(attr("density", 300), sm.inputs["Value"]); L(curve(sm.outputs["Result"], s.live_smoke_ramp_curve, 350), sr.inputs["Fac"])
         L(sr.outputs["Color"], vol.inputs["Color"])
     if s.live_density_contrast > 0.0:            # crisp smoke: density x (d / (d + 0.15))^(3 contrast), as in the viewport
         d = attr("density", 700)
@@ -3323,7 +3343,7 @@ def _preview_name(domain_name):
     return domain_name.replace("_LiveFire", "") + "_Preview"
 
 
-_MATERIAL_PROPS = ("live_smoke_density", "live_smoke_color", "live_flame_color", "live_flame_mode", "live_smoke_mode", "live_smoke_ramp_end", "live_ramp_start",
+_MATERIAL_PROPS = ("live_smoke_density", "live_smoke_color", "live_flame_color", "live_flame_mode", "live_smoke_mode", "live_smoke_ramp_end", "live_flame_ramp_curve", "live_smoke_ramp_curve", "live_ramp_start",
                    "live_ramp_end", "live_glow", "live_glow_strength", "live_brightness", "live_density_contrast", "live_emission_mask",
                    "live_emission_mask_amount", "live_transmit", "live_transmit_color")
 
@@ -4107,6 +4127,7 @@ class TURBOFIRE_PT_live_look(_LiveSub, bpy.types.Panel):
             col.prop(s, "live_ramp_end")
         else:
             col.prop(s, "live_flame_color")
+        col.prop(s, "live_flame_ramp_curve", slider=True)
         col.prop(s, "live_flame_source")
         col.prop(s, "live_brightness")
         col.prop(s, "live_white_core")
@@ -4117,6 +4138,7 @@ class TURBOFIRE_PT_live_look(_LiveSub, bpy.types.Panel):
             col.template_color_ramp(bpy.data.node_groups[RAMP_GROUP].nodes["smoke"], "color_ramp", expand=True)
             if s.live_smoke_mode == "DENSITY":
                 col.prop(s, "live_smoke_ramp_end")
+            col.prop(s, "live_smoke_ramp_curve", slider=True)
         else:
             col.prop(s, "live_smoke_color")
         col.prop(s, "live_smoke_density")
@@ -4333,6 +4355,14 @@ LIVE_PROPS = dict(
                                            ("DENSITY", "Density", "Colour the smoke by its thickness with a colour ramp. The ramp's alpha "
                                             "sets the opacity: e.g. thin wisps gone, dense cores solid")],
                                            default="FLAT", update=_ensure_ramps),
+    live_flame_ramp_curve=bpy.props.FloatProperty(
+        name="Flame Curve", default=0.0, min=-1.0, max=1.0,
+        description="Bends the flame colours (the ramp, or the Flame Color gradient). 0: straight. Above 0: more of the fire takes the hot "
+                    "colours (fuller, brighter flames). Below 0: more takes the cool, dark ones (only the hottest core bright)"),
+    live_smoke_ramp_curve=bpy.props.FloatProperty(
+        name="Ramp Curve", default=0.0, min=-1.0, max=1.0,
+        description="Bends the smoke ramp. 0: straight. Above 0: thin (or cool) smoke moves along the ramp sooner: more of the ramp's "
+                    "colours and alpha in the common, thin smoke. Below 0: only the densest (or hottest) smoke reaches the right end"),
     live_smoke_ramp_end=bpy.props.FloatProperty(
         name="Density at Ramp End", default=1.0, min=0.005, max=4.0, soft_max=1.0, precision=3, step=1,
         description="The smoke density at the right end of the smoke ramp (Density coloring). Fire smoke is thin (often below 0.1): "

@@ -864,7 +864,7 @@ struct TFView {
   vec4 N;          // grid size, w: its longest side
   vec4 look;       // brightness, smoke density, depth range 0..1, light intensity
   vec4 tint;       // flame colour
-  vec4 flm;        // x: flame colour from (0 flame, 1 temperature), y: flame opacity per voxel
+  vec4 flm;        // x: flame colour from (0 flame, 1 temperature), y: flame opacity per voxel, z / w: flame / smoke ramp curve
   vec4 dorg;       // xy: where the depth texture starts in the viewport (it covers only the fire's part of the screen)
 };
 """
@@ -900,6 +900,8 @@ float edge(vec3 p) {
   float d = min(min(min(p.x, 1.0 - p.x), min(p.y, 1.0 - p.y)), 1.0 - p.z);
   return smoothstep(0.0, U.misc.y, d);
 }
+// ramp curve: c in -1..1 bends the ramp's input, 0 = straight, > 0 bows it up (like x^0.5), < 0 down (like x^2) - Schlick's bias
+float rcurve(float x, float c) { float a = clamp(c * 0.5 + 0.5, 0.02, 0.98); return x / ((1.0 / a - 2.0) * (1.0 - x) + 1.0); }
 vec3 glowc() { return rmp.w > 0.5 ? texture(ramps, vec2(mix(rmp.x, rmp.y, 0.75), 0.25)).rgb * 1.6 : fire(0.75); }
 void main(){
   vec3 ro = cam.xyz;
@@ -936,7 +938,7 @@ void main(){
     float sigma = s.x * look.y;
     if (U.fx.x > 0.0) sigma *= pow(s.x / (s.x + 0.15), U.fx.x * 3.0);           // density contrast: thin smoke fades, crisp surfaces
     // smoke ramp: by temperature (rmp.z 1) or by density over 0 .. Density at Ramp End (rmp.z = 2 + that density)
-    vec4 sr = rmp.z > 0.5 ? texture(ramps, vec2(clamp(rmp.z < 1.5 ? s.y : s.x / max(rmp.z - 2.0, 1e-3), 0.0, 1.0), 0.75)) : vec4(1.0);
+    vec4 sr = rmp.z > 0.5 ? texture(ramps, vec2(rcurve(clamp(rmp.z < 1.5 ? s.y : s.x / max(rmp.z - 2.0, 1e-3), 0.0, 1.0), flm.w), 0.75)) : vec4(1.0);
     sigma *= sr.a;                                                              // the smoke ramp's alpha: opacity along it (1 = as before)
     float a = 1.0 - exp(-sigma * sv);
     vec3 P = ro + rd * t;
@@ -964,9 +966,9 @@ void main(){
     }
     // colour: from the temperature (gas that cooled on its way up turns red) or from the flame amount (classic)
     float f = flm.x > 0.5 ? clamp((s.y - 0.3) * 1.3, 0.0, 1.0) : min(s.w * 0.8 + s.y * 0.3, 1.0);
-    vec3 fc = fire(f);
+    vec3 fc = fire(rcurve(f, flm.z));                                           // Flame Curve (Color mode; the ramp bends its own)
     if (rmp.w > 0.5) {
-      vec4 rc = texture(ramps, vec2(clamp((f - rmp.x) / max(rmp.y - rmp.x, 1e-3), 0.0, 1.0), 0.25));
+      vec4 rc = texture(ramps, vec2(rcurve(clamp((f - rmp.x) / max(rmp.y - rmp.x, 1e-3), 0.0, 1.0), flm.z), 0.25));
       fc = rc.rgb * rc.a * 1.6;
     }
     // temperature mode: flames glow and hide what is behind them (you see the front tongues, not all of them added up)
