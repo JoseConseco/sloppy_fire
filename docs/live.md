@@ -20,8 +20,8 @@ The live mode simulates fire, smoke and sparks on your graphics card, right in t
 
 ## The panel
 
-![The sidebar with the Emitters, Look and Particles panels open](./img/tf_panels.jpg)
-*Under the buttons are the panels `Simulation`, `Emitters, Forces & Colliders`, `Look`, `Particles`, `Advanced` and `Sprite Export`. Here three of them are open.*
+![The sidebar with the Simulation, Emitters, Look and Particles panels open](./img/tf_panels.jpg)
+*Under the buttons are the panels `Simulation`, `Emitters, Forces & Colliders`, `Look`, `Particles`, `Advanced` and `Sprite Export`. Here four of them are open, one at a time.*
 
 | Button | What it does |
 | --- | --- |
@@ -71,6 +71,9 @@ What comes out of the emitters.
 | Noise Size | Size of those patches. Larger gives bigger tongues of fire. |
 | Noise Speed | How fast the patches move. 0: they stand still. |
 
+<video style="width:100%;max-width:680px" autoplay muted loop playsinline preload="metadata" poster="video/tf_solid_poster.jpg" src="video/tf_solid.mp4"></video>
+*`Cigarette Smoke` uses `Solid Emitters`: the smoke flows up around the hot tip, meets above it and narrows into a thin stream.*
+
 #### Timing
 
 Closed at first. Its header shows `Emit For`, so you see at once whether the emitters burn all the time.
@@ -82,6 +85,9 @@ Closed at first. Its header shows `Emit For`, so you see at once whether the emi
 | Burst Gap | Seconds from one burst to the next. |
 | Burst Random | Each burst comes a little earlier or later, and is stronger or weaker. The same every time you play. |
 
+<video style="width:100%;max-width:920px" autoplay muted loop playsinline preload="metadata" poster="video/tf_bursts_poster.jpg" src="video/tf_bursts.mp4"></video>
+*`Cook-Off`: `Emit For` 0.08 s with 7 `Bursts`, 0.6 s apart, with `Burst Random` 1: each burst comes a little earlier or later, stronger or weaker.*
+
 #### Combustion
 
 How the fuel burns.
@@ -92,6 +98,9 @@ How the fuel burns.
 | Flame Life | How long a flame keeps glowing after its fuel has burnt. Longer gives taller tongues. |
 | Cooling | How fast the gas cools. More cooling gives shorter flames. |
 | Expansion | Burning gas pushes outwards, like a fireball. Use 0 for a normal fire. |
+
+<video style="width:100%;max-width:1260px" autoplay muted loop playsinline preload="metadata" poster="video/tf_expansion_poster.jpg" src="video/tf_expansion.mp4"></video>
+*`Cumulus Cloud`: a short burst of gas with `Expansion` 2 swells into billows and stays where it is.*
 
 #### Motion
 
@@ -245,6 +254,9 @@ Every field in the scene moves the fire. To choose which ones, put them in a col
 *The same fire with no field, and with a `Wind`, a `Vortex` and a `Turbulence` field.*
 
 **Presets with their own forces.** Some presets bring forces with them: `Magic Portal`, `Standing Portal`, `Summoning Circle` and `Ring of Fire` a `Ring Force`, `Arcane Vortex` a strong `Ring Force` above its ring that rolls the flames outward and back over the top (a burning smoke ring), `Fire Tornado`, `Tornado` and `Dust Devil` a `Vortex` field and a `Line Force` up the middle that pulls the column together and lifts it to the top of the box. They are made at the first emitter and are parented to it, so they move with it. Another preset replaces them, and `Remove` deletes them with the fire. If Turbo Fire made the emitter itself, picking another preset also gives the emitter the shape that preset wants. Your own emitters are never changed. With nothing selected, these presets also make an emitter of the right shape (a ring for the portal and the ring of fire, an upright ring for `Standing Portal`, a ring floating in the air for `Arcane Vortex`, a floating ball for `Energy Orb`, a flat disc for the tornadoes, a cluster of balls for `TNT`, `Cook-Off`, `Pyroclastic Flow` and `Grain Dust Blast`, a group of puffs with a flat base for the puffy clouds, a small glowing tip for `Cigarette Smoke` and `Incense`, and a raised bowl for `Dry Ice Fog`).
+
+<video style="width:100%;max-width:1280px" autoplay muted loop playsinline preload="metadata" poster="video/tf_preset_forces_poster.jpg" src="video/tf_preset_forces.mp4"></video>
+*`Fire Tornado` (a `Vortex` field and a `Line Force`) and `Magic Portal` (a `Ring Force`) with the forces they bring.*
 
 <video style="width:100%;max-width:1280px" autoplay muted loop playsinline preload="metadata" poster="video/tf_dry_ice_poster.jpg" src="video/tf_dry_ice.mp4"></video>
 
@@ -471,6 +483,9 @@ Keyframes and modifiers also work on force objects (`Strength`, `Flow`) and on B
 | Seamless Loop | The bake loops: it simulates `Loop Blend` frames past the last frame and blends them into the first frames, so the last frame flows into the first. For game effects and backgrounds. Only the bake loops, not the live preview. Particles do not blend. |
 | Loop Blend | Frames over which the end blends into the start. Longer gives a softer seam. The blend takes at most half of the frame range. |
 | Status Line | The line at the bottom left of the 3D View: playing or paused, the step and how long one step takes. |
+
+<video style="width:100%;max-width:660px" autoplay muted loop playsinline preload="metadata" poster="video/tf_loop_poster.jpg" src="video/tf_loop.mp4"></video>
+*A bonfire baked with `Seamless Loop` (frames 101 to 148, `Loop Blend` 12), played three times: the last frame flows into the first. The sparks do not loop.*
 
 ## Baking
 

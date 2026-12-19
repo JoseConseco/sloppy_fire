@@ -78,8 +78,8 @@ def tf_start():
 
 def tf_picker():
     """a click on the preset picture: the gallery of the category"""
-    im = raw("gs_picker", (640, 60, 1568, 560))
-    save(im, "tf_picker", 928)
+    im = raw("gs_picker", (1150, 60, 1890, 580))        # window 1920 x 1052, sidebar widened to ~370 px
+    save(im, "tf_picker", 740)
 
 
 def tf_handles():
@@ -106,12 +106,10 @@ def panel(name, crop_h):
 
 
 def tf_panels():
-    """the sidebar with one sub-panel open at a time (opened by clicks): Emitters, Forces & Colliders | Look | Particles"""
-    part = panel("panel_particles", 845)
-    cut = 832                                                # under Sprite Export: hide the header of a panel the add-on no longer has
-    part.paste(part.getpixel((4, cut - 4)), (0, cut, part.width, part.height))
-    tiles = [panel("panel_emitters", 845), panel("panel_look", 845), part]
-    save(grid(tiles, 3, gap=10), "tf_panels")
+    """the sidebar (widened to ~370 px, window 1920 x 1052) with one sub-panel open at a time, opened by clicks:
+    raw panel_sim | panel_emitters | panel_look | panel_particles"""
+    tiles = [raw(n, (1508, 80, 1884, 1040)) for n in ("panel_sim", "panel_emitters", "panel_look", "panel_particles")]
+    save(grid(tiles, 4, gap=10), "tf_panels")
 
 
 def tf_sprites():
