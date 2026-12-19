@@ -130,7 +130,7 @@ def tf_sprites():
     save(grid(tiles, 5), "tf_sprites")
 
 
-ALL = [tf_start, tf_picker, tf_handles, tf_filters, tf_lights,
+ALL = [tf_start, tf_picker, tf_handles, tf_filters,  # tf_lights: now a video (promo/docs_media/scripts/rec_lights.py)
        tf_panels, tf_sprites]
 
 if __name__ == "__main__":

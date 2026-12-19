@@ -243,7 +243,7 @@ A look changes only the settings below. It does not change the simulation, and t
 The Look panel lists the emitters under `Smoke Colour per Emitter`. Tick an emitter and pick a colour: its smoke takes on that colour. Where two coloured plumes meet, the colours mix. Smoke from emitters you don't tick has the normal `Smoke Color`.
 
 <video style="width:100%;max-width:1280px" autoplay muted loop playsinline preload="metadata" poster="video/tf_dye_poster.jpg" src="video/tf_dye.mp4"></video>
-*Three spheres with their own smoke colour, turning around a parent empty. Where the plumes meet, the colours mix.*
+*Three spheres with their own smoke colour, turning around a parent empty, slowly at first and then faster. Where the plumes meet, the colours mix.*
 
 The bake keeps the colours, in the grids `dye` and `dye_weight`. In Cycles, more `Volume Bounces` (Render > Light Paths) make coloured smoke brighter.
 
@@ -259,8 +259,8 @@ With `Scene Lights` on (the default), the lamps of your scene light the smoke in
 
 When the scene has no visible lamp, or `Scene Lights` is off, a white key light from `Light Direction` lights the smoke. Then the panel shows `Add Render Sun`: it adds a sun lamp that shines from `Light Direction`, so the render is lit like the viewport.
 
-![White smoke without and with two coloured scene lamps](./img/tf_lights.jpg)
-*A blue and an orange point lamp light the smoke when `Scene Lights` is on.*
+<video style="width:100%;max-width:1206px" autoplay muted loop playsinline preload="metadata" poster="video/tf_lights_poster.jpg" src="video/tf_lights.mp4"></video>
+*A blue and an orange point lamp circle the smoke. With `Scene Lights` on, the smoke takes their colours and its lit side follows them.*
 
 The direction, the falloff and the colours match a render. The brightness is close, but not the same: use `Scene Light Gain` to match it by eye. This works in every shading mode, at the full speed of the simulation.
 

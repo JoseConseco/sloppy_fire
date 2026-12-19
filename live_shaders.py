@@ -945,7 +945,7 @@ void main(){
     if (rmp.z > 0.5) base = texture(ramps, vec2(clamp(rmp.z < 1.5 ? s.y : s.x, 0.0, 1.0), 0.75)).rgb;
     if (U.misc.z > 0.5) {                                                       // coloured smoke from the emitters
       vec4 dy = texture(dye, P);
-      base = mix(base, dy.rgb / max(dy.a, 1e-4), clamp(dy.a, 0.0, 1.0));
+      base = mix(base, dy.rgb / max(dy.a, 1e-4), smoothstep(0.0, 0.35, dy.a));   // (the weight thins at the edges by blur alone)
     }
     if (U.misc.w > 3.5) base = vec3(1.0);
     vec3 smoke = base * sh * a;
