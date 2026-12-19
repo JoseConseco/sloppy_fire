@@ -697,7 +697,8 @@ void main(){
     # sparks and embers: one invocation per particle; ppos = (position in voxels, life left), pvel = (velocity, full life)
     "particles": dict(
         samplers=[("vel", "FLOAT_3D"), ("solid", "FLOAT_3D"), ("pts", "FLOAT_2D"), ("svel", "FLOAT_2D")],
-        images=[("ppos", "RGBA32F", "READ|WRITE", "FLOAT_2D"), ("pvel", "RGBA32F", "READ|WRITE", "FLOAT_2D")],
+        images=[("ppos", "RGBA32F", "READ|WRITE", "FLOAT_2D"), ("pvel", "RGBA32F", "READ|WRITE", "FLOAT_2D"),
+                ("pimp", "RGBA32F", "WRITE", "FLOAT_2D")],
         consts=[("VEC3", "N"), ("FLOAT", "dt"), ("FLOAT", "time"), ("IVEC4", "spawn"), ("VEC4", "motion"), ("VEC4", "birth"),
                 ("VEC4", "hit"), ("VEC4", "gnd")],
         group=(64, 1, 1),
@@ -705,12 +706,14 @@ void main(){
 // spawn = (first index, how many, particle count, emitter points); motion = (follow flow /s, gravity vox/s2, flutter vox/s2, unused)
 // birth = (speed vox/s, life s, emitter point texture width, upward bias); hit = (bounce, friction, own velocities, start with flow)
 // gnd = (ground: 0 none / 1 box floor / 2 at height, ground z in voxels, collide with colliders, die on hit)
+// pimp: what this particle hit in this step, for the impacts pass: (surface normal, speed into the surface in voxels/s), 0: nothing
 float rnd(float x) { return fract(sin(x * 12.9898 + time * 78.233) * 43758.5453); }
 void main(){
   int i = int(gl_GlobalInvocationID.x);
   if (i >= spawn.z) return;
   ivec2 t = ivec2(i % 128, i / 128);
   vec4 P = imageLoad(ppos, t), V = imageLoad(pvel, t);
+  vec4 imp = vec4(0.0);
   int k = (i - spawn.x + spawn.z) % spawn.z;
   if (k < spawn.y && spawn.w > 0) {                 // born this step, on a random emitter point
     int j = int(rnd(float(i)) * float(spawn.w)) % spawn.w;
@@ -738,28 +741,75 @@ void main(){
     P.xyz += V.xyz * dt;
     P.w -= dt;
     if (gnd.x > 0.5 && P.z < gnd.y && (gnd.x > 1.5 || motion.w < 0.5)) {   // the ground (the box floor: not when the box moves)
+      imp = vec4(0.0, 0.0, 1.0, abs(V.z));
+      P.z = gnd.y;
       if (gnd.w > 0.5) P.w = 0.0;
-      else { P.z = gnd.y; V.z = abs(V.z) * hit.x; V.xy *= 1.0 - hit.y; }
+      else { V.z = abs(V.z) * hit.x; V.xy *= 1.0 - hit.y; }
     }
     vec3 far = N * 2.0 + 16.0;                                               // far outside the box: drop it
     if (any(lessThan(P.xyz, -far)) || any(greaterThan(P.xyz, N + far))) P.w = 0.0;
-    else if (gnd.z > 0.5 && inBox && texture(solid, P.xyz / N).r > 0.5 && gnd.w > 0.5) P.w = 0.0;   // die on a collider
-    else if (gnd.z > 0.5 && inBox && texture(solid, P.xyz / N).r > 0.5) {           // hit a collider: bounce off its surface
+    else if (gnd.z > 0.5 && inBox && texture(solid, P.xyz / N).r > 0.5) {           // hit a collider: bounce off its surface, or die
       vec3 e = vec3(1.0, 0.0, 0.0);
       vec3 g = vec3(texture(solid, (P.xyz + e.xyy) / N).r - texture(solid, (P.xyz - e.xyy) / N).r,
                     texture(solid, (P.xyz + e.yxy) / N).r - texture(solid, (P.xyz - e.yxy) / N).r,
                     texture(solid, (P.xyz + e.yyx) / N).r - texture(solid, (P.xyz - e.yyx) / N).r);
       P.xyz -= V.xyz * dt;                                                     // back to where it was outside
-      if (dot(g, g) < 1e-6) { V.xyz *= -0.3; }                                 // deep inside: just turn back
+      if (dot(g, g) < 1e-6) { if (gnd.w < 0.5) V.xyz *= -0.3; }               // deep inside: just turn back
       else {
         vec3 n = -normalize(g);                                                // out of the collider
         float vn = dot(V.xyz, n);
-        if (vn < 0.0) V.xyz = (V.xyz - n * vn) * (1.0 - hit.y) - n * vn * hit.x;   // lose speed, like on the floor
+        if (vn < 0.0) {
+          imp = vec4(n, -vn);
+          if (gnd.w < 0.5) V.xyz = (V.xyz - n * vn) * (1.0 - hit.y) - n * vn * hit.x;   // lose speed, like on the floor
+        }
       }
+      if (gnd.w > 0.5) P.w = 0.0;
     }
   }
   imageStore(ppos, t, P);
   imageStore(pvel, t, V);
+  imageStore(pimp, t, imp);
+}""",
+    ),
+    # impacts: a particle that hit the ground or a collider leaves a puff (into the trail texture) and throws new sparks.
+    # A new spark takes a dead slot: every dead slot looks at a few random slots, and becomes the child of one that hit.
+    # Children fly slower than the hit was, so a chain of impacts dies out
+    # amt = (new sparks per hit, smoke, fire, speed of the new sparks as a part of the impact speed); lim = (slowest hit that counts, -, -, -)
+    "pimpact": dict(
+        samplers=[("pimp", "FLOAT_2D")],
+        images=[("ppos", "RGBA32F", "READ|WRITE", "FLOAT_2D"), ("pvel", "RGBA32F", "READ|WRITE", "FLOAT_2D"), ("trail", "RGBA32F", "READ|WRITE")],
+        consts=[("VEC3", "N"), ("INT", "count"), ("FLOAT", "dt"), ("FLOAT", "time"), ("VEC4", "amt"), ("VEC4", "lim")],
+        group=(64, 1, 1),
+        src="""
+float rnd(float x) { return fract(sin(x * 12.9898 + time * 78.233) * 43758.5453); }
+void main(){
+  int i = int(gl_GlobalInvocationID.x);
+  if (i >= count) return;
+  ivec2 t = ivec2(i % 128, i / 128);
+  vec4 I = texelFetch(pimp, t, 0);
+  if (I.w > 0.0) {                                    // this one hit: the puff. It is never a child in this step (others read it)
+    if (I.w >= lim.x && (amt.y > 0.0 || amt.z > 0.0)) {
+      ivec3 c = ivec3(floor(imageLoad(ppos, t).xyz + I.xyz * 0.6));
+      if (!outside(c, N)) imageStore(trail, c, max(imageLoad(trail, c), vec4(amt.y / dt, amt.z, amt.z, 0.0)));
+    }
+    return;
+  }
+  if (amt.x <= 0.0 || imageLoad(ppos, t).w > 0.0) return;
+  int tries = int(ceil(amt.x));
+  for (int k = 0; k < tries; k++) {
+    float fi = float(i) + float(k) * 0.37;
+    if (float(k) + 1.0 > amt.x && rnd(fi + 0.11) > fract(amt.x)) continue;   // (2.5 sparks: the third try half of the time)
+    int j = int(rnd(fi + 0.23) * float(count)) % count;
+    ivec2 tj = ivec2(j % 128, j / 128);
+    vec4 J = texelFetch(pimp, tj, 0);
+    if (J.w < lim.x || J.w <= 0.0) continue;
+    vec3 d = normalize(vec3(rnd(fi + 0.31), rnd(fi + 0.43), rnd(fi + 0.57)) * 2.0 - 1.0 + 1e-4);
+    d = normalize(J.xyz * 1.1 + d);                                           // away from the surface
+    float life = abs(imageLoad(pvel, tj).w) * (0.2 + 0.4 * rnd(fi + 0.61));
+    imageStore(ppos, t, vec4(imageLoad(ppos, tj).xyz + J.xyz * 0.5, life));
+    imageStore(pvel, t, vec4(d * J.w * amt.w * (0.4 + 0.6 * rnd(fi + 0.73)), life));
+    return;
+  }
 }""",
     ),
 }
@@ -1464,6 +1514,9 @@ class LiveSim:
                 t = gpu.types.GPUTexture((128, PCOUNT // 128), format="RGBA32F")
                 t.clear(format="FLOAT", value=(0.0, 0.0, 0.0, 0.0))
                 self.tex[k] = t
+        if "pimp" not in self.tex:                     # the hits of one step (all systems use it in turn); pimp3: a stand-in
+            self.tex["pimp"] = gpu.types.GPUTexture((128, PCOUNT // 128), format="RGBA32F")
+            self.tex["pimp3"] = gpu.types.GPUTexture((1, 1, 1), format="RGBA32F")
         return pp, pv
 
     def reset(self):
@@ -1899,7 +1952,7 @@ class LiveSim:
             D(self._run("erase", samplers=[("kill", "kill")], images=[("scal", "scal")], N=N), *g)
         self._dye_step(dt, 1.0 if on > 0.0 else 0.0)
         systems = particle_systems(s)
-        trails = [x for x in systems if _trails(x[1])]
+        trails = [x for x in systems if _trails(x[1])]             # (also: puffs where the particles hit something)
         if trails:
             if "trail" not in self.tex:
                 t = gpu.types.GPUTexture(self.N, format="RGBA32F")
@@ -1944,7 +1997,8 @@ class LiveSim:
                 dom = bpy.data.objects[self.domain_name]
                 loc = dom.matrix_world.inverted() @ Vector((dom.matrix_world.translation.x, dom.matrix_world.translation.y, ps.live_particle_ground_height))
                 gz = (loc.z - self.bmin[2]) * self.Nf[2] / self.bsize[2]
-            D(self._run("particles", samplers=[("vel", "vel"), ("solid", "solid"), ("pts", spts), ("svel", svel or spts)], images=[("ppos", pp), ("pvel", pv)],
+            D(self._run("particles", samplers=[("vel", "vel"), ("solid", "solid"), ("pts", spts), ("svel", svel or spts)],
+                        images=[("ppos", pp), ("pvel", pv), ("pimp", "pimp")],
                         N=N, dt=dt, time=self.time + k * 17.3, spawn=(cur, born, PCOUNT, sn),
                         motion=(ps.live_particle_follow, ps.live_particle_gravity / vmin, ps.live_particle_flutter / vmin,
                                 1.0 if s.live_follow else 0.0),
@@ -1952,7 +2006,14 @@ class LiveSim:
                         hit=(ps.live_particle_bounce, ps.live_particle_friction, 1.0 if svel else 0.0, ps.live_particle_start_flow),
                         gnd=(gmode, gz, 1.0 if ps.live_particle_collide else 0.0, 1.0 if ps.live_particle_die else 0.0)), PCOUNT // 64, 1, 1)
             self.pcursor[k] = (cur + born) % PCOUNT
-            if _trails(ps):                                    # mark the voxels the particles passed, for the next step
+            puff = ps.live_particle_impact_smoke > 0.0 or ps.live_particle_impact_fire > 0.0
+            if ps.live_particle_impact_sparks > 0.0 or puff:   # what the hits of this step leave behind
+                D(self._run("pimpact", samplers=[("pimp", "pimp")], images=[("ppos", pp), ("pvel", pv), ("trail", "trail" if puff else "pimp3")],
+                            N=N, count=PCOUNT, dt=dt, time=self.time + k * 5.1,
+                            amt=(ps.live_particle_impact_sparks, ps.live_particle_impact_smoke, min(1.0, ps.live_particle_impact_fire),
+                                 ps.live_particle_impact_scatter),
+                            lim=(ps.live_particle_impact_speed / vmin, 0.0, 0.0, 0.0)), PCOUNT // 64, 1, 1)
+            if ps.live_particle_trail_smoke > 0.0 or ps.live_particle_trail_heat > 0.0 or ps.live_particle_trail_fuel > 0.0:
                 sm, ht, fu = ps.live_particle_trail_smoke, ps.live_particle_trail_heat, ps.live_particle_trail_fuel
                 amt = (sm * 4.0 + fu, min(1.0, fu), min(1.0, ht), 0.0)     # smoke (per second), burning fuel, heat
                 D(self._run("ptrail", samplers=[("ppos", pp), ("pvel", pv)], images=[("dst", "trail")], N=N, count=PCOUNT, dt=dt, amt=amt),
@@ -4794,6 +4855,8 @@ for _k in ("SPARKS", "EMBERS"):
 for _k in PARTICLE_KINDS:                   # picking a kind also resets the newer settings (a preset may change them after)
     PARTICLE_KINDS[_k] = dict(dict(live_particle_spread=0.5, live_particle_start_flow=1.0, live_particle_ground="BOX", live_particle_collide=True,
                                    live_particle_die=False, live_particle_trail_smoke=0.0, live_particle_trail_heat=0.0, live_particle_trail_fuel=0.0,
+                                   live_particle_impact_sparks=0.0, live_particle_impact_scatter=0.5, live_particle_impact_smoke=0.0,
+                                   live_particle_impact_fire=0.0, live_particle_impact_speed=1.0,
                                    live_particle_style="STREAK", live_particle_color_mode="KIND", live_particle_size_random=0.0,
                                    live_particle_size_end=1.0), **PARTICLE_KINDS[_k])
 PARTICLE_GLOWS = ("SPARKS", "EMBERS")      # these glow; ash and debris are dark, lit bits
@@ -5473,6 +5536,17 @@ LIVE_PROPS = dict(
                                                      description="Each particle heats the air it passes: it rises and glows a little (0: none)"),
     live_particle_trail_fuel=bpy.props.FloatProperty(name="Fuel Trail", default=0.0, min=0.0, soft_max=4.0,
                                                      description="Each particle leaves burning fuel: fire and smoke along its path, like burning debris (0: none)"),
+    live_particle_impact_sparks=bpy.props.FloatProperty(name="Impact Sparks", default=0.0, min=0.0, max=8.0,
+                                                        description="A particle that hits the ground or a collider throws this many new ones (on average). "
+                                                                    "They are slower and live shorter. 0: none"),
+    live_particle_impact_scatter=bpy.props.FloatProperty(name="Impact Scatter", default=0.5, min=0.0, max=1.0, subtype="FACTOR",
+                                                         description="Speed of the new particles, as a part of the speed of the hit"),
+    live_particle_impact_smoke=bpy.props.FloatProperty(name="Impact Smoke", default=0.0, min=0.0, soft_max=2.0,
+                                                       description="A puff of smoke where a particle hits (0: none)"),
+    live_particle_impact_fire=bpy.props.FloatProperty(name="Impact Fire", default=0.0, min=0.0, max=1.0, subtype="FACTOR",
+                                                      description="A small flame where a particle hits (0: none)"),
+    live_particle_impact_speed=bpy.props.FloatProperty(name="Min Impact Speed", default=1.0, min=0.0, soft_max=10.0, unit="VELOCITY",
+                                                       description="Slower hits leave nothing: particles that only roll or settle do not count"),
     live_particle_spread=bpy.props.FloatProperty(name="Spread", default=0.5, min=0.0, max=1.0, subtype="FACTOR",
                                                  description="Directions the particles are born with: 0 = straight up, 1 = every way"),
     live_particle_start_flow=bpy.props.FloatProperty(name="Start With Flow", default=1.0, min=0.0, max=1.0, subtype="FACTOR",
@@ -5531,6 +5605,8 @@ PARTICLE_PROPS = ("live_particles", "live_particle_rate", "live_particle_speed",
                   "live_particle_follow", "live_particle_gravity", "live_particle_flutter",
                   "live_particle_ground", "live_particle_ground_height", "live_particle_collide", "live_particle_bounce", "live_particle_friction", "live_particle_die",
                   "live_particle_trail_smoke", "live_particle_trail_heat", "live_particle_trail_fuel",
+                  "live_particle_impact_sparks", "live_particle_impact_scatter", "live_particle_impact_smoke", "live_particle_impact_fire",
+                  "live_particle_impact_speed",
                   "live_particle_style", "live_particle_color_mode", "live_particle_color", "live_particle_color_end", "live_particle_brightness",
                   "live_particle_streak", "live_particle_size", "live_particle_size_random", "live_particle_size_end")
 def _emit_on(s, t):
@@ -5551,7 +5627,8 @@ def _emit_on(s, t):
 
 def _trails(ps):
     """does this particle system leave anything in the simulation"""
-    return ps.live_particles != "NONE" and (ps.live_particle_trail_smoke > 0.0 or ps.live_particle_trail_heat > 0.0 or ps.live_particle_trail_fuel > 0.0)
+    return ps.live_particles != "NONE" and (ps.live_particle_trail_smoke > 0.0 or ps.live_particle_trail_heat > 0.0 or ps.live_particle_trail_fuel > 0.0
+                                           or ps.live_particle_impact_smoke > 0.0 or ps.live_particle_impact_fire > 0.0)
 
 
 PARTICLE_GROUPS = (("Spawn", ("live_particle_rate", "live_particle_speed", "live_particle_life", "live_particle_spread", "live_particle_start_flow")),
@@ -5559,6 +5636,8 @@ PARTICLE_GROUPS = (("Spawn", ("live_particle_rate", "live_particle_speed", "live
                    ("Collision", ("live_particle_ground", "live_particle_ground_height", "live_particle_collide", "live_particle_bounce", "live_particle_friction",
                                   "live_particle_die")),
                    ("Trail", ("live_particle_trail_smoke", "live_particle_trail_heat", "live_particle_trail_fuel")),
+                   ("Impact", ("live_particle_impact_sparks", "live_particle_impact_scatter", "live_particle_impact_smoke", "live_particle_impact_fire",
+                               "live_particle_impact_speed")),
                    ("Look", ("live_particle_style", "live_particle_color_mode", "live_particle_color", "live_particle_color_end", "live_particle_brightness",
                              "live_particle_streak", "live_particle_size", "live_particle_size_random", "live_particle_size_end")))
 

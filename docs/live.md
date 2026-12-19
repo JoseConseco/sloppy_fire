@@ -348,6 +348,11 @@ The settings are in groups. Settings that do nothing with the current choices ar
 | Smoke Trail | Each particle leaves a thin line of smoke. |
 | Heat Trail | Each particle heats the air it passes: the air rises and glows a little. |
 | Fuel Trail | Each particle leaves burning fuel: fire and smoke along its path, like burning debris. |
+| Impact Sparks | A particle that hits the ground or a collider throws this many new particles (on average). They are slower and live shorter, so a chain of hits dies out. |
+| Impact Scatter | Speed of the new particles, as a part of the speed of the hit. |
+| Impact Smoke | A puff of smoke where a particle hits. |
+| Impact Fire | A small flame where a particle hits: burning debris sets the ground on fire for a moment. |
+| Min Impact Speed | Slower hits leave nothing. Particles that only roll or settle do not count. |
 | **Look** | |
 | Style | `Streaks` (short lines along the motion) or `Dots` (round dots, as big as `Render Size`). |
 | Colour | `Kind`: the colour of the particle kind. `Over Life`: from `Start Colour` to `End Colour` as the particle ages. |
