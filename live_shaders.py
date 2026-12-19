@@ -935,6 +935,8 @@ void main(){
     if (s.x < 1e-4 && s.w < 1e-4 && s.y < 1e-3) { t += st; continue; }           // empty air: nothing to shade (most of the box)
     float sigma = s.x * look.y;
     if (U.fx.x > 0.0) sigma *= pow(s.x / (s.x + 0.15), U.fx.x * 3.0);           // density contrast: thin smoke fades, crisp surfaces
+    vec4 sr = rmp.z > 0.5 ? texture(ramps, vec2(clamp(rmp.z < 1.5 ? s.y : s.x, 0.0, 1.0), 0.75)) : vec4(1.0);
+    sigma *= sr.a;                                                              // the smoke ramp's alpha: opacity along it (1 = as before)
     float a = 1.0 - exp(-sigma * sv);
     vec3 P = ro + rd * t;
     vec4 L = texture(lit, P);
@@ -942,7 +944,7 @@ void main(){
     if (lgt.y > 0.5) sh = floor(sh * lgt.y + 0.5) / lgt.y;                      // toon: a few flat bands
     sh *= look.w;                                                               // light intensity
     vec3 base = smk.rgb;
-    if (rmp.z > 0.5) base = texture(ramps, vec2(clamp(rmp.z < 1.5 ? s.y : s.x, 0.0, 1.0), 0.75)).rgb;
+    if (rmp.z > 0.5) base = sr.rgb;
     if (U.misc.z > 0.5) {                                                       // coloured smoke from the emitters
       vec4 dy = texture(dye, P);
       base = mix(base, dy.rgb / max(dy.a, 1e-4), smoothstep(0.0, 0.35, dy.a));   // (the weight thins at the edges by blur alone)
