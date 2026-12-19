@@ -152,7 +152,7 @@ def main():
                 continue
             want = cat if cat in ("CLOUD", "LIQUID", "EXPLOSION") and key != "DAM_BREAK" else "LOG"
             want = "SMALL" if key in SMALL else "WICK" if key in WICK else "DOWN" if key in DOWN else want
-            if _over.get("emitter"):
+            if _over.get("emitter") or (cat == "MAGIC" and key not in WICK):   # magic: the ball Turbo Fire makes for it
                 s.live_preset_category = cat
                 s.live_preset = key                   # _new_emitter reads the preset's shape
                 want, shape = "OWN", None
