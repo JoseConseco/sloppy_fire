@@ -10,7 +10,7 @@ Needs only `python3`, no Blender.
 
 It checks that:
 - every `.py` file in the root, `promo/` and `site/` has valid syntax;
-- every preset in `live.py` has a `thumbs/<KEY>.png`, and every thumbnail has a preset;
+- every preset in `live_presets.py` has a `thumbs/<KEY>.png`, and every thumbnail has a preset;
 - the "N presets" number in `docs/live.md`, `docs/index.md` and `landing/index.html` is the real count.
 
 It prints one line per check and exits with a non-zero code if something fails.
