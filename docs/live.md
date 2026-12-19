@@ -366,8 +366,8 @@ The three trails can be mixed, and each costs a little speed. The bake keeps the
 
 Particles keep flying after they leave the box, until their life ends.
 
-<video style="width:100%;max-width:1218px" autoplay muted loop playsinline preload="metadata" poster="video/tf_particles_poster.jpg" src="video/tf_particles.mp4"></video>
-*`Sparks`, `Embers`, `Ash` and `Debris` on the same fire. The viewport background is dark here, so the small particles show.*
+<video style="width:100%;max-width:1280px" autoplay muted loop playsinline preload="metadata" poster="video/tf_particles_poster.jpg" src="video/tf_particles.mp4"></video>
+*The `Particles` panel: `Sparks`, `Embers`, `Ash` and `Debris` picked one after another while the fire burns. The viewport background is dark here, so the small particles show.*
 
 **More particle systems.** Click `Add Particle System` for a second, third or fourth kind of particle in the same fire, for example sparks and ash and debris from one explosion. Each system has all the settings above. The `X` removes it.
 
