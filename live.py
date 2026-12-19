@@ -828,6 +828,7 @@ void main(){
   float t = tn + st * fract(sin(dot(fc, vec2(12.9898, 78.233))) * 43758.5453);  // jitter: no banding
   for (int i = 0; i < 4096 && t < tf && T > 0.01; i++) {
     vec4 s = texture(scal, ro + rd * t) * edge(ro + rd * t);
+    if (s.x < 1e-4 && s.w < 1e-4 && s.y < 1e-3) { t += st; continue; }           // empty air: nothing to shade (most of the box)
     float sigma = s.x * look.y;
     if (U.fx.x > 0.0) sigma *= pow(s.x / (s.x + 0.15), U.fx.x * 3.0);           // density contrast: thin smoke fades, crisp surfaces
     float a = 1.0 - exp(-sigma * sv);
@@ -1402,10 +1403,17 @@ class LiveSim:
         Re-done every step, so moving objects are followed"""
         if names is None:
             names, local, owner = self.emitter_names, self.points_local, self.points_owner
+        domain = bpy.data.objects[self.domain_name]
+        # nothing moved or deformed since the last upload (most substeps): keep the texture
+        ck = (tuple(map(tuple, domain.matrix_world)), bpy.context.scene.frame_current,
+              tuple((tuple(map(tuple, o.matrix_world)), _GEOM_STAMP.get(n, 0)) if (o := bpy.data.objects.get(n)) else None for n in names))
+        cache = self.__dict__.setdefault("_uploads", {})
+        if key in self.tex and cache.get(key, (None,))[0] == ck:
+            return cache[key][1]
+        if key == "pts":
             self.surf.refresh(names, local)                  # deforming emitters: follow their shape
         elif key == "cpts" and self.csurf is not None:
             self.csurf.refresh(names, local)
-        domain = bpy.data.objects[self.domain_name]
         to_dom = domain.matrix_world.inverted()
         out, owners = [], []
         attr = key == "pts" and self.surf.any_attr
@@ -1458,6 +1466,7 @@ class LiveSim:
                 b2 = np.zeros((h * w, 4), np.float32)
                 b2[: len(arr)] = arr
                 self.tex[k2] = gpu.types.GPUTexture((w, h), format="RGBA32F", data=gpu.types.Buffer("FLOAT", h * w * 4, b2.ravel()))
+        cache[key] = (ck, (len(vox), w))
         return len(vox), w
 
     def _ext_forces(self, s, dt):
