@@ -156,6 +156,14 @@ An emitter can tell Turbo Fire, point by point, how much fire it gives off, wher
 <video style="width:100%;max-width:1046px" controls muted loop preload="metadata" src="video/gn_explode.mp4"></video>
 *A Geometry Nodes simulation zone blows a sphere apart. Each piece burns out while it flies, its gas leaves at the piece's speed and the blast gives one burst of sparks.*
 
+**Sample file:** [exploding_sphere.blend](./files/exploding_sphere.blend) is the scene in this video. Open it and click `Play`. The `Exploding Emitter` modifier on `Burst Emitter` has inputs for `Delay (s)` (when the sphere blows apart), `Speed` and `Speed Up` (how fast the pieces fly out and up), `Gravity` and `Burn Time (s)` (how long a piece burns after the blast).
+
+![The Exploding Emitter node tree in three frames](./img/gn_explode_nodes.jpg)
+*The node tree has three parts. The sphere splits into pieces, each with a start velocity. A simulation zone moves the pieces. The last part stores the Turbo Fire attributes.*
+
+![The nodes that store tf_fuel, tf_velocity and tf_particles](./img/gn_explode_attrs.jpg)
+*The last part. `tf_fuel` drops from 1.5 to 0 during `Burn Time` after the blast. `tf_velocity` is the piece's own velocity. `tf_particles` is 60 for the first 0.2 s after the blast, which gives one burst of sparks.*
+
 The quickest way: select the emitter and click `Add Emitter Attributes` in the `Emitters` box. It adds the `Turbo Fire Emitter` Geometry Nodes modifier, with an input for each attribute: `Fuel`, `Smoke`, `Heat`, `Particles`, `Velocity` (with `Use Velocity`), `Color` (with `Use Color`), `Particle Life` and `Particle Velocity` (with `Use Particle Velocity`). Plug fields into them: a noise texture, `Scene Time`, a simulation zone. You can also add the same group as a node in your own node tree (`Add > Group > Turbo Fire Emitter`).
 
 It stores these named attributes. You can also store them yourself with the `Store Named Attribute` node:

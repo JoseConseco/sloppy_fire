@@ -21,3 +21,4 @@ Loops: record 0.5 s more than needed and cross-fade the last 0.5 s into the firs
 | `landing/media/live_flamethrower.*`, `live_clouds.*`, `inferno.*` | `scenes/flamethrower.blend`, `scenes/nice_clouds.blend`, `scenes/inferno_wall.blend` | the maintainer's own files, recorded from their camera / viewport |
 
 Screenshots for the remaining docs pictures: `site/make_doc_images.py RAW_DIR` (raw window screenshots, see each function's docstring).
+| `docs/files/exploding_sphere.blend`, `docs/img/gn_explode_nodes.jpg`, `docs/img/gn_explode_attrs.jpg` | new file (`read_homefile`), then `scripts/gn_explode_scene.py` | frames and layout: `scripts/gn_explode_frames.py`, `gn_explode_frames2.py`, `gn_explode_layout.py`; saved with `save_as_mainfile(copy=True, compress=True)` at frame 1 |

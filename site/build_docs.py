@@ -124,7 +124,7 @@ def build():
         shutil.rmtree(d)
     d.mkdir(parents=True)
     (d / "index.html").write_text(page)
-    for sub in ("img", "video"):
+    for sub in ("img", "video", "files"):
         shutil.copytree(DOCS / sub, d / sub)
     shutil.copytree(ROOT / "thumbs", d / "thumbs")
     # the old mkdocs addresses still lead somewhere
