@@ -328,7 +328,7 @@ def _box_check():
             dom = bpy.data.objects.get(name)
             if dom is None or dom.mode == "EDIT" or isinstance(sim, _BakedView):
                 continue
-            if getattr(sim, "box_key", None) not in (None, _box_key(dom)):
+            if sim.box_key not in (None, _box_key(dom)):
                 dom[LIVE_TAG + "_manual_box"] = True
                 new_sim(dom, s)
                 _ensure_draw_handler()
@@ -398,6 +398,16 @@ def _emit_mods(names, frame):
 
 
 class LiveSim:
+    # state that is not there from the start (also for _BakedView, which has no simulation)
+    view = "scal"          # the texture the viewport and the bake show: 'scal', or a filtered copy
+    filter_key = None      # (frame, filter settings) the filtered copy was made for
+    light_key = None
+    box_key = None
+    follow_target = None   # Follow Emitters: the name of the object followed
+    pts_vox = None         # the emitter points of the last upload, in voxels
+    eddy_rng = None        # Eddies force: its random numbers, made at the first use
+    zact = 0               # Adaptive Height: layers of the box in use
+
     def __init__(self, domain, emitters, s, colliders=()):
         self.domain_name = domain.name
         self.emitter_names = [o.name for o in emitters]
@@ -435,7 +445,8 @@ class LiveSim:
         self.frame = 0
         self.time = 0.0
         self.light_key = None
-        self.zact = 0                                    # Adaptive Height: layers of the box in use
+        self._uploads = {}                               # emitter / collider points already on the GPU: key -> (what they were made from, result)
+        self.eddy_state = {}                             # Eddies force: object name -> its eddies
         self.pcursor, self.pfrac = {}, {}          # per particle system: next index to spawn, fraction of a particle carried over
         self.shift = [0, 0, 0]                     # follow domain: voxels the box moved since the start
         self.follow_offset = None                  # follow domain: box position - emitters' centre, at the start
@@ -471,6 +482,7 @@ class LiveSim:
         self.time = 0.0
         self.light_key = None
         self.zact = 0
+        self._uploads.clear()                            # (the point textures were cleared too)
 
     def free(self):
         self.tex.clear()
@@ -494,7 +506,7 @@ class LiveSim:
             gpu.compute.dispatch(self._run("zprobe", samplers=[("scal", "scal")], images=[("dst", "zprobe")], N=self.Nf), (nz + 63) // 64, 1, 1)
             full = np.nonzero(np.frombuffer(self.tex["zprobe"].read(), np.float32)[:nz] > 0.004)[0]
             top = int(full[-1]) + 1 if len(full) else 0
-            pts = getattr(self, "pts_vox", None)
+            pts = self.pts_vox
             if pts is not None and len(pts):               # the emitters are always inside
                 top = max(top, int(pts[:, 2].max()) + 1)
             self.zact = max(self.zact, min(nz, top + max(12, int(nz * 0.15))))
@@ -524,7 +536,7 @@ class LiveSim:
         ck = (tuple(map(tuple, domain.matrix_world)), bpy.context.scene.frame_current,
               tuple((tuple(map(tuple, o.matrix_world)), _GEOM_STAMP.get(n, 0)) if (o := bpy.data.objects.get(n)) else None for n in names),
               None if mods is None else mods.tobytes())
-        cache = self.__dict__.setdefault("_uploads", {})
+        cache = self._uploads
         if key in self.tex and cache.get(key, (None,))[0] == ck:
             return cache[key][1]
         if key == "pts":
@@ -678,8 +690,10 @@ class LiveSim:
 
     def _eddies(self, o, f, dt):
         """The eddies of one Eddies object: they appear, drift and fade inside its box. -> [(centre, axis, radius, strength)]"""
-        st = self.__dict__.setdefault("eddy_state", {}).setdefault(o.name, [])
-        rng = self.__dict__.setdefault("eddy_rng", np.random.default_rng(7))
+        st = self.eddy_state.setdefault(o.name, [])
+        if self.eddy_rng is None:
+            self.eddy_rng = np.random.default_rng(7)
+        rng = self.eddy_rng
         m, sz = o.matrix_world, o.empty_display_size
         for e in st:
             e["age"] += dt
@@ -698,7 +712,7 @@ class LiveSim:
     def _filters(self, s):
         """Volume filters -> the texture the viewport and the bake show (self.view): 'scal' when none is on"""
         key = (self.frame, _filter_key(s))
-        if key != getattr(self, "filter_key", None):
+        if key != self.filter_key:
             self.light_key = None                           # the light pass reads the filtered volume
         self.filter_key = key
         on = (s.live_filter_sharpen != 0.0 or s.live_filter_dilate != 0 or s.live_filter_modulation > 0.0 or s.live_slice != "NONE"
@@ -788,7 +802,7 @@ class LiveSim:
         c = fo.matrix_world.translation.copy() if fo is not None else self._emitters_center()
         if c is None:
             return
-        if (fo.name if fo else None) != getattr(self, "follow_target", None):     # other target: start over from here
+        if (fo.name if fo else None) != self.follow_target:     # other target: start over from here
             self.follow_target = fo.name if fo else None
             self.follow_offset = None
         if not s.live_follow or self.follow_offset is None:
@@ -823,13 +837,25 @@ class LiveSim:
         self.light_key = None
 
     def step(self, s, dt):
-        N = self.Nf
-        D = gpu.compute.dispatch
+        """One step of the simulation: emitters and solids, the flow, the pressure, masks, coloured smoke, particles"""
         self._follow(s)
-        # emitter mask
         count, width = self._upload_points()
         self.npts, self.wpts = count, width
         g = self._active_groups(s)
+        attr, mk, emv, solid_emit, solid = self._step_emitters(s, g, count, width)
+        on, vs = self._step_flow(s, dt, g, attr, mk, emv, solid_emit)
+        self._step_pressure(s, g, solid)
+        self._step_masks(g)
+        self._dye_step(dt, 1.0 if on > 0.0 else 0.0)
+        self._step_particles(s, dt, on, vs)
+        self.frame += 1
+        self.time += dt
+        self._filters(s)                                   # after the frame count: the draw sees an up-to-date key
+
+    def _step_emitters(self, s, g, count, width):
+        """The emitter mask (with attributes: mask4 and the emitters' velocities) and the solid cells (colliders, walls, solid emitters).
+        -> (emitters carry attributes, mask texture, emitter velocity texture, solid emitters, anything solid in the box)"""
+        N, D = self.Nf, gpu.compute.dispatch
         attr = self.attr_live is not None
         if attr:                                             # the emitters carry attributes (Geometry Nodes): fuel, smoke, heat, velocity
             for k in ("mask4", "emv"):
@@ -874,6 +900,11 @@ class LiveSim:
             else:
                 D(self._run("shell", samplers=[("solid", "solid"), ("inner", "inner")], images=[("dst", "mask")], N=N), *g)
         emv = "emvs" if solid_emit and attr else "emv"
+        return attr, mk, emv, solid_emit, bool(self.collider_names or solid_emit or walls[0] or walls[1])
+
+    def _step_flow(self, s, dt, g, attr, mk, emv, solid_emit):
+        """Move the velocity and the gas with the flow, emit and burn, then the forces. -> (emission now 0..1, metres per voxel)"""
+        N, D = self.Nf, gpu.compute.dispatch
         scale = max(N) / 64.0  # forces are tuned at 64 voxels; keep the look when the resolution changes
         vs = self.voxel_size() * max(bpy.data.objects[self.domain_name].matrix_world.to_scale())   # metres per voxel
         amb = tuple(s.live_wind[i] / vs[i] for i in range(3))
@@ -897,11 +928,16 @@ class LiveSim:
                     shred=(s.live_shredding * scale * 4.0, s.live_shred_heat, s.live_shred_width, s.live_shred_size * max(N) / 64.0)), *g)
         if self._ext_forces(s, dt):
             self.tex["vel"], self.tex["vel2"] = self.tex["vel2"], self.tex["vel"]
+        return on, vs
+
+    def _step_pressure(self, s, g, solid):
+        """Make the flow free of divergence (Jacobi iterations, starting from the last pressure), then the new fields become current"""
+        N, D = self.Nf, gpu.compute.dispatch
         D(self._run("divergence", samplers=[("vel", "vel"), ("scal", "scal2")], images=[("dst", "div")], N=N, expansion=s.live_expansion * 2.0), *g)   # a rate per second: the same at any resolution (as at 128 before)
         a, b = "p", "p2"
         if s.live_expansion > 0.0:                          # keep part of the last pressure: all of it bounces back after a blast
             D(self._run("pscale", images=[("prs", "p")], N=N, k=0.7), *g)
-        if self.collider_names or solid_emit or walls[0] or walls[1]:
+        if solid:
             for _ in range(s.live_pressure_iterations):
                 D(self._run("jacobi", samplers=[("prs", a), ("div", "div"), ("solid", "solid")], images=[("dst", b)], N=N), *g)
                 a, b = b, a
@@ -912,14 +948,22 @@ class LiveSim:
         D(self._run("project", samplers=[("vel", "vel"), ("prs", a), ("solid", "solid")], images=[("dst", "vel2")], N=N), *g)
         self.tex["vel"], self.tex["vel2"] = self.tex["vel2"], self.tex["vel"]
         self.tex["scal"], self.tex["scal2"] = self.tex["scal2"], self.tex["scal"]
-        if self.mask_names:                                 # masks erase what is inside them
-            if "kill" not in self.tex:
-                self.tex["kill"] = gpu.types.GPUTexture(self.N, format="R32F")
-            D(self._run("clear", images=[("dst", "kill")], N=N), *g)
-            count, width = self._upload_points(self.mask_names, self.mpoints_local, self.mpoints_owner, "mpts")
-            D(self._run("splat", samplers=[("pts", "mpts")], images=[("dst", "kill")], N=N, count=count, width=width), (count + 63) // 64, 1, 1)
-            D(self._run("erase", samplers=[("kill", "kill")], images=[("scal", "scal")], N=N), *g)
-        self._dye_step(dt, 1.0 if on > 0.0 else 0.0)
+
+    def _step_masks(self, g):
+        """Masks erase what is inside them"""
+        if not self.mask_names:
+            return
+        N, D = self.Nf, gpu.compute.dispatch
+        if "kill" not in self.tex:
+            self.tex["kill"] = gpu.types.GPUTexture(self.N, format="R32F")
+        D(self._run("clear", images=[("dst", "kill")], N=N), *g)
+        count, width = self._upload_points(self.mask_names, self.mpoints_local, self.mpoints_owner, "mpts")
+        D(self._run("splat", samplers=[("pts", "mpts")], images=[("dst", "kill")], N=N, count=count, width=width), (count + 63) // 64, 1, 1)
+        D(self._run("erase", samplers=[("kill", "kill")], images=[("scal", "scal")], N=N), *g)
+
+    def _step_particles(self, s, dt, on, vs):
+        """Sparks, embers, ash, debris: spawn, move, hit things, leave trails (read by the next step)"""
+        N, D = self.Nf, gpu.compute.dispatch
         systems = particle_systems(s)
         trails = [x for x in systems if _trails(x[1])]             # (also: puffs where the particles hit something)
         if trails:
@@ -987,9 +1031,6 @@ class LiveSim:
                 amt = (sm * 4.0 + fu, min(1.0, fu), min(1.0, ht), 0.0)     # smoke (per second), burning fuel, heat
                 D(self._run("ptrail", samplers=[("ppos", pp), ("pvel", pv)], images=[("dst", "trail")], N=N, count=PCOUNT, dt=dt, amt=amt),
                   PCOUNT // 64, 1, 1)
-        self.frame += 1
-        self.time += dt
-        self._filters(s)                                   # after the frame count: the draw sees an up-to-date key
 
     def read_particles(self, slot=0):
         """(alive positions in world space, heat 0..1, particle id) of particle system slot"""
@@ -1023,7 +1064,7 @@ class LiveSim:
 
     def read_scalars(self):
         """(nz, ny, nx, 4) numpy array of density, temperature, fuel, flame"""
-        arr = np.frombuffer(self.tex[getattr(self, "view", "scal")].read(), dtype=np.float32)
+        arr = np.frombuffer(self.tex[self.view].read(), dtype=np.float32)
         return arr.reshape(self.N[2], self.N[1], self.N[0], 4)
 
     def save_state(self):
@@ -1032,14 +1073,14 @@ class LiveSim:
         keys = ["vel", "scal", "p"] + [k for k in ("dye", "trail") if k in self.tex]
         keys += [k for slot in range(4) for k in _pkeys(slot) if k in self.tex]
         arrays = {k: np.frombuffer(self.tex[k].read(), dtype=np.float32).copy() for k in keys}
-        rng = self.__dict__.get("eddy_rng")
+        rng = self.eddy_rng
         info = dict(formats={k: self.tex[k].format for k in keys}, frame=self.frame, time=self.time,
                     pcursor={str(k): v for k, v in self.pcursor.items()}, pfrac={str(k): v for k, v in self.pfrac.items()},
                     shift=list(self.shift), follow_offset=list(self.follow_offset) if self.follow_offset is not None else None,
-                    follow_target=getattr(self, "follow_target", None), spawn_rng=self.spawn_rng.bit_generator.state,
+                    follow_target=self.follow_target, spawn_rng=self.spawn_rng.bit_generator.state,
                     eddy_rng=rng.bit_generator.state if rng is not None else None,
                     eddies={n: [{k: list(v) if isinstance(v, Vector) else v for k, v in e.items()} for e in st]
-                            for n, st in self.__dict__.get("eddy_state", {}).items()})
+                            for n, st in self.eddy_state.items()})
         return arrays, info
 
     def load_state(self, arrays, info):
@@ -1282,11 +1323,11 @@ def _update_light(sim, box, s, force=False):
     radius = s.live_glow_radius * max(sim.Nf) / 128.0          # the radius is set in voxels at Mid quality
     gl = (1.0 if s.live_glow else 0.0, radius, s.live_glow_detail, 1.0 if s.live_shadow > 0.0 else 0.0)
     key = (sim.frame, *(round(x, 3) for src in srcs for x in src), round(k, 4), *(round(x, 3) for x in gl))
-    if key == getattr(sim, "light_key", None) and not force:
+    if key == sim.light_key and not force:
         return
     sim.light_key = key
     g = [((n + 1) // 2 + GROUP - 1) // GROUP for n in sim.N]
-    gpu.compute.dispatch(sim._run("light", samplers=[("scal", getattr(sim, "view", "scal"))], images=[("dst", "light"), ("shad", "shad")], N=sim.Nf,
+    gpu.compute.dispatch(sim._run("light", samplers=[("scal", sim.view)], images=[("dst", "light"), ("shad", "shad")], N=sim.Nf,
                                   k=(k, 0.0, 0.0, 0.0), gl=gl, l0=srcs[0], l1=srcs[1], l2=srcs[2], l3=srcs[3]), *g)
 
 
@@ -1346,80 +1387,79 @@ def draw():
 
 def _draw_sim(name, sim, dom, s, persp, cam_world, vp, dtex, mode=0.0, fdt=0.0, particles=True, dorg=(0.0, 0.0)):
     """Draw one fire into the bound framebuffer: persp = projection @ view, cam_world = the eye (far away for orthographic)"""
-    if True:   # (kept: the block below is indented)
-        sh = shaders()["draw"]
-        box = _box(dom, sim)  # [0,1]^3 -> world
-        cam = box.inverted() @ cam_world
-        mvp = persp @ box
-        sh.uniform_float("mvp", mvp)
-        sh.uniform_float("imvp", mvp.inverted())
-        sh.uniform_sampler("depth", dtex)
-        view = dict(vp=tuple(float(v) for v in vp), cam=(*cam, 1.0), N=(*sim.Nf, max(sim.Nf)),
-                    look=(s.live_brightness, s.live_smoke_density, DEPTH_ZERO_TO_ONE, 1.0 if mode > 3.5 else s.live_light_intensity),
-                    tint=(*s.live_flame_color, 1.0),
-                    flm=(1.0 if s.live_flame_source == "TEMPERATURE" else 0.0, 0.3 * max(sim.Nf) / 256.0, 0.0, 0.0),
-                    dorg=(dorg[0], dorg[1], 0.0, 0.0))
-        fkey = (sim.frame, _filter_key(s))
-        if getattr(sim, "filter_key", None) != fkey:         # filters changed while paused, or a new baked frame
-            sim._filters(s)
-        _update_light(sim, box, s)
-        ramps = _ramp_nodes() is not None
-        smoke_mode = {"FLAT": 0.0, "TEMPERATURE": 1.0, "DENSITY": 2.0}[s.live_smoke_mode] if ramps else 0.0
-        view["smk"] = (*s.live_smoke_color, 0.0 if mode > 3.5 else s.live_ambient)   # six-way maps: only the one light
-        view["lgt"] = (s.live_white_core, float(s.live_toon), s.live_glow_strength, 1.0 if s.live_glow else 0.0)
-        view["rmp"] = (s.live_ramp_start, s.live_ramp_end, smoke_mode, 1.0 if ramps and s.live_flame_mode == "RAMP" else 0.0)
-        vd = np.array([view[k] for k in VIEW_FIELDS], np.float32).ravel()
-        vubo = _UBOS.get(("view", name))
-        if vubo is None:
-            vubo = _UBOS[("view", name)] = gpu.types.GPUUniformBuf(vd)
+    sh = shaders()["draw"]
+    box = _box(dom, sim)  # [0,1]^3 -> world
+    cam = box.inverted() @ cam_world
+    mvp = persp @ box
+    sh.uniform_float("mvp", mvp)
+    sh.uniform_float("imvp", mvp.inverted())
+    sh.uniform_sampler("depth", dtex)
+    view = dict(vp=tuple(float(v) for v in vp), cam=(*cam, 1.0), N=(*sim.Nf, max(sim.Nf)),
+                look=(s.live_brightness, s.live_smoke_density, DEPTH_ZERO_TO_ONE, 1.0 if mode > 3.5 else s.live_light_intensity),
+                tint=(*s.live_flame_color, 1.0),
+                flm=(1.0 if s.live_flame_source == "TEMPERATURE" else 0.0, 0.3 * max(sim.Nf) / 256.0, 0.0, 0.0),
+                dorg=(dorg[0], dorg[1], 0.0, 0.0))
+    fkey = (sim.frame, _filter_key(s))
+    if sim.filter_key != fkey:         # filters changed while paused, or a new baked frame
+        sim._filters(s)
+    _update_light(sim, box, s)
+    ramps = _ramp_nodes() is not None
+    smoke_mode = {"FLAT": 0.0, "TEMPERATURE": 1.0, "DENSITY": 2.0}[s.live_smoke_mode] if ramps else 0.0
+    view["smk"] = (*s.live_smoke_color, 0.0 if mode > 3.5 else s.live_ambient)   # six-way maps: only the one light
+    view["lgt"] = (s.live_white_core, float(s.live_toon), s.live_glow_strength, 1.0 if s.live_glow else 0.0)
+    view["rmp"] = (s.live_ramp_start, s.live_ramp_end, smoke_mode, 1.0 if ramps and s.live_flame_mode == "RAMP" else 0.0)
+    vd = np.array([view[k] for k in VIEW_FIELDS], np.float32).ravel()
+    vubo = _UBOS.get(("view", name))
+    if vubo is None:
+        vubo = _UBOS[("view", name)] = gpu.types.GPUUniformBuf(vd)
+    else:
+        vubo.update(vd)
+    sh.uniform_block("V", vubo)
+    sh.uniform_sampler("ramps", _ramp_texture())
+    sh.uniform_sampler("lit", sim.tex["light"])
+    sh.uniform_sampler("shad", sim.tex["shad"])
+    dye = "dye" in sim.tex
+    sh.uniform_sampler("dye", sim.tex["dye"] if dye else _dummy3d())
+    sh.uniform_sampler("velt", sim.tex["vel"])
+    sh.uniform_block("U", _lights_ubo(name, box, _lights(box, s), s, dye, mode, fdt, isinstance(sim, _BakedView)))
+    sh.uniform_sampler("scal", sim.tex[sim.view])
+    gpu.state.face_culling_set("FRONT")  # back faces: the ray starts at the camera even inside the box
+    gpu.state.blend_set("ALPHA_PREMULT")
+    gpu.state.depth_test_set("NONE")        # occlusion is done in the shader with the depth texture
+    gpu.state.depth_mask_set(False)
+    space = bpy.context.space_data
+    if isinstance(sim, _BakedView) or not (s.live_eevee_preview and space and space.shading.type in SHADED):   # else EEVEE draws the preview
+        _box_batch(sh).draw(sh)
+    gpu.state.face_culling_set("NONE")
+    for slot, pset in particle_systems(s) if particles else ():
+        pp, pv = _pkeys(slot)
+        if pp not in sim.tex:
+            continue
+        ps = shaders()["part"]
+        ps.uniform_float("mvp", mvp)
+        ps.uniform_float("N", (*sim.Nf, 1.0))
+        ps.uniform_float("vp", vp)
+        kind = {"ASH": 1.0, "DEBRIS": 2.0}.get(pset.live_particles, 0.0)
+        ps.uniform_float("look", (pset.live_particle_brightness, pset.live_particle_streak, kind, s.live_light_intensity * 0.8 + 0.2))
+        ps.uniform_sampler("ppos", sim.tex[pp])
+        ps.uniform_sampler("pvel", sim.tex[pv])
+        ps.uniform_sampler("depth", dtex)
+        dots = pset.live_particle_style == "DOT"
+        ps.uniform_float("col0", (*pset.live_particle_color, 1.0 if pset.live_particle_color_mode == "CUSTOM" else 0.0))
+        ps.uniform_float("col1", (*pset.live_particle_color_end, 1.0 if dots else 0.0))
+        pxm = Vector(persp[1][:3]).length * vp[3] * 0.5   # pixels per metre at 1 m depth (the projection's vertical scale)
+        ps.uniform_float("psz", (pxm, pset.live_particle_size, pset.live_particle_size_random, pset.live_particle_size_end))
+        gpu.state.blend_set("ADDITIVE" if kind == 0.0 else "ALPHA")
+        if dots:
+            gpu.state.program_point_size_set(True)
+            _part_batch(ps, points=True).draw(ps)
+            gpu.state.program_point_size_set(False)
         else:
-            vubo.update(vd)
-        sh.uniform_block("V", vubo)
-        sh.uniform_sampler("ramps", _ramp_texture())
-        sh.uniform_sampler("lit", sim.tex["light"])
-        sh.uniform_sampler("shad", sim.tex["shad"])
-        dye = "dye" in sim.tex
-        sh.uniform_sampler("dye", sim.tex["dye"] if dye else _dummy3d())
-        sh.uniform_sampler("velt", sim.tex["vel"])
-        sh.uniform_block("U", _lights_ubo(name, box, _lights(box, s), s, dye, mode, fdt, isinstance(sim, _BakedView)))
-        sh.uniform_sampler("scal", sim.tex[getattr(sim, "view", "scal")])
-        gpu.state.face_culling_set("FRONT")  # back faces: the ray starts at the camera even inside the box
-        gpu.state.blend_set("ALPHA_PREMULT")
-        gpu.state.depth_test_set("NONE")        # occlusion is done in the shader with the depth texture
-        gpu.state.depth_mask_set(False)
-        space = bpy.context.space_data
-        if isinstance(sim, _BakedView) or not (s.live_eevee_preview and space and space.shading.type in SHADED):   # else EEVEE draws the preview
-            _box_batch(sh).draw(sh)
-        gpu.state.face_culling_set("NONE")
-        for slot, pset in particle_systems(s) if particles else ():
-            pp, pv = _pkeys(slot)
-            if pp not in sim.tex:
-                continue
-            ps = shaders()["part"]
-            ps.uniform_float("mvp", mvp)
-            ps.uniform_float("N", (*sim.Nf, 1.0))
-            ps.uniform_float("vp", vp)
-            kind = {"ASH": 1.0, "DEBRIS": 2.0}.get(pset.live_particles, 0.0)
-            ps.uniform_float("look", (pset.live_particle_brightness, pset.live_particle_streak, kind, s.live_light_intensity * 0.8 + 0.2))
-            ps.uniform_sampler("ppos", sim.tex[pp])
-            ps.uniform_sampler("pvel", sim.tex[pv])
-            ps.uniform_sampler("depth", dtex)
-            dots = pset.live_particle_style == "DOT"
-            ps.uniform_float("col0", (*pset.live_particle_color, 1.0 if pset.live_particle_color_mode == "CUSTOM" else 0.0))
-            ps.uniform_float("col1", (*pset.live_particle_color_end, 1.0 if dots else 0.0))
-            pxm = Vector(persp[1][:3]).length * vp[3] * 0.5   # pixels per metre at 1 m depth (the projection's vertical scale)
-            ps.uniform_float("psz", (pxm, pset.live_particle_size, pset.live_particle_size_random, pset.live_particle_size_end))
-            gpu.state.blend_set("ADDITIVE" if kind == 0.0 else "ALPHA")
-            if dots:
-                gpu.state.program_point_size_set(True)
-                _part_batch(ps, points=True).draw(ps)
-                gpu.state.program_point_size_set(False)
-            else:
-                gpu.state.line_width_set(2.0 if kind < 1.5 else 3.0)
-                _part_batch(ps).draw(ps)
-                gpu.state.line_width_set(1.0)
-        gpu.state.blend_set("NONE")
-        gpu.state.depth_test_set("NONE")
+            gpu.state.line_width_set(2.0 if kind < 1.5 else 3.0)
+            _part_batch(ps).draw(ps)
+            gpu.state.line_width_set(1.0)
+    gpu.state.blend_set("NONE")
+    gpu.state.depth_test_set("NONE")
 
 
 _PART = {}
