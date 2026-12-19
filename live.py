@@ -1409,7 +1409,7 @@ def _draw_sim(name, sim, dom, s, persp, cam_world, vp, dtex, mode=0.0, fdt=0.0, 
         sim._filters(s)
     _update_light(sim, box, s)
     ramps = _ramp_nodes() is not None
-    smoke_mode = {"FLAT": 0.0, "TEMPERATURE": 1.0, "DENSITY": 2.0}[s.live_smoke_mode] if ramps else 0.0
+    smoke_mode = {"FLAT": 0.0, "TEMPERATURE": 1.0, "DENSITY": 2.0 + s.live_smoke_ramp_end}[s.live_smoke_mode] if ramps else 0.0
     view["smk"] = (*s.live_smoke_color, 0.0 if mode > 3.5 else s.live_ambient)   # six-way maps: only the one light
     view["lgt"] = (s.live_white_core, float(s.live_toon), s.live_glow_strength, 1.0 if s.live_glow else 0.0)
     view["rmp"] = (s.live_ramp_start, s.live_ramp_end, smoke_mode, 1.0 if ramps and s.live_flame_mode == "RAMP" else 0.0)
@@ -3175,7 +3175,12 @@ def _live_material(name, s, voxel, dyed=False):
         sr = N("ShaderNodeValToRGB"); sr.location = (-250, 300)
         sr.name = sr.label = "TF Smoke Color"
         _copy_ramp(rn[1], sr.color_ramp)
-        L(heat if s.live_smoke_mode == "TEMPERATURE" else attr("density", 300), sr.inputs["Fac"])
+        if s.live_smoke_mode == "TEMPERATURE":
+            L(heat, sr.inputs["Fac"])
+        else:                                                                  # density 0 .. Density at Ramp End -> the ramp
+            sm = N("ShaderNodeMapRange"); sm.location = (-450, 300); sm.name = sm.label = "TF Smoke Ramp Range"
+            sm.inputs["From Max"].default_value = s.live_smoke_ramp_end
+            L(attr("density", 300), sm.inputs["Value"]); L(sm.outputs["Result"], sr.inputs["Fac"])
         L(sr.outputs["Color"], vol.inputs["Color"])
     if s.live_density_contrast > 0.0:            # crisp smoke: density x (d / (d + 0.15))^(3 contrast), as in the viewport
         d = attr("density", 700)
@@ -3318,7 +3323,7 @@ def _preview_name(domain_name):
     return domain_name.replace("_LiveFire", "") + "_Preview"
 
 
-_MATERIAL_PROPS = ("live_smoke_density", "live_smoke_color", "live_flame_color", "live_flame_mode", "live_smoke_mode", "live_ramp_start",
+_MATERIAL_PROPS = ("live_smoke_density", "live_smoke_color", "live_flame_color", "live_flame_mode", "live_smoke_mode", "live_smoke_ramp_end", "live_ramp_start",
                    "live_ramp_end", "live_glow", "live_glow_strength", "live_brightness", "live_density_contrast", "live_emission_mask",
                    "live_emission_mask_amount", "live_transmit", "live_transmit_color")
 
@@ -4110,6 +4115,8 @@ class TURBOFIRE_PT_live_look(_LiveSub, bpy.types.Panel):
         if s.live_smoke_mode != "FLAT" and rn:
             col.popover(TURBOFIRE_PT_ramp_presets_smoke.__name__, text="Ramp Presets", icon="PRESET")
             col.template_color_ramp(bpy.data.node_groups[RAMP_GROUP].nodes["smoke"], "color_ramp", expand=True)
+            if s.live_smoke_mode == "DENSITY":
+                col.prop(s, "live_smoke_ramp_end")
         else:
             col.prop(s, "live_smoke_color")
         col.prop(s, "live_smoke_density")
@@ -4326,6 +4333,10 @@ LIVE_PROPS = dict(
                                            ("DENSITY", "Density", "Colour the smoke by its thickness with a colour ramp. The ramp's alpha "
                                             "sets the opacity: e.g. thin wisps gone, dense cores solid")],
                                            default="FLAT", update=_ensure_ramps),
+    live_smoke_ramp_end=bpy.props.FloatProperty(
+        name="Density at Ramp End", default=1.0, min=0.005, max=4.0, soft_max=1.0, precision=3, step=1,
+        description="The smoke density at the right end of the smoke ramp (Density coloring). Fire smoke is thin (often below 0.1): "
+                    "lower this so its colours and alpha spread over the whole ramp; clouds and thick smoke reach about 1"),
     live_glow=bpy.props.BoolProperty(name="Inner Glow", description="The fire lights its smoke from inside", default=True),
     live_glow_strength=bpy.props.FloatProperty(name="Strength", description="How brightly the fire lights its smoke", default=1.0, min=0.0,
                                                soft_max=5.0),

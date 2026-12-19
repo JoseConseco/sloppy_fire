@@ -316,6 +316,7 @@ A look changes only the settings below. It does not change the simulation, and t
 | Brightness | How bright the flames are. |
 | White Core | How white the hottest flames turn. 0 keeps the flame colour everywhere. |
 | Smoke Coloring | `Flat`: one smoke colour. `Temperature` or `Density`: the smoke is coloured by its heat or its thickness with a colour ramp. The ramp's alpha sets how opaque the smoke is: alpha 0 at the left end of a `Density` ramp hides thin wisps and keeps dense cores solid; alpha 0 at the left of a `Temperature` ramp makes hot steam clear until it cools. |
+| Density at Ramp End | With `Density`: the smoke density at the right end of the ramp. Fire smoke is thin (often below 0.1): lower this (0.03 - 0.1) so its colours and alpha use the whole ramp. Clouds and thick smoke reach about 1. |
 | Smoke Color | The colour of the smoke (with `Flat`). |
 | Ramp Presets | Above each colour ramp. Click a built-in ramp (`Fire`, `Inferno`, `Cinematic`, `Blue Energy`, `Fairy Blue`, `Grey Smoke`, `Heat Smoke`) or one you saved to use it. `Save Current Ramp...` saves the ramp under a name, for every file (in `presets/turbo_fire/ramps` of your Blender user scripts folder); the same name replaces the saved ramp. `X` deletes a saved ramp. A saved ramp works for the flames and for the smoke. |
 | Smoke Density | How thick the smoke looks. |

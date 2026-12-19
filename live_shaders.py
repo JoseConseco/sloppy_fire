@@ -858,7 +858,7 @@ VIEW_STRUCT = """
 struct TFView {
   vec4 smk;        // smoke colour, ambient
   vec4 lgt;        // -, toon steps, glow strength, glow on
-  vec4 rmp;        // flame ramp start, end, smoke colouring (0 flat, 1 temperature, 2 density), flame ramp on
+  vec4 rmp;        // flame ramp start, end, smoke colouring (0 flat, 1 temperature, 2 + density at ramp end: density), flame ramp on
   vec4 vp;         // viewport x, y, width, height
   vec4 cam;        // camera position in the box's [0,1] space
   vec4 N;          // grid size, w: its longest side
@@ -935,7 +935,8 @@ void main(){
     if (s.x < 1e-4 && s.w < 1e-4 && s.y < 1e-3) { t += st; continue; }           // empty air: nothing to shade (most of the box)
     float sigma = s.x * look.y;
     if (U.fx.x > 0.0) sigma *= pow(s.x / (s.x + 0.15), U.fx.x * 3.0);           // density contrast: thin smoke fades, crisp surfaces
-    vec4 sr = rmp.z > 0.5 ? texture(ramps, vec2(clamp(rmp.z < 1.5 ? s.y : s.x, 0.0, 1.0), 0.75)) : vec4(1.0);
+    // smoke ramp: by temperature (rmp.z 1) or by density over 0 .. Density at Ramp End (rmp.z = 2 + that density)
+    vec4 sr = rmp.z > 0.5 ? texture(ramps, vec2(clamp(rmp.z < 1.5 ? s.y : s.x / max(rmp.z - 2.0, 1e-3), 0.0, 1.0), 0.75)) : vec4(1.0);
     sigma *= sr.a;                                                              // the smoke ramp's alpha: opacity along it (1 = as before)
     float a = 1.0 - exp(-sigma * sv);
     vec3 P = ro + rd * t;

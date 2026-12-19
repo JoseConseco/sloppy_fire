@@ -40,7 +40,8 @@ HEAT_SMOKE = [(0.0, (0.09, 0.085, 0.08, 1.0)), (0.55, (0.17, 0.11, 0.08, 1.0)), 
 LOOK_BASE = dict(live_flame_source="TEMPERATURE", live_white_core=0.3, live_shadow=1.5, live_ambient=0.12, live_light_intensity=1.0, live_glow=True,
                  live_glow_strength=1.0, live_glow_radius=6.0, live_glow_detail=0.3,
                  live_flame_mode="COLOR", live_smoke_mode="FLAT", live_ramp_start=0.1, live_ramp_end=1.0, live_toon=0,
-                 live_density_contrast=0.0, live_transmit=0.0, live_emission_mask="NONE")
+                 live_density_contrast=0.0, live_transmit=0.0, live_emission_mask="NONE",
+                 live_smoke_ramp_end=1.0)
 LOOKS = {  # id: (name, description, settings (the rest from LOOK_BASE), flame ramp, smoke ramp)
     "DEFAULT": ("Default", "Balanced shading and a soft inner glow", {}, None, None),
     "NIGHT": ("Night", "Dark shadows; the fire lights its smoke strongly",
