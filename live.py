@@ -3699,13 +3699,43 @@ class TURBOFIRE_PT_live_sim(_LiveSub, bpy.types.Panel):
     bl_label = "Simulation"
     bl_options = set()
 
+    # (layout panel id, label, closed by default, property shown in the header or None, props): the order of the gas, from the box to the solver
+    GROUPS = (
+        ("tf_sim_domain", "Domain", False, None, ("live_resolution", "live_width", "live_height", "live_follow", "live_follow_object",
+                                                  "live_fit_path", "live_closed_sides", "live_closed_top")),
+        ("tf_sim_emission", "Emission", False, None, ("live_emit_from", "live_solid_emitter", "live_fuel", "live_emit_noise",
+                                                      "live_emit_noise_size", "live_emit_noise_speed")),
+        ("tf_sim_timing", "Timing", True, "live_emit_duration", ("live_bursts", "live_burst_gap", "live_burst_random")),
+        ("tf_sim_burn", "Combustion", False, None, ("live_burn_rate", "live_flame_life", "live_cooling", "live_expansion")),
+        ("tf_sim_motion", "Motion", False, None, ("live_buoyancy", "live_drag", "live_vorticity", "live_flame_vorticity")),
+        ("tf_sim_shred", "Shredding", True, "live_shredding", ("live_shred_heat", "live_shred_width", "live_shred_size")),
+        ("tf_sim_smoke", "Smoke", False, None, ("live_smoke_amount", "live_smoke_weight", "live_dissipation")),
+        ("tf_sim_solver", "Detail", True, None, ("live_sharpness", "live_limiter")),
+    )
+
     def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        s = context.scene.turbo_fire
         domain = find_live_domain(context)
-        if domain is not None and domain.get(LIVE_TAG + "_manual_box"):
-            box = self.layout.box()
-            box.label(text="Box edited by hand: kept as it is", icon="CUBE")
-            box.operator(TURBOFIRE_OT_live_fit_box.bl_idname, icon="SHADING_BBOX")
-        super().draw(context)
+        for pid, label, closed, head, props in self.GROUPS:
+            header, body = layout.panel(pid, default_closed=closed)
+            if head is None:
+                header.label(text=label)
+            else:                                           # the main value stays visible while the group is closed
+                header.use_property_split = False
+                header.label(text=label)
+                header.prop(s, head, text="")
+            if body is None:
+                continue
+            if pid == "tf_sim_domain" and domain is not None and domain.get(LIVE_TAG + "_manual_box"):
+                box = body.box()
+                box.label(text="Box edited by hand: kept as it is", icon="CUBE")
+                box.operator(TURBOFIRE_OT_live_fit_box.bl_idname, icon="SHADING_BBOX")
+            col = body.column()
+            for p in props:
+                self.draw_prop(context, col, s, p)
 
     def draw_prop(self, context, layout, s, p):
         if p in ("live_shred_heat", "live_shred_width", "live_shred_size") and s.live_shredding <= 0.0:

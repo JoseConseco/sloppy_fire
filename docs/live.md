@@ -42,6 +42,12 @@ The line under the buttons shows the grid size and the step count.
 
 ### Simulation
 
+The settings come in groups, in the order the gas meets them: the box, the emitters, the burning, the motion and the smoke. Click a group's name to open or close it.
+
+#### Domain
+
+The box and its walls.
+
 | Setting | What it does |
 | --- | --- |
 | Resolution | Voxels along the longest side of the box. More is sharper and slower. `Quality` sets it for you. |
@@ -50,31 +56,78 @@ The line under the buttons shows the grid size and the step count.
 | Follow Emitters | The box moves with its emitters: a meteor, a rocket, a running torch. The smoke stays where it was made and trails behind. The bake keeps it. |
 | Follow Object | With `Follow Emitters`: the box follows this object instead of the emitters. It can be animated, parented or constrained. Leave it empty to follow the emitters. |
 | Fit Domain To Path | `Restart` makes the box big enough for the emitters' whole animation, instead of moving the box with them. |
-| Emit From | `Surface`: fuel comes from the skin of the mesh. `Volume`: from the whole inside of a closed mesh. |
 | Closed Sides, Closed Top | The sides or the top of the box become walls. Smoke piles up against them and spreads along them instead of leaving the box: a room, a tunnel, smoke under a ceiling. The floor is always closed. |
+
+#### Emission
+
+What comes out of the emitters.
+
+| Setting | What it does |
+| --- | --- |
+| Emit From | `Surface`: fuel comes from the skin of the mesh. `Volume`: from the whole inside of a closed mesh. |
 | Solid Emitters | The emitters become solid: the air flows around them and the fuel comes from a thin layer just outside them. Smoke from a hot ball then flows up around it, meets above it and narrows into a thin, stretched stream as it speeds up, like smoke from a cigarette or a hot stone. Works best with low `Cooling` (the heat keeps lifting the smoke) and emitters at least 10 voxels wide. Needs closed meshes. It also works with emitters that have their own settings or Geometry Nodes attributes. Click `Restart` after you change it. The `Cigarette Smoke` and `Incense` presets use it. |
 | Fuel | How much fuel the emitter gives off. |
-| Burn Rate | How fast the fuel burns. |
-| Buoyancy | How fast hot gas rises. |
-| Weight | How fast thick smoke sinks. A high `Weight` with no `Buoyancy` makes a heavy fluid that falls and pools on the floor of the box: ink in water, pours, lava. The Liquids presets work this way. |
-| Drag | Slows every motion down, for thick fluids like honey or mud. |
-| Dissipation | How fast smoke fades away. Low keeps thick billows that pile up. High leaves only fresh smoke: thin and wispy. |
-| Vorticity | Small swirls in the smoke. |
-| Flame Swirl | Extra swirls inside the flames. |
-| Shredding | Fast, small gusts in the hot gas only: they tear the flames into narrower, ragged tongues. 0 is off. Try it with a lower `Flame Swirl`. |
-| Shred From Heat, Shred Heat Range | How hot the gas must be before shredding starts, and over how much heat it grows to full strength. |
-| Shred Size | The size of the gusts. Small gives fine, torn edges. |
-| Cooling | How fast the gas cools. More cooling gives shorter flames. |
-| Flame Life | How long a flame keeps glowing after its fuel has burnt. Longer gives taller tongues. |
-| Smoke Amount | How much smoke the fire makes. |
-| Expansion | Burning gas pushes outwards, like a fireball. Use 0 for a normal fire. |
+| Emission Noise | The emitter gives off fuel in moving patches, so the fire flickers. 0: the same amount everywhere, all the time (a bigger, steadier fire). |
+| Noise Size | Size of those patches. Larger gives bigger tongues of fire. |
+| Noise Speed | How fast the patches move. 0: they stand still. |
+
+#### Timing
+
+Closed at first. Its header shows `Emit For`, so you see at once whether the emitters burn all the time.
+
+| Setting | What it does |
+| --- | --- |
 | Emit For | Seconds the emitter gives off fuel. 0 means all the time. A short time makes an explosion. |
 | Bursts | With `Emit For`: how many times the emitter goes off. Several bursts make a chain of explosions or a cook-off. |
 | Burst Gap | Seconds from one burst to the next. |
 | Burst Random | Each burst comes a little earlier or later, and is stronger or weaker. The same every time you play. |
-| Emission Noise | The emitter gives off fuel in moving patches, so the fire flickers. 0: the same amount everywhere, all the time (a bigger, steadier fire). |
-| Noise Size | Size of those patches. Larger gives bigger tongues of fire. |
-| Noise Speed | How fast the patches move. 0: they stand still. |
+
+#### Combustion
+
+How the fuel burns.
+
+| Setting | What it does |
+| --- | --- |
+| Burn Rate | How fast the fuel burns. |
+| Flame Life | How long a flame keeps glowing after its fuel has burnt. Longer gives taller tongues. |
+| Cooling | How fast the gas cools. More cooling gives shorter flames. |
+| Expansion | Burning gas pushes outwards, like a fireball. Use 0 for a normal fire. |
+
+#### Motion
+
+How the gas moves.
+
+| Setting | What it does |
+| --- | --- |
+| Buoyancy | How fast hot gas rises. |
+| Drag | Slows every motion down, for thick fluids like honey or mud. |
+| Vorticity | Small swirls in the smoke. |
+| Flame Swirl | Extra swirls inside the flames. |
+
+#### Shredding
+
+Closed at first. Its header shows the `Shredding` strength.
+
+| Setting | What it does |
+| --- | --- |
+| Shredding | Fast, small gusts in the hot gas only: they tear the flames into narrower, ragged tongues. 0 is off. Try it with a lower `Flame Swirl`. |
+| Shred From Heat, Shred Heat Range | How hot the gas must be before shredding starts, and over how much heat it grows to full strength. |
+| Shred Size | The size of the gusts. Small gives fine, torn edges. |
+
+#### Smoke
+
+| Setting | What it does |
+| --- | --- |
+| Smoke Amount | How much smoke the fire makes. |
+| Weight | How fast thick smoke sinks. A high `Weight` with no `Buoyancy` makes a heavy fluid that falls and pools on the floor of the box: ink in water, pours, lava. The Liquids presets work this way. |
+| Dissipation | How fast smoke fades away. Low keeps thick billows that pile up. High leaves only fresh smoke: thin and wispy. |
+
+#### Detail
+
+Closed at first. Most fires never need it.
+
+| Setting | What it does |
+| --- | --- |
 | Sharpness | Keeps small details in flames and smoke. 0 is softer and a little faster. |
 | Limiter | How `Sharpness` is kept in bounds. `Clamp` gives crisp detail. `Revert` is smoother, with fewer specks. |
 
@@ -131,7 +184,7 @@ Turbo Fire sizes the box from the emitters (`Domain Width` and `Domain Height`).
 ![The handles on the faces of the selected fire box](./img/tf_handles.jpg)
 *Select the box to see its handles. Drag one to move that side of the box.*
 
-In both cases the box stays as you made it: `Restart`, presets and `Quality` no longer change it. `Fit Box To Emitters` at the top of the `Simulation` panel goes back to the automatic size.
+In both cases the box stays as you made it: `Restart`, presets and `Quality` no longer change it. `Fit Box To Emitters` at the top of the `Domain` group (`Simulation` panel) goes back to the automatic size.
 
 `Resolution` counts voxels along the longest side, so a bigger box has bigger voxels. Raise `Resolution` to keep the detail.
 
