@@ -3170,6 +3170,7 @@ def _live_material(name, s, voxel, dyed=False):
         el[1].position, el[1].color = 1.0, (*[x ** 1.1 for x in c], 1.0)         # hottest: the flame colour
         mid = el.new(0.55); mid.color = (*[x ** 2.2 for x in c], 1.0)
         L(heat, ramp.inputs["Fac"])
+    sr = None
     if rn and s.live_smoke_mode != "FLAT":                                     # smoke coloured by temperature or density
         sr = N("ShaderNodeValToRGB"); sr.location = (-250, 300)
         sr.name = sr.label = "TF Smoke Color"
@@ -3185,6 +3186,15 @@ def _live_material(name, s, voxel, dyed=False):
         a4 = N("ShaderNodeMath"); a4.operation = "MULTIPLY"; a4.location = (-50, 700); a4.name = a4.label = "TF Density Contrast"
         L(a3.outputs[0], a4.inputs[0]); a4.inputs[1].default_value = vol.inputs["Density"].default_value
         L(a4.outputs[0], vol.inputs["Density"])
+    if sr is not None and any(e.color[3] < 0.999 for e in sr.color_ramp.elements):   # the ramp's alpha: opacity, as in the viewport
+        m = N("ShaderNodeMath"); m.operation = "MULTIPLY"; m.location = (150, 650); m.name = m.label = "TF Smoke Ramp Alpha"
+        dens_in = vol.inputs["Density"]
+        if dens_in.links:
+            L(dens_in.links[0].from_socket, m.inputs[0])
+        else:
+            m.inputs[0].default_value = dens_in.default_value
+        L(sr.outputs["Alpha"], m.inputs[1])
+        L(m.outputs[0], dens_in)
     if dyed:                                                                   # coloured smoke from the emitters
         mix = N("ShaderNodeMix"); mix.data_type = "RGBA"; mix.location = (150, 300)
         mix.name = mix.label = "TF Smoke Dye"
@@ -3548,23 +3558,30 @@ def _set_particle_kind(self, context):
         setattr(self, k, v)
 
 
+PRESET_SPECIAL = ("look", "after", "ramp", "smoke_ramp", "ramp_mode", "smoke_ramp_mode", "forces", "emitter", "emitter_scale")
 _PRESET_ITEMS = {}   # kept alive here: Blender needs the dynamic enum items to stay referenced
 
 
 _PREVIEWS = {}
 
 
+THUMB_PATHS = {}     # preset key -> the user's own picture (preset_manager fills it); else thumbs/<KEY>.png of the add-on
+
+
 def _thumb(key):
-    """Icon id of a preset's thumbnail (thumbs/<KEY>.png, made by promo/make_thumbs.py), 0 if there is none"""
+    """Icon id of a preset's thumbnail (the user's own, else thumbs/<KEY>.png made by promo/make_thumbs.py), 0 if there is none"""
     pc = _PREVIEWS.get("pc")
     if pc is None:
         return 0
-    if key not in pc:
+    path = THUMB_PATHS.get(key)
+    if not path or not os.path.isfile(path):
         path = os.path.join(os.path.dirname(__file__), "thumbs", f"{key}.png")
-        if not os.path.isfile(path):
-            return 0
-        pc.load(key, path, "IMAGE")
-    return pc[key].icon_id
+    if not os.path.isfile(path):
+        return 0
+    pid = f"{key}:{os.path.getmtime(path):.0f}"            # a new picture gets a new preview (Blender caches them by name)
+    if pid not in pc:
+        pc.load(pid, path, "IMAGE")
+    return pc[pid].icon_id
 
 
 def _preset_items(self, context):
@@ -3579,16 +3596,30 @@ def _apply_preset(self, context):
     if self.live_preset not in PRESETS:
         return
     over = PRESETS[self.live_preset][3]
-    for k, v in {**BASE, **over}.items():
-        if k not in ("look", "after", "ramp", "forces", "emitter", "emitter_scale"):
+
+    def put(k, v):
+        try:
             setattr(self, k, v)
+        except (AttributeError, TypeError, ValueError):     # a user preset from another version: skip what doesn't fit
+            pass
+
+    for k, v in {**BASE, **over}.items():
+        if k not in PRESET_SPECIAL:
+            put(k, v)
     look = _preset_look(self.live_preset)
     _apply_look(self, look)
     for k, v in over.get("after", {}).items():                 # the preset's own changes to its look
-        setattr(self, k, v)
-    if "ramp" in over:
-        _ramps(create=True)
-        _set_ramp(_ramp_nodes()[0], over["ramp"])
+        put(k, v)
+    for i, k in enumerate(("ramp", "smoke_ramp")):           # flame ramp (built-ins and user presets), smoke ramp (user presets)
+        if over.get(k):
+            _ramps(create=True)
+            r = _ramp_nodes()[i]
+            _set_ramp(r, [(float(p), tuple(float(c) for c in col)) for p, col in over[k]])
+            for a, v in over.get(k + "_mode", {}).items():
+                try:
+                    setattr(r, a, v)
+                except (TypeError, ValueError):
+                    pass
     self["live_look"] = list(LOOKS).index(look)       # show it as picked, without applying it twice
     for name in list(SIMS):                           # the preset's own force objects
         dom = bpy.data.objects.get(name)
@@ -3634,6 +3665,7 @@ class TURBOFIRE_PT_live(bpy.types.Panel):
         row = col.row(align=True)
         row.prop(s, "live_preset")
         row.operator(TURBOFIRE_OT_live_restore_preset.bl_idname, text="", icon="LOOP_BACK")
+        row.popover("TURBOFIRE_PT_preset_manager", text="", icon="PRESET")   # save / update / restore presets (preset_manager.py)
         if _PREVIEWS.get("pc") is not None:
             layout.template_icon_view(s, "live_preset", show_labels=True, scale=5.0, scale_popup=4.0)
         layout.row().prop(s, "live_quality", expand=True)
@@ -3835,27 +3867,68 @@ def _builtin_ramps():
     return {k: dict(stops=[list((p, list(c))) for p, c in v]) for k, v in out.items()}
 
 
-def _ramp_file():
-    return os.path.join(bpy.utils.extension_path_user(__package__, create=True), "ramp_presets.json")
+def user_dir(*sub, create=True):
+    """The user's own Turbo Fire presets: <Blender user scripts>/presets/turbo_fire/<sub...> (kept across add-on updates and
+    re-installs; plain files that can be copied or shared). effects/<Category>/ = effect presets, ramps/ = colour ramp presets"""
+    path = os.path.join(bpy.utils.user_resource("SCRIPTS"), "presets", "turbo_fire", *sub)
+    if create:
+        os.makedirs(path, exist_ok=True)
+    return path
 
 
-def _user_ramps():
+def safe_name(name):
+    """A preset name as a file name (no path separators or characters some systems refuse)"""
+    return re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", name).strip(" .") or "Preset"
+
+
+def write_json(path, data):
     import json
-    try:
-        with open(_ramp_file()) as f:
-            data = json.load(f)
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def _write_user_ramps(data):
-    import json
-    path = _ramp_file()
     tmp = path + ".tmp"
     with open(tmp, "w") as f:
         json.dump(data, f, indent=1)
     os.replace(tmp, path)                                  # never leaves a half-written file
+
+
+def _migrate_ramps():
+    """Ramp presets saved by 0.4 (one ramp_presets.json in the extension's user folder) -> one file per ramp in ramps/"""
+    import json
+    try:
+        old = os.path.join(bpy.utils.extension_path_user(__package__, create=False), "ramp_presets.json")
+    except (ValueError, KeyError):
+        return
+    if not os.path.isfile(old):
+        return
+    try:
+        with open(old) as f:
+            data = json.load(f)
+        for name, p in (data.items() if isinstance(data, dict) else ()):
+            path = os.path.join(user_dir("ramps"), safe_name(name) + ".json")
+            if not os.path.exists(path):
+                write_json(path, dict(p, name=name))
+        os.replace(old, old + ".moved")                     # kept, in case: the ramps now live in presets/turbo_fire/ramps
+    except (OSError, ValueError):
+        pass
+
+
+def _user_ramps():
+    """{name: ramp} of the user's ramp presets (presets/turbo_fire/ramps/*.json)"""
+    import json
+    out = {}
+    folder = user_dir("ramps", create=False)
+    for f in sorted(os.listdir(folder)) if os.path.isdir(folder) else ():
+        if f.endswith(".json"):
+            try:
+                with open(os.path.join(folder, f)) as fh:
+                    p = json.load(fh)
+                if isinstance(p, dict) and p.get("stops"):
+                    out[p.get("name") or f[:-5]] = p
+            except (OSError, ValueError):
+                pass
+    return out
+
+
+def _ramp_path(name):
+    return os.path.join(user_dir("ramps"), safe_name(name) + ".json")
 
 
 def _ramp_of(kind):
@@ -3937,11 +4010,10 @@ class TURBOFIRE_OT_ramp_preset_save(bpy.types.Operator):
         name = self.name.strip()
         if r is None or not name:
             return {"CANCELLED"}
-        data = _user_ramps()
-        data[name] = dict(stops=[[round(e.position, 5), [round(c, 5) for c in e.color]] for e in r.elements],
-                          interpolation=r.interpolation, color_mode=r.color_mode, hue_interpolation=r.hue_interpolation)
+        data = dict(name=name, stops=[[round(e.position, 5), [round(c, 5) for c in e.color]] for e in r.elements],
+                    interpolation=r.interpolation, color_mode=r.color_mode, hue_interpolation=r.hue_interpolation)
         try:
-            _write_user_ramps(data)
+            write_json(_ramp_path(name), data)
         except OSError as e:
             self.report({"ERROR"}, f"Could not save the ramp preset: {e}")
             return {"CANCELLED"}
@@ -3960,11 +4032,11 @@ class TURBOFIRE_OT_ramp_preset_delete(bpy.types.Operator):
         return context.window_manager.invoke_confirm(self, event, title=f"Delete ramp preset '{self.name}'?", confirm_text="Delete")
 
     def execute(self, context):
-        data = _user_ramps()
-        if data.pop(self.name, None) is None:
+        path = _ramp_path(self.name)
+        if not os.path.isfile(path):
             return {"CANCELLED"}
         try:
-            _write_user_ramps(data)
+            os.remove(path)
         except OSError as e:
             self.report({"ERROR"}, f"Could not delete the ramp preset: {e}")
             return {"CANCELLED"}
@@ -4249,8 +4321,10 @@ LIVE_PROPS = dict(
     live_ramp_start=bpy.props.FloatProperty(name="Ramp Start", description="Heat at the left end of the flame ramp", default=0.1, min=0.0, max=1.0),
     live_ramp_end=bpy.props.FloatProperty(name="Ramp End", description="Heat at the right end of the flame ramp", default=1.0, min=0.0, max=1.0),
     live_smoke_mode=bpy.props.EnumProperty(name="Smoke Coloring", items=[("FLAT", "Flat", "One smoke colour"),
-                                           ("TEMPERATURE", "Temperature", "Colour the smoke by its heat with a colour ramp"),
-                                           ("DENSITY", "Density", "Colour the smoke by its thickness with a colour ramp")],
+                                           ("TEMPERATURE", "Temperature", "Colour the smoke by its heat with a colour ramp. The ramp's alpha "
+                                            "sets the opacity: e.g. hot steam clear, cooled steam white"),
+                                           ("DENSITY", "Density", "Colour the smoke by its thickness with a colour ramp. The ramp's alpha "
+                                            "sets the opacity: e.g. thin wisps gone, dense cores solid")],
                                            default="FLAT", update=_ensure_ramps),
     live_glow=bpy.props.BoolProperty(name="Inner Glow", description="The fire lights its smoke from inside", default=True),
     live_glow_strength=bpy.props.FloatProperty(name="Strength", description="How brightly the fire lights its smoke", default=1.0, min=0.0,
@@ -4576,6 +4650,7 @@ def register():
     _PREVIEWS["pc"] = bpy.utils.previews.new()
     _PREVIEWS["ramps"] = bpy.utils.previews.new()
     _PRESET_ITEMS.clear()
+    _migrate_ramps()
     bpy.types.Object.turbo_fire_force = bpy.props.PointerProperty(type=TurboFireForce)
     bpy.types.Object.turbo_fire_emitter = bpy.props.PointerProperty(type=TurboFireEmitter)
     bpy.utils.register_class(TurboFireParticles)
