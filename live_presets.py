@@ -3,7 +3,7 @@
 QUALITY = {"DRAFT": 64, "MID": 128, "HIGH": 192, "ULTRA": 256}
 
 # every preset starts from BASE (so no setting is left over from the previous one) and changes what makes it different
-BASE = dict(live_flame_life=0.3, live_sharpness=1.0, live_fuel=1.0, live_burn_rate=1.6, live_buoyancy=20.0, live_vorticity=2.0, live_flame_vorticity=8.0,
+BASE = dict(live_filter_sharpen=0.0, live_flame_life=0.3, live_sharpness=1.0, live_fuel=1.0, live_burn_rate=1.6, live_buoyancy=20.0, live_vorticity=2.0, live_flame_vorticity=8.0,
             live_cooling=1.2,
             live_smoke_amount=1.0, live_brightness=0.6, live_smoke_density=0.5, live_expansion=0.0, live_emit_duration=0.0,
             live_flame_color=(1.0, 0.38, 0.05), live_width=1.5, live_height=4.0, live_wind=(0.0, 0.0, 0.0), live_turbulence=0.0,
@@ -68,6 +68,16 @@ CATEGORIES = [("FIRE", "Fire", "Campfires, torches, candles, big fires"), ("EXPL
               ("SMOKE", "Smoke & Steam", "Smoke, steam and dust without much flame"), ("JET", "Jets", "Fire blown out of the emitter: rockets, burners"),
               ("MAGIC", "Magic", "Coloured and stylised fire"), ("CLOUD", "Clouds", "Clouds, fog banks and contrails"),
               ("LIQUID", "Liquids", "Ink, pours and lava, imitated with a heavy fluid: no free surface or droplets")]
+# the Energy Orb's settings: Energy Ball and Sun start from them
+MAGIC_ORB_BASE = dict(emitter="ORB", look="DEFAULT", live_solid_emitter=True, live_fuel=1.0, live_burn_rate=2.5, live_buoyancy=0.0,
+                       live_smoke_weight=0.0, live_flame_vorticity=14.0, live_flame_life=0.3, live_cooling=1.5, live_smoke_amount=0.0,
+                       live_turbulence=4.0, live_turbulence_size=0.5, live_flame_color=(0.2, 0.55, 1.0), live_white_core=0.1,
+                       live_brightness=2.2, live_width=2.2, live_height=1.2,
+                       live_particles="SPARKS", live_particle_rate=150.0, live_particle_speed=2.0, live_particle_life=0.5, live_particle_spread=1.0,
+                       live_particle_gravity=0.0, live_particle_follow=2.0, live_particle_ground="NONE", live_particle_style="DOT",
+                       live_particle_color_mode="CUSTOM", live_particle_color=(0.7, 0.95, 1.0), live_particle_color_end=(0.3, 0.4, 1.0),
+                       live_particle_size=0.006)
+
 PRESETS = {  # id: (category, name, description, overrides)
     # ---- fire
     "CAMPFIRE": ("FIRE", "Campfire", "Steady fire with some smoke, embers", dict(FIRE_RAMP, live_particles="EMBERS")),
@@ -422,14 +432,22 @@ PRESETS = {  # id: (category, name, description, overrides)
                          forces=[dict(kind="VORTEX", strength=6.0, flow=2.0, falloff="TUBE", power=0.0, max_distance=1.6),
                                  dict(kind="LINE", full_height=True, reach=0.5, strength=-3.0, flow=30.0)])),
     "MAGIC_ORB": ("MAGIC", "Energy Orb", "A floating ball wrapped in a crackling shell of blue energy",
-                  dict(emitter="ORB", look="DEFAULT", live_solid_emitter=True, live_fuel=1.0, live_burn_rate=2.5, live_buoyancy=0.0,
-                       live_smoke_weight=0.0, live_flame_vorticity=14.0, live_flame_life=0.3, live_cooling=1.5, live_smoke_amount=0.0,
-                       live_turbulence=4.0, live_turbulence_size=0.5, live_flame_color=(0.2, 0.55, 1.0), live_white_core=0.1,
-                       live_brightness=2.2, live_width=2.2, live_height=1.2,
-                       live_particles="SPARKS", live_particle_rate=150.0, live_particle_speed=2.0, live_particle_life=0.5, live_particle_spread=1.0,
-                       live_particle_gravity=0.0, live_particle_follow=2.0, live_particle_ground="NONE", live_particle_style="DOT",
-                       live_particle_color_mode="CUSTOM", live_particle_color=(0.7, 0.95, 1.0), live_particle_color_end=(0.3, 0.4, 1.0),
-                       live_particle_size=0.006)),
+                  dict(MAGIC_ORB_BASE)),
+    # from the user's energy_ball2.blend: a soft ball whose energy rises in slow, torn wisps; blue ramp by flame, a light blur
+    "ENERGY_BALL": ("MAGIC", "Energy Ball", "A ball of blue energy, slow torn wisps rising from it",
+                    dict(MAGIC_ORB_BASE, look="NIGHT", live_fuel=0.49, live_burn_rate=6.0, live_buoyancy=11.0, live_smoke_weight=1.0,
+                         live_vorticity=0.1, live_flame_vorticity=0.01, live_flame_life=1.0, live_cooling=1.0, live_dissipation=11.0,
+                         live_shredding=4.0, live_expansion=0.88, live_emit_noise_size=1.67, live_emit_noise_speed=0.28, live_brightness=0.4,
+                         live_filter_sharpen=-0.45,
+                         after=dict(live_flame_mode="RAMP", live_flame_source="FLAME", live_ramp_start=0.0, live_white_core=0.2, live_glow=False),
+                         ramp=[(0.0, (0.0, 0.0, 0.0, 0.0)), (0.632, (0.008, 0.175, 0.6, 1.0)), (0.95, (0.009, 0.53, 1.0, 1.0)),
+                               (1.0, (0.615, 0.919, 1.0, 1.0))])),
+    # from the user's sun.blend: a burning ball with no lift, its surface churning and swelling; orange, glowing
+    "SUN": ("FIRE", "Sun", "A floating ball of fire, its surface churning and flaring like the sun",
+            dict(MAGIC_ORB_BASE, look="NIGHT", live_fuel=0.2, live_burn_rate=11.0, live_smoke_weight=1.0, live_vorticity=0.01,
+                 live_flame_vorticity=0.01, live_flame_life=1.3, live_cooling=2.0, live_dissipation=11.0, live_shredding=2.0, live_expansion=3.0,
+                 live_emit_noise_size=1.67, live_emit_noise_speed=0.1, live_brightness=0.4, live_flame_color=(1.0, 0.337, 0.0),
+                 live_filter_sharpen=-0.45, after=dict(live_flame_source="FLAME"))),
     "SUMMONING_CIRCLE": ("MAGIC", "Summoning Circle", "A wide ring of green flame on the ground, its wall slowly turning",
                          dict(emitter="RING", emitter_scale=2.2, live_fuel=1.2, live_burn_rate=1.2, live_buoyancy=24.0, live_flame_vorticity=8.0,
                               live_flame_life=0.5, live_smoke_amount=0.3, live_smoke_color=(0.05, 0.12, 0.05), live_flame_color=(0.3, 1.0, 0.35),
