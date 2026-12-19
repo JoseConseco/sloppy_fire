@@ -10,11 +10,13 @@
 if "bpy" in locals():
     import importlib
 
+    importlib.reload(live_shaders)  # noqa: F821
+    importlib.reload(live_presets)  # noqa: F821
     importlib.reload(live)  # noqa: F821
     importlib.reload(sprites)  # noqa: F821
     importlib.reload(settings)  # noqa: F821
 else:
-    from . import live, sprites, settings
+    from . import live_shaders, live_presets, live, sprites, settings  # noqa: F401
 
 import bpy  # noqa: E402, F401 - its presence in locals() marks a reload
 

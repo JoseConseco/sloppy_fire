@@ -1,7 +1,7 @@
 """Static checks, no Blender needed.  Run:  python3 tests/check_static.py
 
 1. every .py file in the repo root, promo/ and site/ parses
-2. preset keys in live.py <-> thumbs/<KEY>.png match both ways
+2. preset keys in live_presets.py <-> thumbs/<KEY>.png match both ways
 3. the preset count written in the docs/landing page is the real count
 """
 import ast
@@ -20,7 +20,7 @@ def report(ok, name, detail=""):
 
 
 def preset_keys():
-    tree = ast.parse((ROOT / "live.py").read_text(encoding="utf-8"))
+    tree = ast.parse((ROOT / "live_presets.py").read_text(encoding="utf-8"))
     keys = []
     for node in tree.body:
         if isinstance(node, ast.Assign) and isinstance(node.value, ast.Dict):

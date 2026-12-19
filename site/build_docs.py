@@ -4,7 +4,7 @@
     python3 site/build_docs.py [OUT_DIR]      default OUT_DIR: _site
 
 The pages become chapters of one long page with a sticky table of contents. Old mkdocs URLs (docs/live.html ...)
-get small redirect pages to their chapter. The preset gallery is read from live.py's PRESETS and thumbs/*.png."""
+get small redirect pages to their chapter. The preset gallery is read from live_presets.py's PRESETS and thumbs/*.png."""
 
 import html
 import re
@@ -36,8 +36,8 @@ def version():
 
 
 def presets():
-    """[(key, category, name, description)] in the order of live.py"""
-    src = (ROOT / "live.py").read_text()
+    """[(key, category, name, description)] in the order of live_presets.py"""
+    src = (ROOT / "live_presets.py").read_text()
     body = src[src.index("PRESETS = {"):]
     body = body[:body.index("\n}\n")]
     return re.findall(r'^\s+"([A-Z_0-9]+)": \("([A-Z]+)", "([^"]+)", "([^"]+)"', body, re.M)
