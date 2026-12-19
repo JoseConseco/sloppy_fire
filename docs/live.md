@@ -26,6 +26,7 @@ The live mode simulates fire, smoke and sparks on your graphics card, right in t
 | Button | What it does |
 | --- | --- |
 | Restore Preset (the arrow next to `Preset`) | Sets every setting back to the values of the preset. |
+| Manage Presets (the icon right of the arrow) | Saves your own presets and your versions of the built-in ones. See [Your own presets](#your-own-presets). |
 | `Pause` / `Play` | Stops or continues the simulation. With `Play With Timeline` on (the default), it plays and stops the timeline, and the fire plays with the timeline: playing the timeline any way (`Space`, the timeline's own buttons) plays the fire, one step per frame, and stopping it pauses the fire. When the timeline jumps back to its first frame, the fire starts again. `Esc` in the 3D View pauses both. A line at the bottom left of the 3D View tells you whether it plays (turn it off with `Status Line` under `Advanced`). |
 | Step (the arrow next to `Play`) | Runs one frame of the simulation, so you can look at it frame by frame. |
 | `Restart` | Starts the fire again from the first step. It also fits the box around the emitters again. |
@@ -39,6 +40,26 @@ The live mode simulates fire, smoke and sparks on your graphics card, right in t
 The buttons always work on the scene's fire, whatever is selected. With more than one fire, the panel shows the name of the one it controls: select one of its emitters or its box to pick another.
 
 The line under the buttons shows the grid size and the step count.
+
+### Your own presets
+
+Click the presets icon right of `Preset` to open `Manage Presets`:
+
+| Button | What it does |
+| --- | --- |
+| `Update "<preset>"` | Saves the current settings into the current preset. For a built-in preset this saves your version of it; the original stays in the add-on. |
+| `Save as New...` | Saves the current settings as a new preset: a name, a category and a tooltip. The name of a preset that already exists in that category replaces it. |
+| `New Picture` | Takes a new picture for the gallery (your own presets and your versions only). |
+| `Restore Default` | Deletes your version of a built-in preset and loads the original. |
+| `Delete` | Deletes your own preset and its picture. |
+| `Restore All Defaults` | Deletes your versions of all built-in presets. Your own new presets stay. |
+| `Folder`, `Reload` | Opens the presets folder; reads it again after you copied preset files into it. |
+
+After `Update` and `Save as New...` (and after `New Picture`) you drag a square over the viewport: that part of the screen becomes the preset's picture. `Esc` or a right click keeps the old picture.
+
+A preset holds every setting of the Simulation, Look and Particles panels and both colour ramps. It does not hold keyframes, and it keeps the emitter shape and the forces of the built-in preset it was made from.
+
+The presets are plain files in your Blender user scripts folder, `presets/turbo_fire/effects/<Category>/<Name>.json` with `<Name>.png`. They are kept when you update or reinstall Turbo Fire. Copy them to share a preset.
 
 ### Simulation
 
@@ -294,9 +315,9 @@ A look changes only the settings below. It does not change the simulation, and t
 | Flame Colour From | `Temperature`: hot gas at the base takes the top of the colour, gas that cooled on its way up its red part, and the flames hide what is behind them: separate tongues. `Flame`: the older look, every flame along the view adds up into a brighter, solid sheet. |
 | Brightness | How bright the flames are. |
 | White Core | How white the hottest flames turn. 0 keeps the flame colour everywhere. |
-| Smoke Coloring | `Flat`: one smoke colour. `Temperature` or `Density`: the smoke is coloured by its heat or its thickness with a colour ramp. |
+| Smoke Coloring | `Flat`: one smoke colour. `Temperature` or `Density`: the smoke is coloured by its heat or its thickness with a colour ramp. The ramp's alpha sets how opaque the smoke is: alpha 0 at the left end of a `Density` ramp hides thin wisps and keeps dense cores solid; alpha 0 at the left of a `Temperature` ramp makes hot steam clear until it cools. |
 | Smoke Color | The colour of the smoke (with `Flat`). |
-| Ramp Presets | Above each colour ramp. Click a built-in ramp (`Fire`, `Inferno`, `Cinematic`, `Blue Energy`, `Fairy Blue`, `Grey Smoke`, `Heat Smoke`) or one you saved to use it. `Save Current Ramp...` saves the ramp under a name, for every file; the same name replaces the saved ramp. `X` deletes a saved ramp. A saved ramp works for the flames and for the smoke. |
+| Ramp Presets | Above each colour ramp. Click a built-in ramp (`Fire`, `Inferno`, `Cinematic`, `Blue Energy`, `Fairy Blue`, `Grey Smoke`, `Heat Smoke`) or one you saved to use it. `Save Current Ramp...` saves the ramp under a name, for every file (in `presets/turbo_fire/ramps` of your Blender user scripts folder); the same name replaces the saved ramp. `X` deletes a saved ramp. A saved ramp works for the flames and for the smoke. |
 | Smoke Density | How thick the smoke looks. |
 | Density Contrast | Thin smoke fades away and dense smoke stays: crisper smoke surfaces. Raise `Smoke Density` with it. |
 | Transmitted Light | Light that goes through thick smoke takes on the `Transmitted Colour`, like a sunset seen through smoke. |
