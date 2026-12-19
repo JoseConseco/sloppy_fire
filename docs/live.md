@@ -78,6 +78,25 @@ The line under the buttons shows the grid size and the step count.
 
 The emitters can move and change shape. Turbo Fire follows armatures, shape keys and modifiers, and also edits you make while the fire burns.
 
+#### Each emitter's own settings
+
+With several emitters, each one can burn in its own way. In the `Emitters` box, click the arrow next to an emitter's name. Its settings open below it:
+
+| Setting | What it does |
+| --- | --- |
+| Fuel | How much fuel this emitter gives off. 1 is as the panel says, 0 is none, 2 is twice as much. |
+| Smoke | How much smoke this emitter gives off. |
+| Heat | How hot its gas is. At 0 its fuel does not ignite. |
+| Particles | How many sparks or embers it gives off. 1 is the particle `Rate`, 0 is none. |
+| Only Between Frames | The emitter burns only from `Start` to `End` (both frames included). Before and after, it does nothing. |
+
+You can keyframe these settings, like any other. Changes show while the fire plays.
+
+They work together with the Geometry Nodes attributes below: the two multiply. For example `Fuel` 0.5 and `tf_fuel` 2 give the normal amount.
+
+!!! note
+    While any emitter of a fire has its own settings changed, `Solid Emitters` is off for that fire. Set them all back to 1 (and turn off `Only Between Frames`) to use it again.
+
 #### Control the emitter with Geometry Nodes
 
 An emitter can tell Turbo Fire, point by point, how much fire it gives off, where the gas goes and what colour the smoke is.
