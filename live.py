@@ -1315,6 +1315,28 @@ def _volume_points(objs, voxel, seed=3):
     return np.concatenate(pts), np.concatenate(owners)
 
 
+_EMIT_DEFAULT = (1.0, 1.0, 1.0, 1.0)
+
+
+def _emit_mods(names, frame):
+    """(len(names), 4) multipliers of (fuel, smoke, heat, particles) from each emitter's own settings (all 0 outside its
+    frames), or None while every emitter is at the defaults: then the plain emitter path is used, as before"""
+    rows, plain = [], True
+    for n in names:
+        e = getattr(bpy.data.objects.get(n), "turbo_fire_emitter", None)
+        if e is None:
+            rows.append(_EMIT_DEFAULT)
+            continue
+        m = (e.fuel, e.smoke, e.heat, e.particles)
+        if e.use_frames:
+            plain = False
+            if not e.frame_start <= frame <= e.frame_end:
+                m = (0.0, 0.0, 0.0, 0.0)
+        plain = plain and m == _EMIT_DEFAULT
+        rows.append(m)
+    return None if plain else np.array(rows, np.float32).reshape(-1, 4)
+
+
 class LiveSim:
     def __init__(self, domain, emitters, s, colliders=()):
         self.domain_name = domain.name
@@ -1404,9 +1426,11 @@ class LiveSim:
         if names is None:
             names, local, owner = self.emitter_names, self.points_local, self.points_owner
         domain = bpy.data.objects[self.domain_name]
+        mods = _emit_mods(names, bpy.context.scene.frame_current) if key == "pts" else None   # each emitter's own settings
         # nothing moved or deformed since the last upload (most substeps): keep the texture
         ck = (tuple(map(tuple, domain.matrix_world)), bpy.context.scene.frame_current,
-              tuple((tuple(map(tuple, o.matrix_world)), _GEOM_STAMP.get(n, 0)) if (o := bpy.data.objects.get(n)) else None for n in names))
+              tuple((tuple(map(tuple, o.matrix_world)), _GEOM_STAMP.get(n, 0)) if (o := bpy.data.objects.get(n)) else None for n in names),
+              None if mods is None else mods.tobytes())
         cache = self.__dict__.setdefault("_uploads", {})
         if key in self.tex and cache.get(key, (None,))[0] == ck:
             return cache[key][1]
@@ -1416,7 +1440,7 @@ class LiveSim:
             self.csurf.refresh(names, local)
         to_dom = domain.matrix_world.inverted()
         out, owners = [], []
-        attr = key == "pts" and self.surf.any_attr
+        attr = key == "pts" and (self.surf.any_attr or mods is not None)
         if attr:                                             # volume points (after the surface ones) carry no attributes
             nv = len(local) - len(self.surf.owner)
             pat = np.concatenate([self.surf.pat, np.ones((nv, 4), np.float32)])
@@ -1435,13 +1459,15 @@ class LiveSim:
             sel = owner == i
             p = local[sel]
             p = p @ m[:3, :3].T + m[:3, 3]
+            if mods is not None and not mods[i].any():   # off (all 0, or outside its frames): its points go outside the box
+                p = np.tile(np.array(self.bmin - self.bsize, np.float32), (len(p), 1))
             out.append(p)
             owners.append(np.full(len(p), i))
             if attr:
                 r = np.array((dq @ o.matrix_world.to_quaternion()).to_matrix(), np.float32)   # the object's axes -> the box's
                 pv = pvel[sel].copy()
                 pv[:, :3] = (pv[:, :3] @ r.T) / vs                                          # m/s -> voxels/s
-                a_out.append(pat[sel])
+                a_out.append(pat[sel] * mods[i] if mods is not None else pat[sel])   # Geometry Nodes x the panel
                 v_out.append(pv)
                 c_out.append(pcol[sel])
                 qv = ppv[sel].copy()
@@ -2989,6 +3015,31 @@ class TurboFireForce(bpy.types.PropertyGroup):
                                    description="How fast the flow turns to the field's velocity (per second). It never gets faster than the field")
     push: bpy.props.FloatProperty(name="Push", default=0.0, min=0.0, soft_max=10.0, description="Keep accelerating the flow along the field (per second)")
     z_fastest: bpy.props.BoolProperty(name="Z Fastest", default=False, description="The file lists Z first: try this if the field looks scrambled")
+
+
+class TurboFireEmitter(bpy.types.PropertyGroup):
+    """One emitter's own settings. They multiply the fire's settings (and the tf_ Geometry Nodes attributes)"""
+    show_expanded: bpy.props.BoolProperty(name="Show Settings", default=False, options=set(), description="Show this emitter's own settings")
+    fuel: bpy.props.FloatProperty(name="Fuel", default=1.0, min=0.0, soft_max=4.0, description="How much fuel this emitter gives off. 1: as the panel says, 0: none")
+    smoke: bpy.props.FloatProperty(name="Smoke", default=1.0, min=0.0, soft_max=4.0, description="How much smoke this emitter gives off. 1: as the panel says, 0: none")
+    heat: bpy.props.FloatProperty(name="Heat", default=1.0, min=0.0, soft_max=4.0, description="How hot this emitter's gas is. At 0 its fuel does not ignite")
+    particles: bpy.props.FloatProperty(name="Particles", default=1.0, min=0.0, soft_max=4.0, description="How many sparks or embers this emitter gives off. 1: the particle Rate, 0: none")
+    use_frames: bpy.props.BoolProperty(name="Only Between Frames", default=False, description="This emitter gives off fire only from Start to End")
+    frame_start: bpy.props.IntProperty(name="Start", default=1, description="First frame this emitter gives off fire")
+    frame_end: bpy.props.IntProperty(name="End", default=50, description="Last frame this emitter gives off fire")
+
+
+def _draw_emitter_settings(layout, o):
+    """The expandable row of one emitter's own settings in the Emitters box"""
+    e = o.turbo_fire_emitter
+    col = layout.column(align=True)
+    for p in ("fuel", "smoke", "heat", "particles"):
+        col.prop(e, p)
+    col.prop(e, "use_frames")
+    row = col.row(align=True)
+    row.active = e.use_frames                                # greyed out while off (still editable, like Blender does)
+    row.prop(e, "frame_start")
+    row.prop(e, "frame_end")
 
 
 class TURBOFIRE_OT_live_add_force(bpy.types.Operator):
@@ -4678,12 +4729,20 @@ class TURBOFIRE_PT_live_forces(_LiveSub, bpy.types.Panel):
         surf = getattr(sim, "surf", None)
         for n in domain.get("emitters", []):
             row = box.row()
+            eo = bpy.data.objects.get(n)
+            if eo is not None:                                       # this emitter's own settings: fold out
+                row.prop(eo.turbo_fire_emitter, "show_expanded", text="", emboss=False,
+                         icon="TRIA_DOWN" if eo.turbo_fire_emitter.show_expanded else "TRIA_RIGHT")
             row.label(text=n, icon="MESH_DATA" if n in bpy.data.objects else "ERROR")
             row.operator(TURBOFIRE_OT_live_emitters.bl_idname, text="", icon="X", emboss=False).remove = n
             if surf is not None and n in sim.emitter_names:          # the emitter carries tf_ attributes (Geometry Nodes)
                 names = surf.attr_names[sim.emitter_names.index(n)]
                 if names:
                     box.label(text="Uses " + ", ".join(names), icon="GEOMETRY_NODES")
+            if eo is not None and eo.turbo_fire_emitter.show_expanded:
+                _draw_emitter_settings(box, eo)
+        if context.scene.turbo_fire.live_solid_emitter and _emit_mods(domain.get("emitters", []), context.scene.frame_current) is not None:
+            box.label(text="Own emitter settings turn Solid Emitters off", icon="INFO")
         box.operator(TURBOFIRE_OT_live_emitters.bl_idname, icon="ADD")
         box.operator(TURBOFIRE_OT_live_emitter_nodes.bl_idname, icon="GEOMETRY_NODES")
         self.layout.label(text="Add Force:")
@@ -5206,7 +5265,7 @@ def _draw_particles(layout, ps):
 # an extra particle system: the same settings (and names) as the main one, so one code path serves both
 TurboFireParticles = type("TurboFireParticles", (bpy.types.PropertyGroup,), {"__annotations__": {k: LIVE_PROPS[k] for k in PARTICLE_PROPS}})
 
-classes = (TurboFireForce, TURBOFIRE_GGT_domain_box, TURBOFIRE_OT_live_add_force, TURBOFIRE_OT_live_add_field, TURBOFIRE_OT_live_emitter_nodes, TURBOFIRE_PT_force, TURBOFIRE_OT_live_start, TURBOFIRE_OT_live_play, TURBOFIRE_OT_live_step, TURBOFIRE_OT_live_render_sun, TURBOFIRE_OT_live_fit_box, TURBOFIRE_OT_live_pause_all, TURBOFIRE_OT_live_reset, TURBOFIRE_OT_live_remove, TURBOFIRE_OT_live_bake, TURBOFIRE_OT_live_emitters,
+classes = (TurboFireForce, TurboFireEmitter, TURBOFIRE_GGT_domain_box, TURBOFIRE_OT_live_add_force, TURBOFIRE_OT_live_add_field, TURBOFIRE_OT_live_emitter_nodes, TURBOFIRE_PT_force, TURBOFIRE_OT_live_start, TURBOFIRE_OT_live_play, TURBOFIRE_OT_live_step, TURBOFIRE_OT_live_render_sun, TURBOFIRE_OT_live_fit_box, TURBOFIRE_OT_live_pause_all, TURBOFIRE_OT_live_reset, TURBOFIRE_OT_live_remove, TURBOFIRE_OT_live_bake, TURBOFIRE_OT_live_emitters,
            TURBOFIRE_OT_live_colliders, TURBOFIRE_PT_live, TURBOFIRE_PT_live_sim, TURBOFIRE_PT_live_forces, TURBOFIRE_PT_live_look, TURBOFIRE_PT_live_glow,
            TURBOFIRE_PT_live_filters, TURBOFIRE_OT_live_psystem, TURBOFIRE_OT_live_restore_preset, TURBOFIRE_OT_live_frame, TURBOFIRE_PT_live_particles, TURBOFIRE_PT_live_advanced)
 
@@ -5217,6 +5276,7 @@ def register():
     _PREVIEWS["pc"] = bpy.utils.previews.new()
     _PRESET_ITEMS.clear()
     bpy.types.Object.turbo_fire_force = bpy.props.PointerProperty(type=TurboFireForce)
+    bpy.types.Object.turbo_fire_emitter = bpy.props.PointerProperty(type=TurboFireEmitter)
     bpy.utils.register_class(TurboFireParticles)
     bpy.types.Scene.turbo_fire_psystems = bpy.props.CollectionProperty(type=TurboFireParticles)
     bpy.types.Object.turbo_fire_dye = bpy.props.BoolProperty(
@@ -5256,6 +5316,7 @@ def unregister():
         if fn in lst:
             lst.remove(fn)
     del bpy.types.Object.turbo_fire_dye, bpy.types.Object.turbo_fire_dye_color, bpy.types.Object.turbo_fire_force
+    del bpy.types.Object.turbo_fire_emitter
     del bpy.types.Scene.turbo_fire_psystems
     if _PREVIEWS.get("pc") is not None:
         bpy.utils.previews.remove(_PREVIEWS.pop("pc"))
