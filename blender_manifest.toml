@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "turbo_fire"
-version = "0.3.0"
+version = "0.4.0"
 name = "Turbo Fire"
 tagline = "Live GPU fire, smoke and explosions in the viewport"
 maintainer = "Bartosz Styperek <bartosz.styperek@gmail.com>"
