@@ -51,7 +51,8 @@ The line under the buttons shows the grid size and the step count.
 | Follow Object | With `Follow Emitters`: the box follows this object instead of the emitters. It can be animated, parented or constrained. Leave it empty to follow the emitters. |
 | Fit Domain To Path | `Restart` makes the box big enough for the emitters' whole animation, instead of moving the box with them. |
 | Emit From | `Surface`: fuel comes from the skin of the mesh. `Volume`: from the whole inside of a closed mesh. |
-| Solid Emitters | The emitters become solid: the air flows around them and the fuel comes from a thin layer just outside them. Smoke from a hot ball then flows up around it, meets above it and narrows into a thin, stretched stream as it speeds up, like smoke from a cigarette or a hot stone. Works best with low `Cooling` (the heat keeps lifting the smoke) and emitters at least 10 voxels wide. Needs closed meshes, and not for emitters with Geometry Nodes attributes. Click `Restart` after you change it. The `Cigarette Smoke` and `Incense` presets use it. |
+| Closed Sides, Closed Top | The sides or the top of the box become walls. Smoke piles up against them and spreads along them instead of leaving the box: a room, a tunnel, smoke under a ceiling. The floor is always closed. |
+| Solid Emitters | The emitters become solid: the air flows around them and the fuel comes from a thin layer just outside them. Smoke from a hot ball then flows up around it, meets above it and narrows into a thin, stretched stream as it speeds up, like smoke from a cigarette or a hot stone. Works best with low `Cooling` (the heat keeps lifting the smoke) and emitters at least 10 voxels wide. Needs closed meshes. It also works with emitters that have their own settings or Geometry Nodes attributes. Click `Restart` after you change it. The `Cigarette Smoke` and `Incense` presets use it. |
 | Fuel | How much fuel the emitter gives off. |
 | Burn Rate | How fast the fuel burns. |
 | Buoyancy | How fast hot gas rises. |
@@ -94,9 +95,6 @@ With several emitters, each one can burn in its own way. In the `Emitters` box, 
 You can keyframe these settings, like any other. Changes show while the fire plays.
 
 They work together with the Geometry Nodes attributes below: the two multiply. For example `Fuel` 0.5 and `tf_fuel` 2 give the normal amount.
-
-!!! note
-    While any emitter of a fire has its own settings changed, `Solid Emitters` is off for that fire. Set them all back to 1 (and turn off `Only Between Frames`) to use it again.
 
 #### Control the emitter with Geometry Nodes
 
@@ -192,6 +190,8 @@ Every field in the scene moves the fire. To choose which ones, put them in a col
 *The `Dry Ice Fog` preset: the heavy fog spills over the rim of the bowl and creeps across the floor.*
 
 **Colliders.** Select the meshes that should block the fire and click `Use Selected as Colliders`. Fire and smoke flow around them. Particles bounce off them. Click `X` to remove all colliders.
+
+**Masks.** Select closed meshes and click `Use Selected as Masks`. Smoke and fire are erased inside them, but the flow goes through them: a way to cut a hole in the smoke, or to keep a room or a character clear. Masks can move. The `X` next to the button removes them.
 
 ### Look
 
