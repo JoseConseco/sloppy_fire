@@ -858,14 +858,14 @@ VIEW_STRUCT = """
 struct TFView {
   vec4 smk;        // smoke colour, ambient
   vec4 lgt;        // -, toon steps, glow strength, glow on
-  vec4 rmp;        // flame ramp start, end, smoke colouring (0 flat, 1 temperature, 2 + density at ramp end: density), flame ramp on
+  vec4 rmp;        // flame ramp start, end, smoke colouring (0 flat, 1 temperature, 2 density), flame ramp on
   vec4 vp;         // viewport x, y, width, height
   vec4 cam;        // camera position in the box's [0,1] space
   vec4 N;          // grid size, w: its longest side
   vec4 look;       // brightness, smoke density, depth range 0..1, light intensity
   vec4 tint;       // flame colour
   vec4 flm;        // x: flame colour from (0 flame, 1 temperature), y: flame opacity per voxel, z / w: flame / smoke ramp curve
-  vec4 dorg;       // xy: where the depth texture starts in the viewport (it covers only the fire's part of the screen)
+  vec4 dorg;       // xy: where the depth texture starts in the viewport (it covers only the fire's part of the screen), z: Density Range
 };
 """
 VIEW_FIELDS = ("smk", "lgt", "rmp", "vp", "cam", "N", "look", "tint", "flm", "dorg")
@@ -936,10 +936,10 @@ void main(){
     vec4 s = texture(scal, ro + rd * t) * edge(ro + rd * t);
     if (s.x < 1e-4 && s.w < 1e-4 && s.y < 1e-3) { t += st; continue; }           // empty air: nothing to shade (most of the box)
     float sigma = s.x * look.y;
-    float knee = rmp.z > 1.5 ? 0.15 * (rmp.z - 2.0) : 0.15;                   // Density coloring: relative to Density at Ramp End
+    float knee = 0.15 * dorg.z;                                                 // relative to Density Range
     if (U.fx.x > 0.0) sigma *= pow(s.x / (s.x + knee), U.fx.x * 3.0);          // density contrast: thin smoke fades, crisp surfaces
-    // smoke ramp: by temperature (rmp.z 1) or by density over 0 .. Density at Ramp End (rmp.z = 2 + that density)
-    vec4 sr = rmp.z > 0.5 ? texture(ramps, vec2(rcurve(clamp(rmp.z < 1.5 ? s.y : s.x / max(rmp.z - 2.0, 1e-3), 0.0, 1.0), flm.w), 0.75)) : vec4(1.0);
+    // smoke ramp: by temperature (rmp.z 1) or by density over 0 .. Density Range (rmp.z 2)
+    vec4 sr = rmp.z > 0.5 ? texture(ramps, vec2(rcurve(clamp(rmp.z < 1.5 ? s.y : s.x / max(dorg.z, 1e-3), 0.0, 1.0), flm.w), 0.75)) : vec4(1.0);
     sigma *= sr.a;                                                              // the smoke ramp's alpha: opacity along it (1 = as before)
     float a = 1.0 - exp(-sigma * sv);
     vec3 P = ro + rd * t;
