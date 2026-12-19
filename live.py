@@ -2739,7 +2739,8 @@ def _reshape_auto_emitter(context, s, domain):
         return
     cur = context.scene.cursor.location.copy()
     lift = {"CLOUD": 2.0, "LIQUID": 1.5, "EXPLOSION": 0.4, "JET": 0.15, "MAGIC": 0.25, "FIRE": 0.1, "SMOKE": 0.1,
-            "RING": 0.1, "DISC": 0.03, "CLUSTER": 0.35, "PUFFS": 2.0, "SHEET": 2.0, "GROUND_SHEET": 0.1}               # how high _new_emitter puts each shape
+            "RING": 0.1, "DISC": 0.03, "CLUSTER": 0.35, "PUFFS": 2.0, "SHEET": 2.0, "GROUND_SHEET": 0.1,
+            "TIP": 0.3, "BOWL": 0.6}               # how high _new_emitter puts each shape
     old = lift.get(ob[AUTO_EMITTER], 0.0) * ob.scale.x
     context.scene.cursor.location = ob.location - Vector((0.0, 0.0, old))   # where it was made
     try:
@@ -2754,8 +2755,30 @@ def _reshape_auto_emitter(context, s, domain):
     ob[AUTO_EMITTER] = want
 
 
+def _emitter_material():
+    """One black material for the emitters Turbo Fire makes: they don't shine through the fire"""
+    mat = bpy.data.materials.get("Turbo Fire Emitter")
+    if mat is None:
+        mat = bpy.data.materials.new("Turbo Fire Emitter")
+        mat.diffuse_color = (0.02, 0.02, 0.02, 1.0)          # Solid shading
+        mat.roughness = 0.8
+        mat.use_nodes = True
+        bsdf = next((n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
+        if bsdf is not None:
+            bsdf.inputs["Base Color"].default_value = (0.01, 0.01, 0.01, 1.0)
+            bsdf.inputs["Roughness"].default_value = 0.8
+    return mat
+
+
 def _new_emitter(context, s):
     """A simple emitter mesh at the 3D cursor, shaped for the preset's category"""
+    ob = _new_emitter_mesh(context, s)
+    if ob.type == "MESH" and not ob.data.materials:
+        ob.data.materials.append(_emitter_material())
+    return ob
+
+
+def _new_emitter_mesh(context, s):
     import bmesh
 
     cat = s.live_preset_category
