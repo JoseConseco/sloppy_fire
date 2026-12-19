@@ -2650,6 +2650,33 @@ class TURBOFIRE_OT_live_fit_box(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class TURBOFIRE_OT_live_measure_density(bpy.types.Operator):
+    bl_idname = "turbo_fire.live_measure_density"
+    bl_label = "Measure Density Range"
+    bl_description = ("Set Density Range from the smoke as it is now: the density that 98% of the smoke stays below. "
+                      "Run the fire until the smoke looks typical, then click")
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        dom = find_live_domain(context)
+        return dom is not None and dom.name in SIMS
+
+    def execute(self, context):
+        sim = SIMS[find_live_domain(context).name]
+        d = sim.read_scalars()[..., 0]
+        top = float(d.max())
+        smoke = d[d > max(top * 0.02, 1e-5)]               # the smoke itself, not the empty air around it
+        if top <= 1e-5 or smoke.size < 64:
+            self.report({"WARNING"}, "No smoke yet: play the fire for a moment, then measure")
+            return {"CANCELLED"}
+        v = round(min(max(float(np.percentile(smoke, 98)), 0.005), 4.0), 3)
+        context.scene.turbo_fire.live_smoke_ramp_end = v
+        self.report({"INFO"}, f"Density Range {v} (densest smoke: {top:.3f})")
+        _redraw()
+        return {"FINISHED"}
+
+
 class TURBOFIRE_OT_live_reset(bpy.types.Operator):
     bl_idname = "turbo_fire.live_reset"
     bl_label = "Restart"
@@ -4139,7 +4166,9 @@ class TURBOFIRE_PT_live_look(_LiveSub, bpy.types.Panel):
             col.prop(s, "live_smoke_ramp_curve", slider=True)
         else:
             col.prop(s, "live_smoke_color")
-        col.prop(s, "live_smoke_ramp_end")
+        row = col.row(align=True)
+        row.prop(s, "live_smoke_ramp_end")
+        row.operator(TURBOFIRE_OT_live_measure_density.bl_idname, text="", icon="EYEDROPPER")
         col.prop(s, "live_smoke_density")
         col.prop(s, "live_density_contrast")
         col.prop(s, "live_transmit")
@@ -4365,8 +4394,8 @@ LIVE_PROPS = dict(
     live_smoke_ramp_end=bpy.props.FloatProperty(
         name="Density Range", default=1.0, min=0.005, max=4.0, soft_max=1.0, precision=3, step=1,
         description="The density that counts as fully dense: the right end of the smoke ramp (Density coloring) and the measure of "
-                    "'thin' for Density Contrast. Fire smoke is thin (often below 0.1): lower this to about 0.03 - 0.1. "
-                    "Clouds and thick smoke reach about 1"),
+                    "'thin' for Density Contrast. The eyedropper next to it measures it from the smoke. Fire smoke is thin "
+                    "(often below 0.1); clouds and thick smoke reach about 1"),
     live_glow=bpy.props.BoolProperty(name="Inner Glow", description="The fire lights its smoke from inside", default=True),
     live_glow_strength=bpy.props.FloatProperty(name="Strength", description="How brightly the fire lights its smoke", default=1.0, min=0.0,
                                                soft_max=5.0),
@@ -4678,7 +4707,7 @@ TurboFireParticles = type("TurboFireParticles", (bpy.types.PropertyGroup,), {"__
 
 classes = (TurboFireForce, TurboFireEmitter, TURBOFIRE_GGT_domain_box, TURBOFIRE_OT_live_add_force, TURBOFIRE_OT_live_add_field,
            TURBOFIRE_OT_live_emitter_nodes, TURBOFIRE_PT_force, TURBOFIRE_OT_live_start, TURBOFIRE_OT_live_play, TURBOFIRE_OT_live_step,
-           TURBOFIRE_OT_live_render_sun, TURBOFIRE_OT_live_fit_box, TURBOFIRE_OT_live_pause_all, TURBOFIRE_OT_live_reset, TURBOFIRE_OT_live_remove,
+           TURBOFIRE_OT_live_render_sun, TURBOFIRE_OT_live_fit_box, TURBOFIRE_OT_live_measure_density, TURBOFIRE_OT_live_pause_all, TURBOFIRE_OT_live_reset, TURBOFIRE_OT_live_remove,
            TURBOFIRE_OT_live_bake, TURBOFIRE_OT_live_emitters,
            TURBOFIRE_OT_live_colliders, TURBOFIRE_PT_live, TURBOFIRE_PT_live_sim, TURBOFIRE_PT_live_forces, TURBOFIRE_PT_live_look, TURBOFIRE_PT_live_glow,
            TURBOFIRE_PT_live_filters, TURBOFIRE_OT_live_psystem, TURBOFIRE_OT_live_restore_preset, TURBOFIRE_OT_live_frame, TURBOFIRE_PT_live_particles,
