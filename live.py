@@ -4324,7 +4324,7 @@ PRESETS = {  # id: (category, name, description, overrides)
                           live_particle_color_mode="CUSTOM", live_particle_color=(0.6, 0.95, 1.0), live_particle_color_end=(0.5, 0.2, 1.0),
                           live_particle_size=0.006, live_particle_size_end=0.2)),
     "FROST_BREATH": ("MAGIC", "Frost Breath", "An icy breath: cold mist that sinks, with ice flakes",
-                     dict(live_smoke_color=(0.75, 0.88, 1.0), live_fuel=0.6, live_burn_rate=0.3, live_cooling=6.0, live_brightness=0.0, live_jet=(5.0, 0.0, 0.0),
+                     dict(look="DAYLIGHT", live_glow=False, live_smoke_color=(0.75, 0.88, 1.0), live_fuel=0.6, live_burn_rate=0.3, live_cooling=6.0, live_brightness=0.0, live_jet=(5.0, 0.0, 0.0),
                           live_smoke_weight=3.0, live_buoyancy=0.0, live_dissipation=0.8, live_smoke_amount=3.0, live_smoke_density=0.6, live_turbulence=2.0,
                           live_width=3.0, live_height=1.5, live_particles="ASH", live_particle_rate=150.0, live_particle_style="DOT",
                           live_particle_color_mode="CUSTOM", live_particle_color=(0.95, 0.98, 1.0), live_particle_color_end=(0.6, 0.8, 1.0))),
