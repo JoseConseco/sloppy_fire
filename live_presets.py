@@ -21,11 +21,11 @@ EXPLODE = dict(look="INFERNO", after=dict(live_smoke_mode="FLAT", live_glow_stre
                live_turbulence=2.0, live_turbulence_size=3.0, live_smoke_color=(0.1, 0.095, 0.09),
                live_expansion=1.5, live_emit_duration=0.9, live_width=4.0, live_height=5.0)
 
-CLOUDY = dict(live_fuel=1.0, live_burn_rate=0.5, live_buoyancy=5.0, live_vorticity=0.5, live_flame_vorticity=0.0, live_cooling=1.5,
+CLOUDY = dict(live_fuel=1.0, live_burn_rate=0.5, live_buoyancy=5.0, live_vorticity=0.1, live_flame_vorticity=0.0, live_cooling=1.5,
               live_smoke_amount=5.0, live_brightness=0.0, live_smoke_density=1.4, live_smoke_color=(0.93, 0.94, 0.96), live_emit_from="VOLUME",
               live_emit_duration=1.5, live_turbulence=1.0, live_turbulence_size=4.0, live_width=2.0, live_height=2.5, live_dissipation=0.08)
 # puffy clouds: a cluster of puffs with a flat base, a short emission, no weight and little lift: the puffs swell into billows
-PUFFY = dict(CLOUDY, emitter="PUFFS", live_smoke_weight=0.0, live_buoyancy=0.6, live_emit_duration=0.4, live_expansion=2.0, live_vorticity=0.2,
+PUFFY = dict(CLOUDY, emitter="PUFFS", live_smoke_weight=0.0, live_buoyancy=0.6, live_emit_duration=0.4, live_expansion=2.0, live_vorticity=0.1,
              live_turbulence=2.5, live_turbulence_size=2.0, live_sharpness=1.0, live_smoke_density=2.5,
              live_width=3.0, live_height=3.0)                   # room to swell: the puffs don't reach the walls
 LIQUID = dict(live_fuel=0.5, live_burn_rate=0.3, live_buoyancy=0.0, live_vorticity=1.0, live_flame_vorticity=0.0, live_cooling=6.0,
@@ -469,10 +469,10 @@ PRESETS = {  # id: (category, name, description, overrides)
                           live_particle_gravity=-1.0, live_particle_follow=0.5, live_particle_style="DOT", live_particle_color_mode="CUSTOM",
                           live_particle_color=(0.9, 0.95, 1.0), live_particle_color_end=(0.4, 0.6, 1.0), live_particle_size=0.006,
                           forces=[dict(kind="LINE", full_height=True, reach=0.5, strength=-6.0, flow=12.0)])),
-    "CUMULUS": ("CLOUD", "Cumulus Cloud", "A puffy fair-weather cloud", dict(PUFFY)),
-    "CRISP_CUMULUS": ("CLOUD", "Crisp Cumulus", "Hard-edged cauliflower billows", dict(PUFFY, live_buoyancy=2.0, live_emit_duration=1.0, live_expansion=0.6,
-                                                                                    live_vorticity=3.0, live_turbulence=2.0, live_turbulence_size=1.5,
-                                                                                       live_cooling=0.6)),
+    "CUMULUS": ("CLOUD", "Cumulus Cloud", "A puffy fair-weather cloud", dict(PUFFY, live_expansion=4.0, live_drag=1.0, live_cooling=2.0,
+                                                                         live_shredding=11.0)),   # the maintainer's tuned cloud
+    "CRISP_CUMULUS": ("CLOUD", "Crisp Cumulus", "Hard-edged cauliflower billows", dict(PUFFY, live_buoyancy=1.0, live_emit_duration=1.0, live_expansion=3.0,
+                                                                                    live_turbulence_size=1.5, live_cooling=2.0, live_drag=0.64)),
     "ERODED_CLOUD": ("CLOUD", "Eroded Cloud", "A puff whose edges are torn into wisps", dict(PUFFY, live_dissipation=0.3, live_turbulence=4.5,
                                                                                          live_turbulence_size=1.0)),
     "CUMULONIMBUS": ("CLOUD", "Cumulonimbus", "A tall tower of cloud", dict(CLOUDY, emitter="PUFFS", live_smoke_weight=0.0, live_buoyancy=9.0,
