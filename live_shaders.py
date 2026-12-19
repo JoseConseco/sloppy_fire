@@ -41,6 +41,16 @@ float noise(vec3 x) {
 }
 """
 
+# the pressure of a neighbour cell, as the pressure passes read it (pc: the pressure of the cell itself).
+# Floor and colliders: zero pressure gradient; open sides and top: pressure 0. Without PRESSURE_SOLID: no reads of the solid grid
+PRESSURE_SOLID = "  if (texelFetch(solid, c, 0).r > 0.5) return pc;\n"
+PRESSURE_AT = """
+float P(ivec3 c, float pc) {
+  if (c.z < 0) return pc;
+  if (outside(c, N)) return 0.0;
+""" + PRESSURE_SOLID + """  return texelFetch(prs, c, 0).r;
+}"""
+
 SHADERS = {
     # mask <- 0
     "clear": dict(
@@ -582,14 +592,7 @@ void main(){
         samplers=[("prs", "FLOAT_3D"), ("div", "FLOAT_3D"), ("solid", "FLOAT_3D")],
         images=[("dst", "R32F", "WRITE")],
         consts=[("VEC3", "N")],
-        src="""
-// floor and colliders: zero pressure gradient; open sides and top: pressure 0
-float P(ivec3 c, float pc) {
-  if (c.z < 0) return pc;
-  if (outside(c, N)) return 0.0;
-  if (texelFetch(solid, c, 0).r > 0.5) return pc;
-  return texelFetch(prs, c, 0).r;
-}
+        src=PRESSURE_AT + """
 void main(){
   ivec3 c = cell(); if (outside(c, N)) return;
   float pc = texelFetch(prs, c, 0).r;
@@ -603,12 +606,7 @@ void main(){
         samplers=[("prs", "FLOAT_3D"), ("div", "FLOAT_3D")],
         images=[("dst", "R32F", "WRITE")],
         consts=[("VEC3", "N")],
-        src="""
-float P(ivec3 c, float pc) {
-  if (c.z < 0) return pc;
-  if (outside(c, N)) return 0.0;
-  return texelFetch(prs, c, 0).r;
-}
+        src=PRESSURE_AT.replace(PRESSURE_SOLID, "") + """
 void main(){
   ivec3 c = cell(); if (outside(c, N)) return;
   float pc = texelFetch(prs, c, 0).r;
@@ -621,13 +619,7 @@ void main(){
         samplers=[("vel", "FLOAT_3D"), ("prs", "FLOAT_3D"), ("solid", "FLOAT_3D")],
         images=[("dst", "RGBA32F", "WRITE")],
         consts=[("VEC3", "N")],
-        src="""
-float P(ivec3 c, float pc) {
-  if (c.z < 0) return pc;
-  if (outside(c, N)) return 0.0;
-  if (texelFetch(solid, c, 0).r > 0.5) return pc;
-  return texelFetch(prs, c, 0).r;
-}
+        src=PRESSURE_AT + """
 void main(){
   ivec3 c = cell(); if (outside(c, N)) return;
   float pc = texelFetch(prs, c, 0).r;
