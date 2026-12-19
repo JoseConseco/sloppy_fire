@@ -31,7 +31,8 @@ The live mode simulates fire, smoke and sparks on your graphics card, right in t
 | `Restart` | Starts the fire again from the first step. It also fits the box around the emitters again. |
 | `New Live Fire from Selected` | Shows when you select meshes that do not burn yet while the scene already has a fire: a second fire from them. |
 | Frame Fire (the magnifier) | Brings the whole fire box into view. |
-| `Bake to VDB` | Saves every frame of the scene's frame range. See [Baking](#baking). Press `Esc` to stop it. |
+| `Bake to VDB` | Saves every frame of the scene's frame range (or of `Custom Range`). See [Baking](#baking). Press `Esc` to stop it. |
+| `Resume` | Shown after you stop a bake with `Esc`. The bake goes on from the frame where it stopped. See [Stop and resume a bake](#stop-and-resume-a-bake). |
 | `Baked Playback` | Shown after a bake. See [Baked playback](#baked-playback). |
 | `Remove Live Fire` | Deletes the fire box. Your mesh is not changed. |
 
@@ -394,6 +395,8 @@ Keyframes and modifiers also work on force objects (`Strength`, `Flow`) and on B
 | Substeps | Steps per update. More gives finer, livelier detail and is slower. New scenes start with 4. |
 | Pressure Iterations | More keeps the flow tighter. It costs speed. |
 | Frame Step | The bake writes a VDB file only every this many frames. The frames between show the last written frame, and use no extra disk space. The simulation still runs every frame. |
+| Custom Range | Bake only the frames from `Start` to `End`. The fire still starts at the scene's first frame, so it is already burning at `Start`. Off: the bake writes the scene's frame range. |
+| Start, End | The first and the last frame the bake writes, with `Custom Range` on. `Start` is never before the scene's first frame. |
 | Seamless Loop | The bake loops: it simulates `Loop Blend` frames past the last frame and blends them into the first frames, so the last frame flows into the first. For game effects and backgrounds. Only the bake loops, not the live preview. Particles do not blend. |
 | Loop Blend | Frames over which the end blends into the start. Longer gives a softer seam. The blend takes at most half of the frame range. |
 | Status Line | The line at the bottom left of the 3D View: playing or paused, the step and how long one step takes. |
@@ -413,6 +416,28 @@ After the bake there are new objects:
 - one object per particle system (**…_Sparks**, **…_Embers**, **…_Ash**, **…_Debris**): the particles, loaded by Geometry Nodes, with a matching material.
 
 If you change a simulation setting after the bake, the panel shows *Settings changed since the bake: bake again*. Look settings don't need a new bake in the viewport.
+
+#### Bake part of the frames
+
+Turn on `Custom Range` (in `Advanced`) and set `Start` and `End`. The fire still starts at the scene's first frame. Until `Start` it only runs, and nothing is written. Then the bake writes the frames from `Start` to `End`. The baked volume starts at `Start`.
+
+Use it to skip the first frames, while the fire grows, or to bake a long scene in parts.
+
+#### Stop and resume a bake
+
+Press `Esc` to stop a bake. The frames written so far stay, and the baked volume plays them. Turbo Fire also saves the state of the fire next to the VDB files (`resume.json` and `resume_….npz`).
+
+Then `Resume` shows next to `Bake to VDB`. Click it and the bake goes on from the frame where it stopped. The new frames join the old ones: you get one bake, the same as if it never stopped.
+
+| | |
+| --- | --- |
+| When `Resume` shows | After a stopped bake, while the simulation settings, the box and the scene's first frame are the same as then. |
+| What it keeps | The frame range, `Seamless Loop` and the speed of the stopped bake, even if you change them before you resume. |
+| `Bake to VDB` | Starts a new bake. The saved state is deleted. |
+| Disk space | The saved state is a few MB up to a few hundred MB at high resolution. It is deleted when the bake ends. |
+
+!!! note
+    `Resume` hides when you change a simulation setting. Change it back and `Resume` shows again. Moving an emitter by hand is not checked: resume only with the scene as it was.
 
 #### Baked playback
 
