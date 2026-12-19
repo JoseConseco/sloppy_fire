@@ -36,11 +36,12 @@ def version():
 
 
 def presets():
-    """[(key, category, name, description)] in the order of live_presets.py"""
-    src = (ROOT / "live_presets.py").read_text()
-    body = src[src.index("PRESETS = {"):]
-    body = body[:body.index("\n}\n")]
-    return re.findall(r'^\s+"([A-Z_0-9]+)": \("([A-Z]+)", "([^"]+)", "([^"]+)"', body, re.M)
+    """[(key, category, name, description)] in the order of live_presets.py (data only: it loads without Blender)"""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("tf_live_presets", ROOT / "live_presets.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return [(k, v[0], v[1], v[2]) for k, v in mod.PRESETS.items()]
 
 
 def render_page(cid, text):

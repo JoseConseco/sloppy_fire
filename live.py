@@ -2255,7 +2255,7 @@ class TurboFireEmitter(bpy.types.PropertyGroup):
     heat: bpy.props.FloatProperty(name="Heat", default=1.0, min=0.0, soft_max=4.0, description="How hot this emitter's gas is. At 0 its fuel does not ignite")
     particles: bpy.props.FloatProperty(name="Particles", default=1.0, min=0.0, soft_max=4.0,
                                        description="How many sparks or embers this emitter gives off. 1: the particle Rate, 0: none")
-    use_frames: bpy.props.BoolProperty(name="Only Between Frames", default=False, description="This emitter gives off fire only from Start to End")
+    use_frames: bpy.props.BoolProperty(name="Frame Range", default=False, description="This emitter gives off fire only from Start to End")
     frame_start: bpy.props.IntProperty(name="Start", default=1, description="First frame this emitter gives off fire")
     frame_end: bpy.props.IntProperty(name="End", default=50, description="Last frame this emitter gives off fire")
 

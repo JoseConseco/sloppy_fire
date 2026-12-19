@@ -90,7 +90,7 @@ With several emitters, each one can burn in its own way. In the `Emitters` box, 
 | Smoke | How much smoke this emitter gives off. |
 | Heat | How hot its gas is. At 0 its fuel does not ignite. |
 | Particles | How many sparks or embers it gives off. 1 is the particle `Rate`, 0 is none. |
-| Only Between Frames | The emitter burns only from `Start` to `End` (both frames included). Before and after, it does nothing. |
+| Frame Range | The emitter burns only from `Start` to `End` (both frames included). Before and after, it does nothing. |
 
 You can keyframe these settings, like any other. Changes show while the fire plays.
 
