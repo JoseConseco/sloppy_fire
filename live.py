@@ -557,6 +557,25 @@ void main(){
   imageStore(dst, c, vec4((s - texelFetch(div, c, 0).r) / 6.0));
 }""",
     ),
+    # the same without colliders (most fires): no reads of the solid grid
+    "jacobi_open": dict(
+        samplers=[("prs", "FLOAT_3D"), ("div", "FLOAT_3D")],
+        images=[("dst", "R32F", "WRITE")],
+        consts=[("VEC3", "N")],
+        src="""
+float P(ivec3 c, float pc) {
+  if (c.z < 0) return pc;
+  if (outside(c, N)) return 0.0;
+  return texelFetch(prs, c, 0).r;
+}
+void main(){
+  ivec3 c = cell(); if (outside(c, N)) return;
+  float pc = texelFetch(prs, c, 0).r;
+  float s = P(c + ivec3(1,0,0), pc) + P(c - ivec3(1,0,0), pc) + P(c + ivec3(0,1,0), pc)
+          + P(c - ivec3(0,1,0), pc) + P(c + ivec3(0,0,1), pc) + P(c - ivec3(0,0,1), pc);
+  imageStore(dst, c, vec4((s - texelFetch(div, c, 0).r) / 6.0));
+}""",
+    ),
     "project": dict(
         samplers=[("vel", "FLOAT_3D"), ("prs", "FLOAT_3D"), ("solid", "FLOAT_3D")],
         images=[("dst", "RGBA32F", "WRITE")],
@@ -1769,9 +1788,14 @@ class LiveSim:
         a, b = "p", "p2"
         if s.live_expansion > 0.0:                          # keep part of the last pressure: all of it bounces back after a blast
             D(self._run("pscale", images=[("prs", "p")], N=N, k=0.7), *g)
-        for _ in range(s.live_pressure_iterations):
-            D(self._run("jacobi", samplers=[("prs", a), ("div", "div"), ("solid", "solid")], images=[("dst", b)], N=N), *g)
-            a, b = b, a
+        if self.collider_names or solid_emit:
+            for _ in range(s.live_pressure_iterations):
+                D(self._run("jacobi", samplers=[("prs", a), ("div", "div"), ("solid", "solid")], images=[("dst", b)], N=N), *g)
+                a, b = b, a
+        else:                                               # nothing solid in the box: half the texture reads
+            for _ in range(s.live_pressure_iterations):
+                D(self._run("jacobi_open", samplers=[("prs", a), ("div", "div")], images=[("dst", b)], N=N), *g)
+                a, b = b, a
         D(self._run("project", samplers=[("vel", "vel"), ("prs", a), ("solid", "solid")], images=[("dst", "vel2")], N=N), *g)
         self.tex["vel"], self.tex["vel2"] = self.tex["vel2"], self.tex["vel"]
         self.tex["scal"], self.tex["scal2"] = self.tex["scal2"], self.tex["scal"]
