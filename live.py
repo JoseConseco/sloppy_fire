@@ -1874,6 +1874,48 @@ class LiveSim:
         arr = np.frombuffer(self.tex[getattr(self, "view", "scal")].read(), dtype=np.float32)
         return arr.reshape(self.N[2], self.N[1], self.N[0], 4)
 
+    def save_state(self):
+        """-> (arrays, info): what the next step reads from the last one, to go on later exactly from here (a cancelled bake).
+        The other textures are rebuilt or cleared by every step"""
+        keys = ["vel", "scal", "p"] + [k for k in ("dye", "trail") if k in self.tex]
+        keys += [k for slot in range(4) for k in _pkeys(slot) if k in self.tex]
+        arrays = {k: np.frombuffer(self.tex[k].read(), dtype=np.float32).copy() for k in keys}
+        rng = self.__dict__.get("eddy_rng")
+        info = dict(formats={k: self.tex[k].format for k in keys}, frame=self.frame, time=self.time,
+                    pcursor={str(k): v for k, v in self.pcursor.items()}, pfrac={str(k): v for k, v in self.pfrac.items()},
+                    shift=list(self.shift), follow_offset=list(self.follow_offset) if self.follow_offset is not None else None,
+                    follow_target=getattr(self, "follow_target", None), spawn_rng=self.spawn_rng.bit_generator.state,
+                    eddy_rng=rng.bit_generator.state if rng is not None else None,
+                    eddies={n: [{k: list(v) if isinstance(v, Vector) else v for k, v in e.items()} for e in st]
+                            for n, st in self.__dict__.get("eddy_state", {}).items()})
+        return arrays, info
+
+    def load_state(self, arrays, info):
+        """The other half of save_state: same grid size (N) as when it was saved"""
+        for k, arr in arrays.items():
+            part = k.startswith(("ppos", "pvel"))
+            size = (128, PCOUNT // 128) if part else self.N
+            fmt = info["formats"][k]
+            if arr.size != size[0] * size[1] * (size[2] if len(size) > 2 else 1) * (4 if fmt.startswith("RGBA") else 1):
+                raise ValueError(f"texture {k} has another size")
+            t = gpu.types.GPUTexture(size, format=fmt, data=gpu.types.Buffer("FLOAT", arr.size, arr.astype(np.float32).ravel()))
+            if not part:                               # (as made in _alloc / step: trails are read voxel by voxel)
+                t.filter_mode(k != "trail")
+            self.tex[k] = t
+        self.frame, self.time = info["frame"], info["time"]
+        self.pcursor = {int(k): v for k, v in info["pcursor"].items()}
+        self.pfrac = {int(k): v for k, v in info["pfrac"].items()}
+        self.shift = list(info["shift"])
+        self.follow_offset = Vector(info["follow_offset"]) if info["follow_offset"] is not None else None
+        self.follow_target = info["follow_target"]
+        self.spawn_rng.bit_generator.state = info["spawn_rng"]
+        if info["eddy_rng"] is not None:
+            self.eddy_rng = np.random.default_rng(7)
+            self.eddy_rng.bit_generator.state = info["eddy_rng"]
+        self.eddy_state = {n: [{k: Vector(v) if k in ("pos", "drift", "axis") else v for k, v in e.items()} for e in st]
+                           for n, st in info["eddies"].items()}
+        self.light_key = None
+
 
 # ---------------------------------------------------------------- drawing
 _BOX = None
@@ -3460,12 +3502,71 @@ def _write_vdb(path, arr, voxel, fire_light=None, velocity=None, dye=None, offse
     vdb.write(path, grids=grids)
 
 
+def _bake_range(scene):
+    """(first, last) frame the bake writes: the scene's frame range, or Custom Range (never before the scene's first frame,
+    where the fire starts)"""
+    s = scene.turbo_fire
+    if not s.live_bake_range:
+        return scene.frame_start, scene.frame_end
+    r0 = max(s.live_bake_start, scene.frame_start)
+    return r0, max(s.live_bake_end, r0)
+
+
+def _mkey(m):
+    return [round(v, 5) for r in m for v in r]
+
+
+RESUME_FILE = "resume.json"     # the checkpoint of a cancelled bake: this (settings, frames) + resume_<tag>.npz (the grids)
+_RESUME_CACHE = {}              # path -> (file time, its contents): the panel asks on every redraw
+
+
+def _remove_resume(folder):
+    for f in os.listdir(folder) if os.path.isdir(folder) else ():
+        if f == RESUME_FILE or (f.startswith("resume_") and (f.endswith(".npz") or f.endswith(".tmp"))):
+            os.remove(os.path.join(folder, f))
+
+
+def _resume_info(context, domain):
+    """The checkpoint of this fire's cancelled bake when Resume can go on from it with the current settings, else None"""
+    import json
+    folder = os.path.join(_cache_dir(domain.name), "vdb")
+    path = os.path.join(folder, RESUME_FILE)
+    try:
+        mt = os.path.getmtime(path)
+    except OSError:
+        return None
+    hit = _RESUME_CACHE.get(path)
+    if hit is None or hit[0] != mt:
+        try:
+            with open(path) as f:
+                hit = _RESUME_CACHE[path] = (mt, json.load(f))
+        except (OSError, ValueError):
+            return None
+    info = hit[1]
+    s = context.scene.turbo_fire
+    if (info.get("hash") != _sim_hash(context) or info.get("f0") != context.scene.frame_start or info.get("box") != list(_box_key(domain))
+            or info.get("follow") != bool(s.live_follow) or not os.path.exists(os.path.join(folder, info.get("file", ""))) or
+            (not s.live_follow and info.get("matrix0") != _mkey(domain.matrix_world))):   # (Follow Emitters: the bake fits the box again)
+        return None
+    return info
+
+
 class TURBOFIRE_OT_live_bake(bpy.types.Operator):
     bl_idname = "turbo_fire.live_bake"
     bl_label = "Bake to VDB"
     bl_description = ("Simulate the scene frame range on the GPU and save it as OpenVDB files next to the .blend: "
-                      "a Volume object that renders in Cycles and EEVEE. Esc cancels")
+                      "a Volume object that renders in Cycles and EEVEE. Esc cancels, and Resume can go on from there later")
     bl_options = {"REGISTER"}
+
+    resume: bpy.props.BoolProperty(name="Resume", default=False, options={"HIDDEN", "SKIP_SAVE"},
+                                   description="Go on with the cancelled bake from the frame where it stopped")
+
+    @classmethod
+    def description(cls, context, props):
+        if props.resume:
+            return ("Go on with the cancelled bake from the frame where it stopped. "
+                    "The new files join the ones already written: one bake, as if it never stopped")
+        return cls.bl_description
 
     @classmethod
     def poll(cls, context):
@@ -3476,6 +3577,10 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
         scene = context.scene
         self.s = scene.turbo_fire
         self.domain = find_live_domain(context)
+        info = _resume_info(context, self.domain) if self.resume else None
+        if self.resume and info is None:
+            self.report({"ERROR"}, "No cancelled bake to go on with, or settings changed since: bake again")
+            return {"CANCELLED"}
         _PLAYING.discard(self.domain.name)
         self.frame_before = scene.frame_current
         self.matrix_before = self.domain.matrix_world.copy()   # Follow Emitters moves the box during the bake: put it back after
@@ -3489,23 +3594,69 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
             return {"CANCELLED"}
         self.folder = os.path.join(_cache_dir(self.domain.name), "vdb")
         os.makedirs(self.folder, exist_ok=True)
-        for f in os.listdir(self.folder):          # only our own frames
-            if (f.startswith("fire_") and f.endswith(".vdb")) or (f.startswith("sparks") and f.endswith(".ply")):
-                os.remove(os.path.join(self.folder, f))
-        # new file names for every bake: Blender caches volume / PLY files by path and would keep showing an older bake
-        self.tag = f"{int(time.time() * 10) % 10 ** 8:08d}"
-        self.dyed = False
-        self.f0, self.f1 = scene.frame_start, scene.frame_end
-        self.frame = self.f0
-        # Seamless Loop: the first frames are kept (half floats, next to the VDBs), then the fire runs on past the end and
-        # those extra frames are blended into the first ones
-        self.loop = min(self.s.live_loop_blend, (self.f1 - self.f0 + 1) // 2) if self.s.live_loop and not self.s.live_follow else 0
-        self.dt = self.s.live_speed / (scene.render.fps / scene.render.fps_base)
+        if info is not None:
+            err = self._restore(info)
+            if err:
+                _own_frame_set(scene, self.frame_before)
+                self.domain.matrix_world = self.matrix_before
+                SIMS.pop(self.domain.name, None)
+                self.report({"ERROR"}, err)
+                return {"CANCELLED"}
+        else:
+            _remove_resume(self.folder)            # a new bake: the old checkpoint can't go on with these files
+            for f in os.listdir(self.folder):      # only our own frames
+                if (f.startswith("fire_") and f.endswith(".vdb")) or (f.startswith("sparks") and f.endswith(".ply")) or f.startswith("loop_"):
+                    os.remove(os.path.join(self.folder, f))
+            # new file names for every bake: Blender caches volume / PLY files by path and would keep showing an older bake
+            self.tag = f"{int(time.time() * 10) % 10 ** 8:08d}"
+            self.dyed = False
+            self.f0 = scene.frame_start            # the fire always starts here
+            self.r0, self.r1 = _bake_range(scene)  # the frames written (Custom Range: the frames before r0 only simulate)
+            self.frame = self.f0
+            self.last_vdb = None
+            # Seamless Loop: the first frames are kept (half floats, next to the VDBs), then the fire runs on past the end and
+            # those extra frames are blended into the first ones
+            self.loop = min(self.s.live_loop_blend, (self.r1 - self.r0 + 1) // 2) if self.s.live_loop and not self.s.live_follow else 0
+            self.dt = self.s.live_speed / (scene.render.fps / scene.render.fps_base)
         wm = context.window_manager
-        wm.progress_begin(0, self.f1 - self.f0 + 1 + self.loop)
+        wm.progress_begin(0, self.r1 - self.f0 + 1 + self.loop)
         self.timer = wm.event_timer_add(0.001, window=context.window)
         wm.modal_handler_add(self)
         return {"RUNNING_MODAL"}
+
+    def _restore(self, info):
+        """Resume: the bake's own state and the simulation's from the checkpoint. -> an error message, or None"""
+        if list(self.sim.N) != info["N"] or _mkey(self.domain.matrix_world) != info["matrix0"]:
+            return "The fire's box changed since the bake stopped: bake again"
+        try:
+            with np.load(os.path.join(self.folder, info["file"])) as z:
+                arrays = {k: z[k] for k in z.files}
+            self.sim.load_state(arrays, info["sim"])
+        except (OSError, ValueError, KeyError) as e:
+            return f"Could not read the checkpoint ({e}): bake again"
+        for k in ("tag", "f0", "r0", "r1", "loop", "frame", "dt", "dyed"):
+            setattr(self, k, info[k])
+        self.last_vdb = os.path.join(self.folder, info["last_vdb"]) if info["last_vdb"] else None
+        if info["follow"]:
+            self.domain.matrix_world = Matrix(info["matrix"])     # Follow Emitters: where the box had moved to
+        return None
+
+    def _save_resume(self, context):
+        """Esc: keep what Resume needs to go on exactly from this frame, next to the VDB files"""
+        import json
+        arrays, sim_info = self.sim.save_state()
+        name = f"resume_{self.tag}.npz"
+        with open(os.path.join(self.folder, name + ".tmp"), "wb") as f:   # (compressed: the empty air takes no space)
+            np.savez_compressed(f, **arrays)
+        os.replace(os.path.join(self.folder, name + ".tmp"), os.path.join(self.folder, name))
+        info = dict(hash=_sim_hash(context), file=name, tag=self.tag, f0=self.f0, r0=self.r0, r1=self.r1, loop=self.loop,
+                    frame=self.frame, dt=self.dt, dyed=self.dyed, last_vdb=os.path.basename(self.last_vdb) if self.last_vdb else None,
+                    N=list(self.sim.N), box=list(_box_key(self.domain)), follow=bool(self.s.live_follow), matrix0=_mkey(self.dom_matrix0),
+                    matrix=[list(r) for r in self.domain.matrix_world], sim=sim_info)
+        path = os.path.join(self.folder, RESUME_FILE)
+        with open(path + ".tmp", "w") as f:
+            json.dump(info, f)
+        os.replace(path + ".tmp", path)
 
     def modal(self, context, event):
         if event.type == "ESC":
@@ -3513,14 +3664,16 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
         if event.type != "TIMER":
             return {"PASS_THROUGH"}
         scene = context.scene
-        extra = self.frame - self.f1 - 1               # >= 0: Seamless Loop, the frames past the end
-        out = self.f0 + extra if extra >= 0 else self.frame   # the frame this one is written as
+        extra = self.frame - self.r1 - 1               # >= 0: Seamless Loop, the frames past the end
+        out = self.r0 + extra if extra >= 0 else self.frame   # the frame this one is written as
         _own_frame_set(scene, out)                  # animated emitters follow the timeline (past the end: from the start again)
         for _ in range(self.s.live_substeps):
             self.sim.step(self.s, self.dt / self.s.live_substeps)
+        if self.frame < self.r0:                    # Custom Range: before its start the fire only burns, nothing is written
+            return self._next(context)
         path = os.path.join(self.folder, f"fire_{self.tag}_{out:04d}.vdb")
-        early = self.frame - self.f0 < self.loop       # kept for the loop: always written
-        if extra < 0 and not early and (self.frame - self.f0) % max(1, self.s.live_bake_step) and getattr(self, "last_vdb", None):
+        early = self.frame - self.r0 < self.loop       # kept for the loop: always written
+        if extra < 0 and not early and (self.frame - self.r0) % max(1, self.s.live_bake_step) and self.last_vdb:
             try:                                    # Frame Step: hold the last written frame (a hard link uses no space)
                 os.link(self.last_vdb, path)
             except OSError:
@@ -3540,7 +3693,7 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
         if dye is not None:
             self.dyed = True
             dye = dye * fade[..., None] if fade is not None else dye
-        keep = os.path.join(self.folder, f"loop_{self.tag}_{(extra if extra >= 0 else self.frame - self.f0):04d}.npz")
+        keep = os.path.join(self.folder, f"loop_{self.tag}_{(extra if extra >= 0 else self.frame - self.r0):04d}.npz")
         if extra < 0 and early:
             np.savez(keep, arr=arr.astype(np.float16), vel=vel.astype(np.float16),
                      **({"glow": glow.astype(np.float16)} if glow is not None else {}), **({"dye": dye.astype(np.float16)} if dye is not None else {}))
@@ -3561,15 +3714,20 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
         return self._next(context)
 
     def _next(self, context):
-        if self.frame <= self.f1:                   # (past the end, Seamless Loop: the particles of the start stay as they are)
+        if self.r0 <= self.frame <= self.r1:        # (past the end, Seamless Loop: the particles of the start stay as they are)
             for slot, _ps in particle_systems(self.s):
                 _write_ply(os.path.join(self.folder, f"sparks{slot or ''}_{self.tag}_{self.frame}.ply"), *self.sim.read_particles(slot))
         context.window_manager.progress_update(self.frame - self.f0)
-        txt = f"baking frame {self.frame} / {self.f1}" if self.frame <= self.f1 else f"blending the loop {self.frame - self.f1} / {self.loop}"
+        if self.frame < self.r0:
+            txt = f"running up to the first frame {self.frame} / {self.r0}"
+        elif self.frame <= self.r1:
+            txt = f"baking frame {self.frame} / {self.r1}"
+        else:
+            txt = f"blending the loop {self.frame - self.r1} / {self.loop}"
         context.area.header_text_set(f"Turbo Fire: {txt}   (Esc cancels)") if context.area else None
         _redraw()
         self.frame += 1
-        if self.frame > self.f1 + self.loop:
+        if self.frame > self.r1 + self.loop:
             return self._finish(context)
         return {"RUNNING_MODAL"}
 
@@ -3580,17 +3738,29 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
         if context.area:
             context.area.header_text_set(None)
         _own_frame_set(context.scene, self.frame_before)
+        saved = False
+        if cancelled and self.frame > self.f0:      # (before the box goes back: Follow Emitters goes on from where it is now)
+            try:
+                self._save_resume(context)
+                saved = True
+            except (OSError, ValueError) as e:
+                self.report({"WARNING"}, f"Could not save the bake to resume it later: {e}")
+        if not saved:
+            _remove_resume(self.folder)
         if self.s.live_follow:
             self.domain.matrix_world = self.matrix_before
             SIMS.pop(self.domain.name, None)
-        done = min(self.frame, self.f1 + 1) - self.f0
-        for f in os.listdir(self.folder):           # loop frames not used (cancelled)
-            if f.startswith(f"loop_{self.tag}_"):
-                os.remove(os.path.join(self.folder, f))
+        done = min(self.frame, self.r1 + 1) - self.r0
+        if not saved:                               # loop frames not used (cancelled); a checkpoint still needs them
+            for f in os.listdir(self.folder):
+                if f.startswith(f"loop_{self.tag}_"):
+                    os.remove(os.path.join(self.folder, f))
         if done <= 0:
+            if saved:
+                self.report({"INFO"}, "Cancelled before the first frame of the bake: Resume goes on from here")
             return {"CANCELLED"}
         remove_preview(self.domain.name)            # the baked volume takes over
-        vol = _baked_volume(self.domain, self.sim, os.path.join(self.folder, f"fire_{self.tag}_{self.f0:04d}.vdb"), self.f0, done, self.s,
+        vol = _baked_volume(self.domain, self.sim, os.path.join(self.folder, f"fire_{self.tag}_{self.r0:04d}.vdb"), self.r0, done, self.s,
                             self.dyed, self.dom_matrix0)
         for slot, ps in particle_systems(self.s):
             _sparks_object(self.domain, self.folder, ps, self.tag, slot)
@@ -3601,7 +3771,8 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
             vol.hide_set(True)                      # baked playback draws it with the live renderer
         _ensure_draw_handler()
         _redraw()
-        self.report({"WARNING" if cancelled else "INFO"}, f"{'Cancelled: ' if cancelled else ''}baked {done} frames into {vol.name}")
+        msg = f"baked {done} frames into {vol.name}" + (" (Resume goes on from here)" if saved else "")
+        self.report({"WARNING" if cancelled else "INFO"}, f"{'Cancelled: ' if cancelled else ''}{msg}")
         return {"FINISHED"}
 
 
@@ -4599,7 +4770,13 @@ class TURBOFIRE_PT_live(bpy.types.Panel):
         if sim:
             layout.label(text=f"Grid {sim.N[0]} x {sim.N[1]} x {sim.N[2]}, step {sim.frame}")
         sc = context.scene
-        layout.operator(TURBOFIRE_OT_live_bake.bl_idname, icon="FILE_VOLUME", text=f"Bake to VDB (frames {sc.frame_start}-{sc.frame_end})")
+        r0, r1 = _bake_range(sc)
+        row = layout.row(align=True)
+        row.operator(TURBOFIRE_OT_live_bake.bl_idname, icon="FILE_VOLUME", text=f"Bake to VDB (frames {r0}-{r1})")
+        info = _resume_info(context, domain)
+        if info is not None:                                  # a cancelled bake that can go on
+            at = f"frame {info['frame']}" if info["frame"] <= info["r1"] else "loop"
+            row.operator(TURBOFIRE_OT_live_bake.bl_idname, icon="PLAY", text=f"Resume ({at})").resume = True
         vols = [v for v in _baked_volumes(sc) if v.get(LIVE_TAG + "_baked") == domain.name]
         if vols:
             layout.prop(s, "live_show_bake", toggle=True, icon="PLAY" if s.live_show_bake else "HIDE_OFF")
@@ -4889,7 +5066,14 @@ class TURBOFIRE_PT_live_particles(_LiveSub, bpy.types.Panel):
 
 class TURBOFIRE_PT_live_advanced(_LiveSub, bpy.types.Panel):
     bl_label = "Advanced"
-    props = ("live_speed", "live_timeline_play", "live_play_timeline", "live_substeps", "live_pressure_iterations", "live_bake_step", "live_loop", "live_loop_blend", "live_show_status", "live_box_gizmo", "live_box_symmetric")
+    props = ("live_speed", "live_timeline_play", "live_play_timeline", "live_substeps", "live_pressure_iterations", "live_bake_step", "live_bake_range",
+             "live_bake_start", "live_bake_end", "live_loop", "live_loop_blend", "live_show_status", "live_box_gizmo", "live_box_symmetric")
+
+    def draw_prop(self, context, layout, s, p):
+        if p in ("live_bake_start", "live_bake_end") and not s.live_bake_range:
+            layout = layout.column()
+            layout.active = False
+        layout.prop(s, p)
 
 
 LIVE_PROPS = dict(
@@ -5022,6 +5206,12 @@ LIVE_PROPS = dict(
     live_bake_step=bpy.props.IntProperty(name="Frame Step", default=1, min=1, soft_max=8,
                                          description="Write a VDB only every this many frames; the frames between hold the last one "
                                                      "(saves disk space for slow smoke). The simulation still runs every frame"),
+    live_bake_range=bpy.props.BoolProperty(name="Custom Range", default=False,
+                                           description="Write only the frames from Start to End. The fire still starts at the scene's first "
+                                                       "frame, so it is already burning at Start. Off: the scene's frame range"),
+    live_bake_start=bpy.props.IntProperty(name="Start", default=1, min=0,
+                                          description="The first frame the bake writes (not before the scene's first frame)"),
+    live_bake_end=bpy.props.IntProperty(name="End", default=250, min=0, description="The last frame the bake writes"),
     live_pixelate=bpy.props.IntProperty(name="Pixelate", default=0, min=0, max=32,
                                         description="Draw the fire in blocks of this many pixels: a retro, pixel-art look (viewport and sprites). 0 = off"),
     live_ray_quality=bpy.props.FloatProperty(name="Ray Quality", default=1.0, min=0.25, max=4.0,
