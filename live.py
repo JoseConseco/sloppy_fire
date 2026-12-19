@@ -3821,6 +3821,193 @@ class TURBOFIRE_PT_live_forces(_LiveSub, bpy.types.Panel):
                 _draw_blender_field(box, o)
 
 
+# ---------------------------------------------------------------- colour ramp presets
+# built-in ramps (always there) and the user's own, saved in the extension's user folder (all .blend files, kept across updates)
+def _builtin_ramps():
+    from .live_presets import INFERNO_RAMP, CINEMA_RAMP, HEAT_SMOKE
+    own = {k: PRESETS[k][3]["ramp"] for k in ("ENERGY_BALL", "FAIRY_DUST") if k in PRESETS and "ramp" in PRESETS[k][3]}
+    out = {"Fire": FLAME_RAMP, "Inferno": INFERNO_RAMP, "Cinematic": CINEMA_RAMP}
+    if "ENERGY_BALL" in own:
+        out["Blue Energy"] = own["ENERGY_BALL"]
+    if "FAIRY_DUST" in own:
+        out["Fairy Blue"] = own["FAIRY_DUST"]
+    out.update({"Grey Smoke": SMOKE_RAMP, "Heat Smoke": HEAT_SMOKE})
+    return {k: dict(stops=[list((p, list(c))) for p, c in v]) for k, v in out.items()}
+
+
+def _ramp_file():
+    return os.path.join(bpy.utils.extension_path_user(__package__, create=True), "ramp_presets.json")
+
+
+def _user_ramps():
+    import json
+    try:
+        with open(_ramp_file()) as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_user_ramps(data):
+    import json
+    path = _ramp_file()
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(data, f, indent=1)
+    os.replace(tmp, path)                                  # never leaves a half-written file
+
+
+def _ramp_of(kind):
+    rn = _ramp_nodes()
+    return None if rn is None else rn[0 if kind == "flame" else 1]
+
+
+def _ramp_icon(p):
+    """A small swatch of the ramp (left to right, transparent parts over dark grey) for the preset list; 0 when it cannot be made"""
+    pc = _PREVIEWS.get("ramps")
+    stops = p.get("stops") or []
+    if pc is None or not stops:
+        return 0
+    key = repr(stops) + str(p.get("interpolation", ""))
+    if key not in pc:
+        stops = sorted(((float(s[0]), [float(c) for c in s[1]]) for s in stops), key=lambda s: s[0])
+        W = H = 32
+        row = []
+        for x in range(W):
+            t = x / (W - 1)
+            if t <= stops[0][0]:
+                c = stops[0][1]
+            elif t >= stops[-1][0]:
+                c = stops[-1][1]
+            elif p.get("interpolation") == "CONSTANT":
+                c = [s for s in stops if s[0] <= t][-1][1]
+            else:
+                i = next(k for k in range(1, len(stops)) if stops[k][0] >= t)
+                (p0, c0), (p1, c1) = stops[i - 1], stops[i]
+                f = (t - p0) / max(p1 - p0, 1e-6)
+                c = [a + (b - a) * f for a, b in zip(c0, c1)]
+            a = c[3] if len(c) > 3 else 1.0
+            row.extend([c[0] * a + 0.12 * (1 - a), c[1] * a + 0.12 * (1 - a), c[2] * a + 0.12 * (1 - a), 1.0])
+        icon = pc.new(key)
+        icon.image_size = (W, H)
+        icon.image_pixels_float = row * H
+    return pc[key].icon_id
+
+
+class TURBOFIRE_OT_ramp_preset_apply(bpy.types.Operator):
+    bl_idname = "turbo_fire.ramp_preset_apply"
+    bl_label = "Use Ramp Preset"
+    bl_description = "Replace this colour ramp with the preset"
+    bl_options = {"REGISTER", "UNDO", "INTERNAL"}
+    kind: bpy.props.StringProperty(default="flame", options={"SKIP_SAVE"})
+    name: bpy.props.StringProperty(options={"SKIP_SAVE"})
+    builtin: bpy.props.BoolProperty(options={"SKIP_SAVE"})
+
+    def execute(self, context):
+        p = (_builtin_ramps() if self.builtin else _user_ramps()).get(self.name)
+        if not p or not p.get("stops"):
+            self.report({"WARNING"}, f"No ramp preset '{self.name}'")
+            return {"CANCELLED"}
+        _ramps(create=True)
+        r = _ramp_of(self.kind)
+        _set_ramp(r, [(float(pos), tuple(float(c) for c in col)) for pos, col in p["stops"]])
+        for k, dflt in (("interpolation", "LINEAR"), ("color_mode", "RGB"), ("hue_interpolation", "NEAR")):
+            try:                                         # a preset without them (the built-ins) is plain linear RGB
+                setattr(r, k, p.get(k, dflt))
+            except (TypeError, ValueError):
+                pass
+        _redraw()
+        return {"FINISHED"}
+
+
+class TURBOFIRE_OT_ramp_preset_save(bpy.types.Operator):
+    bl_idname = "turbo_fire.ramp_preset_save"
+    bl_label = "Save Ramp Preset"
+    bl_description = "Save this colour ramp under a name, for every file. The same name replaces the saved ramp"
+    bl_options = {"REGISTER", "INTERNAL"}
+    kind: bpy.props.StringProperty(default="flame", options={"SKIP_SAVE"})
+    name: bpy.props.StringProperty(name="Name", default="My Ramp")
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_props_dialog(self, confirm_text="Save")
+
+    def execute(self, context):
+        r = _ramp_of(self.kind)
+        name = self.name.strip()
+        if r is None or not name:
+            return {"CANCELLED"}
+        data = _user_ramps()
+        data[name] = dict(stops=[[round(e.position, 5), [round(c, 5) for c in e.color]] for e in r.elements],
+                          interpolation=r.interpolation, color_mode=r.color_mode, hue_interpolation=r.hue_interpolation)
+        try:
+            _write_user_ramps(data)
+        except OSError as e:
+            self.report({"ERROR"}, f"Could not save the ramp preset: {e}")
+            return {"CANCELLED"}
+        self.report({"INFO"}, f"Saved ramp preset '{name}'")
+        return {"FINISHED"}
+
+
+class TURBOFIRE_OT_ramp_preset_delete(bpy.types.Operator):
+    bl_idname = "turbo_fire.ramp_preset_delete"
+    bl_label = "Delete Ramp Preset"
+    bl_description = "Delete this saved ramp preset (for every file)"
+    bl_options = {"REGISTER", "INTERNAL"}
+    name: bpy.props.StringProperty(options={"SKIP_SAVE"})
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_confirm(self, event, title=f"Delete ramp preset '{self.name}'?", confirm_text="Delete")
+
+    def execute(self, context):
+        data = _user_ramps()
+        if data.pop(self.name, None) is None:
+            return {"CANCELLED"}
+        try:
+            _write_user_ramps(data)
+        except OSError as e:
+            self.report({"ERROR"}, f"Could not delete the ramp preset: {e}")
+            return {"CANCELLED"}
+        return {"FINISHED"}
+
+
+class _RampPresets:
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "HEADER"          # only shown as a popover
+    bl_label = "Ramp Presets"
+    kind = "flame"
+
+    def draw(self, context):
+        lay = self.layout
+        lay.ui_units_x = 11
+        col = lay.column(align=True)
+        col.label(text="Built-in")
+        for name, p in _builtin_ramps().items():
+            op = col.operator(TURBOFIRE_OT_ramp_preset_apply.bl_idname, text=name, icon_value=_ramp_icon(p))
+            op.kind, op.name, op.builtin = self.kind, name, True
+        lay.separator()
+        col = lay.column(align=True)
+        col.label(text="Saved")
+        user = _user_ramps()
+        if not user:
+            col.label(text="None yet", icon="INFO")
+        for name in sorted(user, key=str.lower):
+            row = col.row(align=True)
+            op = row.operator(TURBOFIRE_OT_ramp_preset_apply.bl_idname, text=name, icon_value=_ramp_icon(user[name]))
+            op.kind, op.name, op.builtin = self.kind, name, False
+            row.operator(TURBOFIRE_OT_ramp_preset_delete.bl_idname, text="", icon="X").name = name
+        lay.separator()
+        lay.operator(TURBOFIRE_OT_ramp_preset_save.bl_idname, text="Save Current Ramp...", icon="ADD").kind = self.kind
+
+
+class TURBOFIRE_PT_ramp_presets_flame(_RampPresets, bpy.types.Panel):
+    kind = "flame"
+
+
+class TURBOFIRE_PT_ramp_presets_smoke(_RampPresets, bpy.types.Panel):
+    kind = "smoke"
+
+
 class TURBOFIRE_PT_live_look(_LiveSub, bpy.types.Panel):
     bl_label = "Look"
     bl_options = set()
@@ -3837,6 +4024,7 @@ class TURBOFIRE_PT_live_look(_LiveSub, bpy.types.Panel):
         col.use_property_decorate = False
         col.prop(s, "live_flame_mode")
         if s.live_flame_mode == "RAMP" and rn:
+            col.popover(TURBOFIRE_PT_ramp_presets_flame.__name__, text="Ramp Presets", icon="PRESET")
             col.template_color_ramp(bpy.data.node_groups[RAMP_GROUP].nodes["flame"], "color_ramp", expand=True)
             col.prop(s, "live_ramp_start")
             col.prop(s, "live_ramp_end")
@@ -3848,6 +4036,7 @@ class TURBOFIRE_PT_live_look(_LiveSub, bpy.types.Panel):
         col.separator()
         col.prop(s, "live_smoke_mode")
         if s.live_smoke_mode != "FLAT" and rn:
+            col.popover(TURBOFIRE_PT_ramp_presets_smoke.__name__, text="Ramp Presets", icon="PRESET")
             col.template_color_ramp(bpy.data.node_groups[RAMP_GROUP].nodes["smoke"], "color_ramp", expand=True)
         else:
             col.prop(s, "live_smoke_color")
@@ -4377,13 +4566,15 @@ classes = (TurboFireForce, TurboFireEmitter, TURBOFIRE_GGT_domain_box, TURBOFIRE
            TURBOFIRE_OT_live_bake, TURBOFIRE_OT_live_emitters,
            TURBOFIRE_OT_live_colliders, TURBOFIRE_PT_live, TURBOFIRE_PT_live_sim, TURBOFIRE_PT_live_forces, TURBOFIRE_PT_live_look, TURBOFIRE_PT_live_glow,
            TURBOFIRE_PT_live_filters, TURBOFIRE_OT_live_psystem, TURBOFIRE_OT_live_restore_preset, TURBOFIRE_OT_live_frame, TURBOFIRE_PT_live_particles,
-           TURBOFIRE_PT_live_advanced)
+           TURBOFIRE_PT_live_advanced, TURBOFIRE_OT_ramp_preset_apply, TURBOFIRE_OT_ramp_preset_save, TURBOFIRE_OT_ramp_preset_delete,
+           TURBOFIRE_PT_ramp_presets_flame, TURBOFIRE_PT_ramp_presets_smoke)
 
 
 def register():
     for c in classes:
         bpy.utils.register_class(c)
     _PREVIEWS["pc"] = bpy.utils.previews.new()
+    _PREVIEWS["ramps"] = bpy.utils.previews.new()
     _PRESET_ITEMS.clear()
     bpy.types.Object.turbo_fire_force = bpy.props.PointerProperty(type=TurboFireForce)
     bpy.types.Object.turbo_fire_emitter = bpy.props.PointerProperty(type=TurboFireEmitter)
@@ -4430,6 +4621,8 @@ def unregister():
     del bpy.types.Scene.turbo_fire_psystems
     if _PREVIEWS.get("pc") is not None:
         bpy.utils.previews.remove(_PREVIEWS.pop("pc"))
+    if _PREVIEWS.get("ramps") is not None:
+        bpy.utils.previews.remove(_PREVIEWS.pop("ramps"))
     _PRESET_ITEMS.clear()
     bpy.utils.unregister_class(TurboFireParticles)
     _FIELDS.clear()

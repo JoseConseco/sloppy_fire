@@ -284,6 +284,7 @@ A look changes only the settings below. It does not change the simulation, and t
 | White Core | How white the hottest flames turn. 0 keeps the flame colour everywhere. |
 | Smoke Coloring | `Flat`: one smoke colour. `Temperature` or `Density`: the smoke is coloured by its heat or its thickness with a colour ramp. |
 | Smoke Color | The colour of the smoke (with `Flat`). |
+| Ramp Presets | Above each colour ramp. Click a built-in ramp (`Fire`, `Inferno`, `Cinematic`, `Blue Energy`, `Fairy Blue`, `Grey Smoke`, `Heat Smoke`) or one you saved to use it. `Save Current Ramp...` saves the ramp under a name, for every file; the same name replaces the saved ramp. `X` deletes a saved ramp. A saved ramp works for the flames and for the smoke. |
 | Smoke Density | How thick the smoke looks. |
 | Density Contrast | Thin smoke fades away and dense smoke stays: crisper smoke surfaces. Raise `Smoke Density` with it. |
 | Transmitted Light | Light that goes through thick smoke takes on the `Transmitted Colour`, like a sunset seen through smoke. |
@@ -298,6 +299,9 @@ A look changes only the settings below. It does not change the simulation, and t
 | Pixelate | Draws the fire in blocks of this many pixels, for a retro, pixel-art look. 0 is off. |
 | Light Direction | Where the key light comes from. It is used when no lamp of the scene lights the smoke. |
 | Toon Steps | The light comes in this many flat bands. 0 is off. |
+
+![The Ramp Presets popover with built-in and saved ramps](./img/tf_ramp_presets.jpg)
+*`Ramp Presets`: built-in ramps, your saved ramps with `X` to delete them, and `Save Current Ramp...`.*
 
 #### Smoke colour per emitter
 
