@@ -1999,7 +1999,7 @@ def _reshape_auto_emitter(context, s, domain):
     cur = context.scene.cursor.location.copy()
     lift = {"CLOUD": 2.0, "LIQUID": 1.5, "EXPLOSION": 0.4, "JET": 0.15, "MAGIC": 0.25, "FIRE": 0.1, "SMOKE": 0.1,
             "RING": 0.1, "DISC": 0.03, "CLUSTER": 0.35, "PUFFS": 2.0, "SHEET": 2.0, "GROUND_SHEET": 0.1,
-            "TIP": 0.3, "BOWL": 0.6}               # how high _new_emitter puts each shape
+            "TIP": 0.3, "BOWL": 0.6, "HALO": 1.0, "RING_UP": 0.85, "ORB": 1.2}               # how high _new_emitter puts each shape
     old = lift.get(ob[AUTO_EMITTER], 0.0) * ob.scale.x
     context.scene.cursor.location = ob.location - Vector((0.0, 0.0, old))   # where it was made
     try:
@@ -2082,11 +2082,16 @@ def _shaped_emitter(context, shape):
     import bmesh
 
     bm = bmesh.new()
-    if shape == "RING":
-        name, lift, R, r, nu, nv = "Ring Emitter", 0.1, 0.7, 0.07, 48, 8
-        grid = [[bm.verts.new(((R + r * math.cos(v * 2 * math.pi / nv)) * math.cos(u * 2 * math.pi / nu),
-                               (R + r * math.cos(v * 2 * math.pi / nv)) * math.sin(u * 2 * math.pi / nu),
-                               r * math.sin(v * 2 * math.pi / nv))) for v in range(nv)] for u in range(nu)]
+    if shape in ("RING", "HALO", "RING_UP"):
+        # RING: a flat torus on the ground (portals, fire rings); HALO: the same up in the air; RING_UP: standing upright (a gate)
+        name, lift = {"RING": ("Ring Emitter", 0.1), "HALO": ("Halo Emitter", 1.0), "RING_UP": ("Gate Emitter", 0.85)}[shape]
+        R, r, nu, nv = 0.7, 0.07, 48, 8
+
+        def co(u, v):
+            a, b = u * 2 * math.pi / nu, v * 2 * math.pi / nv
+            x, y, z = (R + r * math.cos(b)) * math.cos(a), (R + r * math.cos(b)) * math.sin(a), r * math.sin(b)
+            return (x, z, y) if shape == "RING_UP" else (x, y, z)
+        grid = [[bm.verts.new(co(u, v)) for v in range(nv)] for u in range(nu)]
         for u in range(nu):
             for v in range(nv):
                 bm.faces.new((grid[u][v], grid[(u + 1) % nu][v], grid[(u + 1) % nu][(v + 1) % nv], grid[u][(v + 1) % nv]))
@@ -2109,6 +2114,9 @@ def _shaped_emitter(context, shape):
             floor = -rr[1] * 0.35
             for v in bm.verts:                                     # a flat base, like real cumulus
                 v.co.z = max(v.co.z, floor)
+    elif shape == "ORB":                                   # a ball floating at about head height: orbs, spells
+        name, lift = "Orb Emitter", 1.2
+        bmesh.ops.create_icosphere(bm, subdivisions=3, radius=0.2)
     elif shape == "TIP":                                   # a tiny glowing tip: cigarette, incense, a smoking wick (thin wisps)
         name, lift = "Smoke Tip", 0.3
         bmesh.ops.create_uvsphere(bm, u_segments=16, v_segments=10, radius=0.03)   # ~12 voxels: Solid Emitters can neck the smoke
