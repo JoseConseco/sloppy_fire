@@ -936,7 +936,8 @@ void main(){
     vec4 s = texture(scal, ro + rd * t) * edge(ro + rd * t);
     if (s.x < 1e-4 && s.w < 1e-4 && s.y < 1e-3) { t += st; continue; }           // empty air: nothing to shade (most of the box)
     float sigma = s.x * look.y;
-    if (U.fx.x > 0.0) sigma *= pow(s.x / (s.x + 0.15), U.fx.x * 3.0);           // density contrast: thin smoke fades, crisp surfaces
+    float knee = rmp.z > 1.5 ? 0.15 * (rmp.z - 2.0) : 0.15;                   // Density coloring: relative to Density at Ramp End
+    if (U.fx.x > 0.0) sigma *= pow(s.x / (s.x + knee), U.fx.x * 3.0);          // density contrast: thin smoke fades, crisp surfaces
     // smoke ramp: by temperature (rmp.z 1) or by density over 0 .. Density at Ramp End (rmp.z = 2 + that density)
     vec4 sr = rmp.z > 0.5 ? texture(ramps, vec2(rcurve(clamp(rmp.z < 1.5 ? s.y : s.x / max(rmp.z - 2.0, 1e-3), 0.0, 1.0), flm.w), 0.75)) : vec4(1.0);
     sigma *= sr.a;                                                              // the smoke ramp's alpha: opacity along it (1 = as before)

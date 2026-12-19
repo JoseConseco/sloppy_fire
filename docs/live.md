@@ -312,15 +312,17 @@ A look changes only the settings below. It does not change the simulation, and t
 | Flame Coloring | `Color`: one flame colour, darker where the gas is cooler. `Ramp`: the flames are coloured by their heat with a colour ramp. |
 | Flame Color | The colour of the hottest part of the flame (with `Color`). |
 | Ramp Start, Ramp End | The heat at the left and the right end of the flame ramp (with `Ramp`). The ramp's alpha fades the flames. |
+| Flame Curve | Bends the flame colours (the ramp, or the `Flame Color` gradient). 0: straight. Above 0: more of the fire takes the hot colours: fuller, brighter flames. Below 0: more of it takes the cool, dark colours: only the hottest core stays bright. |
 | Flame Colour From | `Temperature`: hot gas at the base takes the top of the colour, gas that cooled on its way up its red part, and the flames hide what is behind them: separate tongues. `Flame`: the older look, every flame along the view adds up into a brighter, solid sheet. |
 | Brightness | How bright the flames are. |
 | White Core | How white the hottest flames turn. 0 keeps the flame colour everywhere. |
 | Smoke Coloring | `Flat`: one smoke colour. `Temperature` or `Density`: the smoke is coloured by its heat or its thickness with a colour ramp. The ramp's alpha sets how opaque the smoke is: alpha 0 at the left end of a `Density` ramp hides thin wisps and keeps dense cores solid; alpha 0 at the left of a `Temperature` ramp makes hot steam clear until it cools. |
 | Density at Ramp End | With `Density`: the smoke density at the right end of the ramp. Fire smoke is thin (often below 0.1): lower this (0.03 - 0.1) so its colours and alpha use the whole ramp. Clouds and thick smoke reach about 1. |
+| Ramp Curve | Under the smoke ramp: bends it. 0: straight. Above 0: thin (or cool) smoke moves along the ramp sooner, so the common thin smoke gets more of the ramp's colours and alpha. Below 0: only the densest (or hottest) smoke reaches the right end. It moves colours; for crisper smoke use `Density Contrast`. |
 | Smoke Color | The colour of the smoke (with `Flat`). |
 | Ramp Presets | Above each colour ramp. Click a built-in ramp (`Fire`, `Inferno`, `Cinematic`, `Blue Energy`, `Fairy Blue`, `Grey Smoke`, `Heat Smoke`) or one you saved to use it. `Save Current Ramp...` saves the ramp under a name, for every file (in `presets/turbo_fire/ramps` of your Blender user scripts folder); the same name replaces the saved ramp. `X` deletes a saved ramp. A saved ramp works for the flames and for the smoke. |
 | Smoke Density | How thick the smoke looks. |
-| Density Contrast | Thin smoke fades away and dense smoke stays: crisper smoke surfaces. Raise `Smoke Density` with it. |
+| Density Contrast | Thin smoke fades away and dense smoke stays: crisper smoke surfaces, in every `Smoke Coloring`. It changes the opacity, never the colour. Raise `Smoke Density` with it. With `Density`, 'thin' is measured against `Density at Ramp End`, so thin fire smoke keeps its shape. |
 | Transmitted Light | Light that goes through thick smoke takes on the `Transmitted Colour`, like a sunset seen through smoke. |
 | Emission Mask | Lets the fire glow only where the gas is dense (`Density`), hot (`Temperature`) or burning (`Flame`). `Mask Amount` sets how strongly. |
 | Scene Lights | The lamps of your scene light the smoke. See [Scene Lights](#scene-lights). |

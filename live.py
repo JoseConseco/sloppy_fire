@@ -3204,7 +3204,7 @@ def _live_material(name, s, voxel, dyed=False):
         L(sr.outputs["Color"], vol.inputs["Color"])
     if s.live_density_contrast > 0.0:            # crisp smoke: density x (d / (d + 0.15))^(3 contrast), as in the viewport
         d = attr("density", 700)
-        a1 = N("ShaderNodeMath"); a1.operation = "ADD"; a1.location = (-500, 700); L(d, a1.inputs[0]); a1.inputs[1].default_value = 0.15
+        a1 = N("ShaderNodeMath"); a1.operation = "ADD"; a1.location = (-500, 700); L(d, a1.inputs[0]); a1.inputs[1].default_value = 0.15 * (s.live_smoke_ramp_end if s.live_smoke_mode == "DENSITY" else 1.0)
         a2 = N("ShaderNodeMath"); a2.operation = "DIVIDE"; a2.location = (-350, 700); L(d, a2.inputs[0]); L(a1.outputs[0], a2.inputs[1])
         a3 = N("ShaderNodeMath"); a3.operation = "POWER"; a3.location = (-200, 700); L(a2.outputs[0], a3.inputs[0])
         a3.inputs[1].default_value = s.live_density_contrast * 3.0
@@ -4384,7 +4384,8 @@ LIVE_PROPS = dict(
                      "made and trails behind. Kept in the bake")),
     live_density_contrast=bpy.props.FloatProperty(
         name="Density Contrast", default=0.0, min=0.0, max=1.0, subtype="FACTOR",
-        description="Thin smoke fades away and dense smoke stays: crisper, more defined smoke surfaces"),
+        description="Thin smoke fades away and dense smoke stays: crisper, more defined smoke surfaces. With Density coloring "
+                    "'thin' is measured against Density at Ramp End, so thin fire smoke keeps its shape"),
     live_emission_mask=bpy.props.EnumProperty(
         name="Emission Mask", default="NONE",
         items=[("NONE", "None", "The fire glows everywhere it is"), ("DENSITY", "Density", "Glow only where the smoke is dense"),
