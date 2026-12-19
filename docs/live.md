@@ -399,6 +399,7 @@ Keyframes and modifiers also work on force objects (`Strength`, `Flow`) and on B
 | Move Timeline | With `Play With Timeline` off: while the fire plays by itself, the timeline moves along with it, so animated emitters, Geometry Nodes simulation zones and `Scene Time` follow the fire. `Restart` goes back to the first frame. |
 | Substeps | Steps per update. More gives finer, livelier detail and is slower. New scenes start with 4. |
 | Pressure Iterations | More keeps the flow tighter. It costs speed. |
+| Adaptive Height | Simulates only the part of the box that holds fire or smoke, from the floor up, with a margin. The fire is faster until the smoke reaches the top of the box (a candle about 15%, a campfire up to 2 times in its first seconds). The result is nearly the same. Not used with `Follow Emitters` or `Closed Top`. |
 | Frame Step | The bake writes a VDB file only every this many frames. The frames between show the last written frame, and use no extra disk space. The simulation still runs every frame. |
 | Custom Range | Bake only the frames from `Start` to `End`. The fire still starts at the scene's first frame, so it is already burning at `Start`. Off: the bake writes the scene's frame range. |
 | Start, End | The first and the last frame the bake writes, with `Custom Range` on. `Start` is never before the scene's first frame. |

@@ -71,6 +71,25 @@ SHADERS = {
         consts=[("VEC3", "N")],
         src="void main(){ ivec3 c = cell(); if (outside(c, N)) return; imageStore(dst, c, vec4(0.0)); }",
     ),
+    # Adaptive Height: for every layer (z) of the box, is there anything in it (smoke, heat, fuel, flame)? Every 2nd cell is looked at
+    "zprobe": dict(
+        samplers=[("scal", "FLOAT_3D")],
+        images=[("dst", "R32F", "WRITE", "FLOAT_2D")],
+        consts=[("VEC3", "N")],
+        group=(64, 1, 1),
+        src="""
+void main(){
+  int z = int(gl_GlobalInvocationID.x);
+  if (z >= int(N.z)) return;
+  float m = 0.0;
+  for (int y = z & 1; y < int(N.y); y += 2)
+    for (int x = z & 1; x < int(N.x); x += 2) {
+      vec4 s = texelFetch(scal, ivec3(x, y, z), 0);
+      m = max(m, max(max(s.x, s.z), max(s.w, s.y * 0.2)));
+    }
+  imageStore(dst, ivec2(z, 0), vec4(m));
+}""",
+    ),
     # coloured smoke: each emitter point writes its emitter's dye (rgb, w: 2 = coloured, 1 = plain smoke) into emc
     "dye_splat": dict(
         samplers=[("pts", "FLOAT_2D"), ("pcol", "FLOAT_2D")],
@@ -1491,6 +1510,7 @@ class LiveSim:
         self.frame = 0
         self.time = 0.0
         self.light_key = None
+        self.zact = 0                                    # Adaptive Height: layers of the box in use
         self.pcursor, self.pfrac = {}, {}          # per particle system: next index to spawn, fraction of a particle carried over
         self.shift = [0, 0, 0]                     # follow domain: voxels the box moved since the start
         self.follow_offset = None                  # follow domain: box position - emitters' centre, at the start
@@ -1525,12 +1545,35 @@ class LiveSim:
         self.frame = 0
         self.time = 0.0
         self.light_key = None
+        self.zact = 0
 
     def free(self):
         self.tex.clear()
 
     def _groups(self):
         return tuple((n + GROUP - 1) // GROUP for n in self.N)
+
+    def _active_groups(self, s):
+        """Adaptive Height: the groups of a simulation step. Only the layers of the box from the floor up to a margin above the
+        highest fire or smoke are computed; the rest is still, empty air, and stays as it is. The height only grows (until a restart)"""
+        g = self._groups()
+        if not s.live_adaptive or s.live_follow or s.live_closed_top:
+            self.zact = self.N[2]
+            return g
+        nz = self.N[2]
+        if self.zact >= nz:                                # the whole box is in use: nothing to look for
+            return g
+        if self.zact == 0 or self.frame % 4 == 0:
+            if "zprobe" not in self.tex:
+                self.tex["zprobe"] = gpu.types.GPUTexture((nz, 1), format="R32F")
+            gpu.compute.dispatch(self._run("zprobe", samplers=[("scal", "scal")], images=[("dst", "zprobe")], N=self.Nf), (nz + 63) // 64, 1, 1)
+            full = np.nonzero(np.frombuffer(self.tex["zprobe"].read(), np.float32)[:nz] > 0.004)[0]
+            top = int(full[-1]) + 1 if len(full) else 0
+            pts = getattr(self, "pts_vox", None)
+            if pts is not None and len(pts):               # the emitters are always inside
+                top = max(top, int(pts[:, 2].max()) + 1)
+            self.zact = max(self.zact, min(nz, top + max(12, int(nz * 0.15))))
+        return g[0], g[1], (max(self.zact, 1) + GROUP - 1) // GROUP
 
     def _run(self, name, samplers=(), images=(), **consts):
         sh = shaders()[name]
@@ -1855,12 +1898,13 @@ class LiveSim:
         self.light_key = None
 
     def step(self, s, dt):
-        N, g = self.Nf, self._groups()
+        N = self.Nf
         D = gpu.compute.dispatch
         self._follow(s)
         # emitter mask
         count, width = self._upload_points()
         self.npts, self.wpts = count, width
+        g = self._active_groups(s)
         attr = self.attr_live is not None
         if attr:                                             # the emitters carry attributes (Geometry Nodes): fuel, smoke, heat, velocity
             for k in ("mask4", "emv"):
@@ -5312,7 +5356,7 @@ class TURBOFIRE_PT_live_particles(_LiveSub, bpy.types.Panel):
 
 class TURBOFIRE_PT_live_advanced(_LiveSub, bpy.types.Panel):
     bl_label = "Advanced"
-    props = ("live_speed", "live_timeline_play", "live_play_timeline", "live_substeps", "live_pressure_iterations", "live_bake_step", "live_bake_range",
+    props = ("live_speed", "live_timeline_play", "live_play_timeline", "live_substeps", "live_pressure_iterations", "live_adaptive", "live_bake_step", "live_bake_range",
              "live_bake_start", "live_bake_end", "live_loop", "live_loop_blend", "live_show_status", "live_box_gizmo", "live_box_symmetric")
 
     def draw_prop(self, context, layout, s, p):
@@ -5500,6 +5544,10 @@ LIVE_PROPS = dict(
     live_emit_from=bpy.props.EnumProperty(name="Emit From", items=[("SURFACE", "Surface", "Fuel comes off the surface of the mesh"),
                                           ("VOLUME", "Volume", "Fuel comes from the whole inside of the mesh (needs a closed mesh)")],
                                           default="SURFACE", description="Where the fuel comes from. Restart to apply"),
+    live_adaptive=bpy.props.BoolProperty(name="Adaptive Height", default=True,
+                                         description="Simulate only the part of the box that holds fire or smoke (from the floor up, with a margin). "
+                                                     "Faster while the smoke has not reached the top; the result is nearly the same. "
+                                                     "Not used with Follow Emitters or Closed Top"),
     live_closed_sides=bpy.props.BoolProperty(name="Closed Sides", default=False,
                                              description="The four sides of the box are walls: smoke piles up against them instead of leaving"),
     live_closed_top=bpy.props.BoolProperty(name="Closed Top", default=False,
