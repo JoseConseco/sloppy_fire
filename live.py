@@ -918,10 +918,14 @@ class LiveSim:
         trl = (1.0 if trail else 0.0, 0.0, 0.0, 0.0)
         D(self._run("advect_scal", samplers=[("vel", "vel2"), ("scal", "scal"), ("mask", mk), ("hat", "hat"), ("solid", "solid"),
                                               ("trail", "trail" if trail else "mask")],
-                    images=[("dst", "scal2")], N=N, dt=dt, sharp=s.live_sharpness, trl=trl, revert=1.0 if s.live_limiter == "REVERT" else 0.0, diss=s.live_dissipation, fl_life=max(s.live_flame_life, 0.01), attr=1.0 if attr else 0.0,
-                    enoise=(s.live_emit_noise, s.live_emit_noise_size, s.live_emit_noise_speed, 0.0), emit=(s.live_fuel * on, on, 0.08 * s.live_smoke_amount * on, self.time), burn=(s.live_burn_rate, 0.6, 0.25 * s.live_smoke_amount, s.live_cooling)), *g)
+                    images=[("dst", "scal2")], N=N, dt=dt, sharp=s.live_sharpness, trl=trl, revert=1.0 if s.live_limiter == "REVERT" else 0.0,
+                    diss=s.live_dissipation, fl_life=max(s.live_flame_life, 0.01), attr=1.0 if attr else 0.0,
+                    enoise=(s.live_emit_noise, s.live_emit_noise_size, s.live_emit_noise_speed, 0.0),
+                    emit=(s.live_fuel * on, on, 0.08 * s.live_smoke_amount * on, self.time),
+                    burn=(s.live_burn_rate, 0.6, 0.25 * s.live_smoke_amount, s.live_cooling)), *g)
         D(self._run("curl", samplers=[("vel", "vel2")], images=[("dst", "crl")], N=N), *g)
-        D(self._run("forces", samplers=[("vel", "vel2"), ("scal", "scal2"), ("crl", "crl"), ("mask", mk), ("emv", emv if attr else "mask")], images=[("dst", "vel")],
+        D(self._run("forces", samplers=[("vel", "vel2"), ("scal", "scal2"), ("crl", "crl"), ("mask", mk), ("emv", emv if attr else "mask")],
+                    images=[("dst", "vel")],
                     N=N, dt=dt, frc=(s.live_buoyancy * scale, s.live_smoke_weight * scale, s.live_vorticity * scale, s.live_flame_vorticity * scale),
                     wind=(*amb, 0.5), turb=(s.live_turbulence * scale * 4.0, s.live_turbulence_size * max(N) / 64.0, self.time, 0.0),
                     jet=(*jet, 1.0 if any(s.live_jet) else 0.0), attr=1.0 if attr else 0.0, push=0.0 if solid_emit else 0.6,
@@ -933,7 +937,8 @@ class LiveSim:
     def _step_pressure(self, s, g, solid):
         """Make the flow free of divergence (Jacobi iterations, starting from the last pressure), then the new fields become current"""
         N, D = self.Nf, gpu.compute.dispatch
-        D(self._run("divergence", samplers=[("vel", "vel"), ("scal", "scal2")], images=[("dst", "div")], N=N, expansion=s.live_expansion * 2.0), *g)   # a rate per second: the same at any resolution (as at 128 before)
+        # a rate per second: the same at any resolution (as at 128 before)
+        D(self._run("divergence", samplers=[("vel", "vel"), ("scal", "scal2")], images=[("dst", "div")], N=N, expansion=s.live_expansion * 2.0), *g)
         a, b = "p", "p2"
         if s.live_expansion > 0.0:                          # keep part of the last pressure: all of it bounces back after a blast
             D(self._run("pscale", images=[("prs", "p")], N=N, k=0.7), *g)
@@ -2218,15 +2223,19 @@ class TURBOFIRE_OT_live_play(bpy.types.Operator):
 
 
 class TurboFireForce(bpy.types.PropertyGroup):
-    kind: bpy.props.EnumProperty(name="Force", items=[("NONE", "None", ""), ("LINE", "Line Force", "Pushes the flow away from a line (negative: pulls it in), Flow carries it along"),
+    kind: bpy.props.EnumProperty(name="Force", items=[("NONE", "None", ""), ("LINE", "Line Force",
+                                                                             "Pushes the flow away from a line (negative: pulls it in), Flow carries it along"),
                                                        ("EDDIES", "Eddies", "Short-lived swirls that drift around inside the box"),
-                                                       ("RING", "Ring Force", "Rolls the flow around a ring (smoke rings, portals) and spins it around the ring's axis"),
+                                                       ("RING", "Ring Force",
+                                                        "Rolls the flow around a ring (smoke rings, portals) and spins it around the ring's axis"),
                                                        ("FIELD", "Vector Field", "A .fga vector field, inside the box")], default="NONE")
     strength: bpy.props.FloatProperty(name="Strength", default=4.0, soft_min=-30.0, soft_max=30.0,
-                                      description="Line Force: push away (negative pulls in), m/s². Eddies: swirl, m/s². Ring Force: roll around the ring, up through the middle (negative: down), m/s². Vector Field: scales its velocities")
+                                      description="Line Force: push away (negative pulls in), m/s². Eddies: swirl, m/s². Ring Force: roll around the ring, up "
+                                                  "through the middle (negative: down), m/s². Vector Field: scales its velocities")
     radius: bpy.props.FloatProperty(name="Radius", default=1.0, min=0.01, soft_max=10.0, subtype="DISTANCE", unit="LENGTH",
                                     description="Line Force: how far from the line it reaches. Eddies: size of one swirl. Ring Force: how far from the ring it reaches")
-    flow: bpy.props.FloatProperty(name="Flow", default=0.0, soft_min=-30.0, soft_max=30.0, description="Line Force: carry the flow along the line (its arrow). Ring Force: spin the flow around the ring's axis (negative: the other way). m/s²")
+    flow: bpy.props.FloatProperty(name="Flow", default=0.0, soft_min=-30.0, soft_max=30.0,
+                                  description="Line Force: carry the flow along the line (its arrow). Ring Force: spin the flow around the ring's axis (negative: the other way). m/s²")
     count: bpy.props.IntProperty(name="Most At Once", default=6, min=1, max=16, description="How many eddies there are at the same time")
     life: bpy.props.FloatProperty(name="Life", default=1.5, min=0.1, soft_max=10.0, subtype="TIME_ABSOLUTE", description="Seconds one eddy lasts")
     filepath: bpy.props.StringProperty(name="File", subtype="FILE_PATH", description="The .fga vector field file")
@@ -2239,10 +2248,13 @@ class TurboFireForce(bpy.types.PropertyGroup):
 class TurboFireEmitter(bpy.types.PropertyGroup):
     """One emitter's own settings. They multiply the fire's settings (and the tf_ Geometry Nodes attributes)"""
     show_expanded: bpy.props.BoolProperty(name="Show Settings", default=False, options=set(), description="Show this emitter's own settings")
-    fuel: bpy.props.FloatProperty(name="Fuel", default=1.0, min=0.0, soft_max=4.0, description="How much fuel this emitter gives off. 1: as the panel says, 0: none")
-    smoke: bpy.props.FloatProperty(name="Smoke", default=1.0, min=0.0, soft_max=4.0, description="How much smoke this emitter gives off. 1: as the panel says, 0: none")
+    fuel: bpy.props.FloatProperty(name="Fuel", default=1.0, min=0.0, soft_max=4.0,
+                                  description="How much fuel this emitter gives off. 1: as the panel says, 0: none")
+    smoke: bpy.props.FloatProperty(name="Smoke", default=1.0, min=0.0, soft_max=4.0,
+                                   description="How much smoke this emitter gives off. 1: as the panel says, 0: none")
     heat: bpy.props.FloatProperty(name="Heat", default=1.0, min=0.0, soft_max=4.0, description="How hot this emitter's gas is. At 0 its fuel does not ignite")
-    particles: bpy.props.FloatProperty(name="Particles", default=1.0, min=0.0, soft_max=4.0, description="How many sparks or embers this emitter gives off. 1: the particle Rate, 0: none")
+    particles: bpy.props.FloatProperty(name="Particles", default=1.0, min=0.0, soft_max=4.0,
+                                       description="How many sparks or embers this emitter gives off. 1: the particle Rate, 0: none")
     use_frames: bpy.props.BoolProperty(name="Only Between Frames", default=False, description="This emitter gives off fire only from Start to End")
     frame_start: bpy.props.IntProperty(name="Start", default=1, description="First frame this emitter gives off fire")
     frame_end: bpy.props.IntProperty(name="End", default=50, description="Last frame this emitter gives off fire")
@@ -3699,8 +3711,12 @@ class TURBOFIRE_PT_live_sim(_LiveSub, bpy.types.Panel):
             layout = layout.column()
             layout.active = False
         layout.prop(s, p)
-    props = ("live_resolution", "live_width", "live_height", "live_follow", "live_follow_object", "live_fit_path", "live_closed_sides", "live_closed_top", "live_emit_from", "live_solid_emitter", "live_fuel", "live_burn_rate", "live_buoyancy", "live_smoke_weight", "live_drag", "live_dissipation", "live_vorticity",
-             "live_flame_vorticity", "live_shredding", "live_shred_heat", "live_shred_width", "live_shred_size", "live_cooling", "live_flame_life", "live_smoke_amount", "live_expansion", "live_emit_duration", "live_bursts", "live_burst_gap", "live_burst_random", "live_emit_noise", "live_emit_noise_size", "live_emit_noise_speed", "live_sharpness", "live_limiter")
+    props = ("live_resolution", "live_width", "live_height", "live_follow", "live_follow_object", "live_fit_path", "live_closed_sides", "live_closed_top",
+             "live_emit_from", "live_solid_emitter", "live_fuel", "live_burn_rate", "live_buoyancy", "live_smoke_weight", "live_drag", "live_dissipation",
+             "live_vorticity",
+             "live_flame_vorticity", "live_shredding", "live_shred_heat", "live_shred_width", "live_shred_size", "live_cooling", "live_flame_life",
+             "live_smoke_amount", "live_expansion", "live_emit_duration", "live_bursts", "live_burst_gap", "live_burst_random", "live_emit_noise",
+             "live_emit_noise_size", "live_emit_noise_speed", "live_sharpness", "live_limiter")
 
 
 class TURBOFIRE_PT_live_forces(_LiveSub, bpy.types.Panel):
@@ -3745,7 +3761,8 @@ class TURBOFIRE_PT_live_forces(_LiveSub, bpy.types.Panel):
         box.operator(TURBOFIRE_OT_live_emitter_nodes.bl_idname, icon="GEOMETRY_NODES")
         self.layout.label(text="Add Force:")
         row = self.layout.row(align=True)
-        for k, t, i in (("LINE", "Line", "FORCE_FORCE"), ("EDDIES", "Eddies", "FORCE_VORTEX"), ("RING", "Ring", "MESH_CIRCLE"), ("FIELD", "Field", "FORCE_MAGNETIC")):
+        for k, t, i in (("LINE", "Line", "FORCE_FORCE"), ("EDDIES", "Eddies", "FORCE_VORTEX"), ("RING", "Ring", "MESH_CIRCLE"),
+                        ("FIELD", "Field", "FORCE_MAGNETIC")):
             row.operator(TURBOFIRE_OT_live_add_force.bl_idname, text=t, icon=i).kind = k
         row = self.layout.grid_flow(row_major=True, columns=3, even_columns=True, align=True)
         for k, t, i in (("WIND", "Wind", "FORCE_WIND"), ("VORTEX", "Vortex", "FORCE_VORTEX"), ("FORCE", "Force", "FORCE_FORCE"),
@@ -3946,7 +3963,8 @@ class TURBOFIRE_PT_live_particles(_LiveSub, bpy.types.Panel):
 
 class TURBOFIRE_PT_live_advanced(_LiveSub, bpy.types.Panel):
     bl_label = "Advanced"
-    props = ("live_speed", "live_timeline_play", "live_play_timeline", "live_substeps", "live_pressure_iterations", "live_adaptive", "live_bake_step", "live_bake_range",
+    props = ("live_speed", "live_timeline_play", "live_play_timeline", "live_substeps", "live_pressure_iterations", "live_adaptive", "live_bake_step",
+             "live_bake_range",
              "live_bake_start", "live_bake_end", "live_loop", "live_loop_blend", "live_show_status", "live_box_gizmo", "live_box_symmetric")
 
     def draw_prop(self, context, layout, s, p):
@@ -3957,11 +3975,13 @@ class TURBOFIRE_PT_live_advanced(_LiveSub, bpy.types.Panel):
 
 
 LIVE_PROPS = dict(
-    live_resolution=bpy.props.IntProperty(name="Resolution", description="Voxels along the longest side (GPU). Restart to apply", default=128, min=16, soft_max=256),
+    live_resolution=bpy.props.IntProperty(name="Resolution", description="Voxels along the longest side (GPU). Restart to apply", default=128, min=16,
+                                          soft_max=256),
     live_fuel=bpy.props.FloatProperty(name="Fuel", default=1.0, min=0.0, soft_max=3.0),
     live_burn_rate=bpy.props.FloatProperty(name="Burn Rate", description="How fast the fuel burns", default=1.6, min=0.0, soft_max=6.0),
     live_buoyancy=bpy.props.FloatProperty(name="Buoyancy", description="How fast hot gas rises", default=12.0, min=0.0, soft_max=60.0),
-    live_smoke_weight=bpy.props.FloatProperty(name="Weight", description="How fast thick smoke sinks. High with no Buoyancy: a heavy fluid that falls and pools, "
+    live_smoke_weight=bpy.props.FloatProperty(name="Weight",
+                                              description="How fast thick smoke sinks. High with no Buoyancy: a heavy fluid that falls and pools, "
                                               "like ink in water or a liquid", default=2.0, min=0.0, soft_max=400.0),
     live_dissipation=bpy.props.FloatProperty(name="Dissipation", description="How fast smoke fades away (per second). Low: thick billows that pile up. "
                                              "High: only fresh smoke stays, thin and wispy", default=1.0, min=0.0, soft_max=3.0),
@@ -3981,7 +4001,8 @@ LIVE_PROPS = dict(
     live_smoke_amount=bpy.props.FloatProperty(name="Smoke Amount", description="How much smoke the fire makes", default=1.0, min=0.0, soft_max=4.0),
     live_brightness=bpy.props.FloatProperty(name="Brightness", default=0.6, min=0.0, soft_max=10.0),
     live_flame_source=bpy.props.EnumProperty(name="Flame Colour From", default="TEMPERATURE", items=(
-        ("TEMPERATURE", "Temperature", "Hot gas at the base takes the top of the colour ramp, cooler gas higher up its red part. Flames hide what is behind them: separate tongues"),
+        ("TEMPERATURE", "Temperature",
+         "Hot gas at the base takes the top of the colour ramp, cooler gas higher up its red part. Flames hide what is behind them: separate tongues"),
         ("FLAME", "Flame", "Classic: colour from the flame amount, every flame along the view adds up (a brighter, solid sheet)"))),
     live_flame_life=bpy.props.FloatProperty(name="Flame Life", default=0.3, min=0.02, soft_max=2.0, unit="TIME_ABSOLUTE",
                                             description="How long a flame keeps glowing after its fuel has burnt: longer gives taller tongues"),
@@ -4118,14 +4139,16 @@ LIVE_PROPS = dict(
                                     default=0, min=0, max=8),
     live_light_dir=bpy.props.FloatVectorProperty(name="Light Direction", subtype="DIRECTION", size=3, default=(0.45, -0.55, 0.7),
                                                  description="Where the key light comes from (viewport) when no scene lamp lights the smoke"),
-    live_expansion=bpy.props.FloatProperty(name="Expansion", description="Burning gas pushes outwards: a fireball. 0 for normal fire", default=0.0, min=0.0, soft_max=12.0),
+    live_expansion=bpy.props.FloatProperty(name="Expansion", description="Burning gas pushes outwards: a fireball. 0 for normal fire", default=0.0, min=0.0,
+                                           soft_max=12.0),
     live_bursts=bpy.props.IntProperty(name="Bursts", default=1, min=1, soft_max=12,
                                       description="With Emit For: how many times the emitters go off (a chain of explosions, a cook-off)"),
     live_burst_gap=bpy.props.FloatProperty(name="Burst Gap", default=0.6, min=0.0, soft_max=3.0, subtype="TIME_ABSOLUTE", unit="TIME_ABSOLUTE",
                                            description="Seconds from one burst to the next"),
     live_burst_random=bpy.props.FloatProperty(name="Burst Random", default=0.5, min=0.0, max=1.0, subtype="FACTOR",
                                               description="Each burst a little earlier or later, stronger or weaker"),
-    live_emit_duration=bpy.props.FloatProperty(name="Emit For", description="Seconds the emitter gives off fuel. 0 = all the time; short for an explosion", default=0.0, min=0.0, soft_max=5.0, subtype="TIME_ABSOLUTE", unit="TIME_ABSOLUTE"),
+    live_emit_duration=bpy.props.FloatProperty(name="Emit For", description="Seconds the emitter gives off fuel. 0 = all the time; short for an explosion",
+                                               default=0.0, min=0.0, soft_max=5.0, subtype="TIME_ABSOLUTE", unit="TIME_ABSOLUTE"),
     live_flame_color=bpy.props.FloatVectorProperty(name="Flame Color", subtype="COLOR", size=3, default=(1.0, 0.38, 0.05), min=0.0, max=1.0),
     live_preset_category=bpy.props.EnumProperty(name="Category", items=CATEGORIES, default="FIRE", update=_set_category,
                                                 description="Kind of effect"),
@@ -4149,22 +4172,27 @@ LIVE_PROPS = dict(
     live_wind=bpy.props.FloatVectorProperty(name="Wind", description="Air movement in metres per second", subtype="VELOCITY", size=3,
                                             default=(0.0, 0.0, 0.0), soft_min=-20.0, soft_max=20.0),
     live_turbulence=bpy.props.FloatProperty(name="Turbulence", description="Random gusts that break up flames and smoke", default=0.0, min=0.0, soft_max=10.0),
-    live_turbulence_size=bpy.props.FloatProperty(name="Turbulence Size", description="Size of the gusts, in voxels at Mid quality", default=8.0, min=1.0, soft_max=40.0),
+    live_turbulence_size=bpy.props.FloatProperty(name="Turbulence Size", description="Size of the gusts, in voxels at Mid quality", default=8.0, min=1.0,
+                                                 soft_max=40.0),
     live_jet_rotate=bpy.props.BoolProperty(name="Jet Follows Rotation", default=False,
                                            description="The Jet is in the emitter's own axes: rotate the emitter to aim it (a flamethrower, a turning nozzle). "
                                                        "With several emitters the first one aims the jet"),
-    live_jet=bpy.props.FloatVectorProperty(name="Jet", description="Fuel leaves the emitter with this velocity (metres per second): a burner, rocket or flamethrower. 0 = rises by itself",
+    live_jet=bpy.props.FloatVectorProperty(name="Jet",
+                                           description="Fuel leaves the emitter with this velocity (metres per second): a burner, rocket or flamethrower. 0 = rises by itself",
                                            subtype="VELOCITY", size=3, default=(0.0, 0.0, 0.0), soft_min=-40.0, soft_max=40.0),
     live_particles=bpy.props.EnumProperty(name="Particles", items=[("NONE", "None", "No particles"), ("SPARKS", "Sparks", "Fast sparks that fall with gravity"),
                                           ("EMBERS", "Embers", "Glowing bits that drift with the hot air and flutter"),
                                           ("ASH", "Ash", "Grey flakes that float up with the smoke and drift down slowly"),
                                           ("DEBRIS", "Debris", "Dark chunks thrown out fast that fall and bounce (explosions)")], default="NONE",
                                           update=_set_particle_kind, description="Sparks or embers thrown off by the fire (picking one sets the values below)"),
-    live_particle_rate=bpy.props.FloatProperty(name="Rate", description="New particles per second (a burst: also only while Emit For lasts)", default=150.0, min=0.0, soft_max=10000.0),
+    live_particle_rate=bpy.props.FloatProperty(name="Rate", description="New particles per second (a burst: also only while Emit For lasts)", default=150.0,
+                                               min=0.0, soft_max=10000.0),
     live_particle_speed=bpy.props.FloatProperty(name="Speed", description="Launch speed, metres per second", default=4.0, min=0.0, soft_max=30.0),
     live_particle_life=bpy.props.FloatProperty(name="Life", description="Seconds a particle glows", default=1.2, min=0.05, soft_max=8.0),
-    live_particle_follow=bpy.props.FloatProperty(name="Follow Flow", description="How strongly the hot air carries the particles", default=0.8, min=0.0, soft_max=10.0),
-    live_particle_gravity=bpy.props.FloatProperty(name="Gravity", description="Pull down, metres per second squared", default=9.8, soft_min=-5.0, soft_max=20.0),
+    live_particle_follow=bpy.props.FloatProperty(name="Follow Flow", description="How strongly the hot air carries the particles", default=0.8, min=0.0,
+                                                 soft_max=10.0),
+    live_particle_gravity=bpy.props.FloatProperty(name="Gravity", description="Pull down, metres per second squared", default=9.8, soft_min=-5.0,
+                                                  soft_max=20.0),
     live_particle_flutter=bpy.props.FloatProperty(name="Flutter", description="Random wobble (embers)", default=0.0, min=0.0, soft_max=10.0),
     live_particle_brightness=bpy.props.FloatProperty(name="Glow", default=1.0, min=0.0, soft_max=5.0,
                                                      description="How bright sparks and embers glow (ash and debris: how light they are)"),
@@ -4215,8 +4243,10 @@ LIVE_PROPS = dict(
                                                  description="How much speed a particle keeps when it bounces off the ground or a collider"),
     live_particle_friction=bpy.props.FloatProperty(name="Friction", default=0.3, min=0.0, max=1.0, subtype="FACTOR",
                                                    description="How much sliding speed a particle loses on the ground or a collider"),
-    live_particle_streak=bpy.props.FloatProperty(name="Streak", description="Viewport: length of the trail, in seconds of motion", default=0.04, min=0.0, soft_max=0.2),
-    live_particle_size=bpy.props.FloatProperty(name="Render Size", description="Radius of the baked particles, in metres", default=0.008, min=0.0005, soft_max=0.05,
+    live_particle_streak=bpy.props.FloatProperty(name="Streak", description="Viewport: length of the trail, in seconds of motion", default=0.04, min=0.0,
+                                                 soft_max=0.2),
+    live_particle_size=bpy.props.FloatProperty(name="Render Size", description="Radius of the baked particles, in metres", default=0.008, min=0.0005,
+                                               soft_max=0.05,
                                                subtype="DISTANCE", unit="LENGTH"),
     live_width=bpy.props.FloatProperty(name="Domain Width", description="Room beside the emitters, in emitter sizes. Restart to apply",
                                        default=1.5, min=0.2, soft_max=6.0),
@@ -4236,12 +4266,14 @@ LIVE_PROPS = dict(
                                         description="Grid resolution along the longest side of the domain"),
     live_speed=bpy.props.FloatProperty(name="Speed", description="Simulation time per step: 1 = real time at 24 fps", default=1.0, min=0.05, soft_max=3.0),
     live_substeps=bpy.props.IntProperty(name="Substeps", description="Steps per update: more is stabler and slower", default=4, min=1, max=8),
-    live_pressure_iterations=bpy.props.IntProperty(name="Pressure Iterations", description="More keeps the flow tighter, costs speed", default=30, min=4, max=200),
+    live_pressure_iterations=bpy.props.IntProperty(name="Pressure Iterations", description="More keeps the flow tighter, costs speed", default=30, min=4,
+                                                   max=200),
 )
 
 PARTICLE_PROPS = ("live_particles", "live_particle_rate", "live_particle_speed", "live_particle_life", "live_particle_spread", "live_particle_start_flow",
                   "live_particle_follow", "live_particle_gravity", "live_particle_flutter",
-                  "live_particle_ground", "live_particle_ground_height", "live_particle_collide", "live_particle_bounce", "live_particle_friction", "live_particle_die",
+                  "live_particle_ground", "live_particle_ground_height", "live_particle_collide", "live_particle_bounce", "live_particle_friction",
+                  "live_particle_die",
                   "live_particle_trail_smoke", "live_particle_trail_heat", "live_particle_trail_fuel",
                   "live_particle_impact_sparks", "live_particle_impact_scatter", "live_particle_impact_smoke", "live_particle_impact_fire",
                   "live_particle_impact_speed",
@@ -4271,7 +4303,8 @@ def _trails(ps):
 
 PARTICLE_GROUPS = (("Spawn", ("live_particle_rate", "live_particle_speed", "live_particle_life", "live_particle_spread", "live_particle_start_flow")),
                    ("Motion", ("live_particle_follow", "live_particle_gravity", "live_particle_flutter")),
-                   ("Collision", ("live_particle_ground", "live_particle_ground_height", "live_particle_collide", "live_particle_bounce", "live_particle_friction",
+                   ("Collision", ("live_particle_ground", "live_particle_ground_height", "live_particle_collide", "live_particle_bounce",
+                                  "live_particle_friction",
                                   "live_particle_die")),
                    ("Trail", ("live_particle_trail_smoke", "live_particle_trail_heat", "live_particle_trail_fuel")),
                    ("Impact", ("live_particle_impact_sparks", "live_particle_impact_scatter", "live_particle_impact_smoke", "live_particle_impact_fire",
@@ -4300,9 +4333,13 @@ def _draw_particles(layout, ps):
 # an extra particle system: the same settings (and names) as the main one, so one code path serves both
 TurboFireParticles = type("TurboFireParticles", (bpy.types.PropertyGroup,), {"__annotations__": {k: LIVE_PROPS[k] for k in PARTICLE_PROPS}})
 
-classes = (TurboFireForce, TurboFireEmitter, TURBOFIRE_GGT_domain_box, TURBOFIRE_OT_live_add_force, TURBOFIRE_OT_live_add_field, TURBOFIRE_OT_live_emitter_nodes, TURBOFIRE_PT_force, TURBOFIRE_OT_live_start, TURBOFIRE_OT_live_play, TURBOFIRE_OT_live_step, TURBOFIRE_OT_live_render_sun, TURBOFIRE_OT_live_fit_box, TURBOFIRE_OT_live_pause_all, TURBOFIRE_OT_live_reset, TURBOFIRE_OT_live_remove, TURBOFIRE_OT_live_bake, TURBOFIRE_OT_live_emitters,
+classes = (TurboFireForce, TurboFireEmitter, TURBOFIRE_GGT_domain_box, TURBOFIRE_OT_live_add_force, TURBOFIRE_OT_live_add_field,
+           TURBOFIRE_OT_live_emitter_nodes, TURBOFIRE_PT_force, TURBOFIRE_OT_live_start, TURBOFIRE_OT_live_play, TURBOFIRE_OT_live_step,
+           TURBOFIRE_OT_live_render_sun, TURBOFIRE_OT_live_fit_box, TURBOFIRE_OT_live_pause_all, TURBOFIRE_OT_live_reset, TURBOFIRE_OT_live_remove,
+           TURBOFIRE_OT_live_bake, TURBOFIRE_OT_live_emitters,
            TURBOFIRE_OT_live_colliders, TURBOFIRE_PT_live, TURBOFIRE_PT_live_sim, TURBOFIRE_PT_live_forces, TURBOFIRE_PT_live_look, TURBOFIRE_PT_live_glow,
-           TURBOFIRE_PT_live_filters, TURBOFIRE_OT_live_psystem, TURBOFIRE_OT_live_restore_preset, TURBOFIRE_OT_live_frame, TURBOFIRE_PT_live_particles, TURBOFIRE_PT_live_advanced)
+           TURBOFIRE_PT_live_filters, TURBOFIRE_OT_live_psystem, TURBOFIRE_OT_live_restore_preset, TURBOFIRE_OT_live_frame, TURBOFIRE_PT_live_particles,
+           TURBOFIRE_PT_live_advanced)
 
 
 def register():
