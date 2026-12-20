@@ -16,7 +16,7 @@ from .live_presets import BASE, LOOK_BASE, LOOKS, PRESETS
 SIM_GROUPS = [(pid[7:].upper(), label, ((head,) if head else ()) + tuple(props)) for pid, label, _c, head, props in live.TURBOFIRE_PT_live_sim.GROUPS]
 GROUPS = [(g, label) for g, label, _p in SIM_GROUPS] + [("OTHER", "Wind and Other"), ("LOOK", "Look"), ("FILTERS", "Filters"), ("PARTICLES", "Particles")]
 GROUP_OF = {k: g for g, _l, props in SIM_GROUPS for k in props}
-SKIP = {"live_resolution", "live_fire_size_lock", "live_fire_size", "live_follow", "live_follow_object", "live_fit_path"}   # the scene's, not a preset's
+SKIP = {"live_resolution", "live_fine_smoke", "live_fire_size_lock", "live_fire_size", "live_follow", "live_follow_object", "live_fit_path"}   # the scene's, not a preset's
 LOOK_EXTRA = {"live_brightness", "live_smoke_density", "live_flame_color", "live_smoke_color"}   # in the Look panel, set by the preset itself
 RAMPS = (("ramp", "Flame Ramp", 0), ("smoke_ramp", "Smoke Ramp", 1))
 

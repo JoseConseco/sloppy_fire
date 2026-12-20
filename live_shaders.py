@@ -41,6 +41,32 @@ float noise(vec3 x) {
 }
 """
 
+# Fine Smoke: the flow runs on a grid of half the resolution (h = 2: a flow cell is 2 x 2 x 2 smoke voxels; h = 1: the same grid).
+# The velocity is kept in smoke voxels per second, so the smoke passes read it as before. These read a smoke grid at a flow cell
+FLOW_AT = """
+vec4 favg(sampler3D t, ivec3 c, float h) {          // the average of the voxels in the cell
+  if (h < 1.5) return texelFetch(t, c, 0);
+  vec4 a = vec4(0.0);
+  for (int z = 0; z < 2; z++) for (int y = 0; y < 2; y++) for (int x = 0; x < 2; x++) a += texelFetch(t, c * 2 + ivec3(x, y, z), 0);
+  return a * 0.125;
+}
+vec4 fmax(sampler3D t, ivec3 c, float h) {          // the largest (emitter mask: a thin emitter still pushes the whole cell)
+  if (h < 1.5) return texelFetch(t, c, 0);
+  vec4 a = vec4(0.0);
+  for (int z = 0; z < 2; z++) for (int y = 0; y < 2; y++) for (int x = 0; x < 2; x++) a = max(a, texelFetch(t, c * 2 + ivec3(x, y, z), 0));
+  return a;
+}
+vec4 fvel(sampler3D t, ivec3 c, float h) {          // emitter velocities (w > 0: set): the average of the set ones
+  if (h < 1.5) return texelFetch(t, c, 0);
+  vec4 a = vec4(0.0); float n = 0.0;
+  for (int z = 0; z < 2; z++) for (int y = 0; y < 2; y++) for (int x = 0; x < 2; x++) {
+    vec4 e = texelFetch(t, c * 2 + ivec3(x, y, z), 0);
+    if (e.w > 0.0) { a += vec4(e.xyz, 0.0); n += 1.0; a.w = max(a.w, e.w); }
+  }
+  return n > 0.0 ? vec4(a.xyz / n, a.w) : vec4(0.0);
+}
+"""
+
 # the pressure of a neighbour cell, as the pressure passes read it (pc: the pressure of the cell itself).
 # Floor and colliders: zero pressure gradient; open sides and top: pressure 0. Without PRESSURE_SOLID: no reads of the solid grid
 PRESSURE_SOLID = "  if (texelFetch(solid, c, 0).r > 0.5) return pc;\n"
@@ -117,12 +143,12 @@ void main(){
     "extforce": dict(
         samplers=[("vel", "FLOAT_3D"), ("field", "FLOAT_3D")],
         images=[("dst", "RGBA32F", "WRITE")],
-        consts=[("VEC3", "N"), ("FLOAT", "dt")],
+        consts=[("VEC3", "N"), ("FLOAT", "dt"), ("FLOAT", "hc")],
         ubo=(FORCES_STRUCT, "TFForces", "F"),
         src="""
 void main(){
   ivec3 c = cell(); if (outside(c, N)) return;
-  vec3 p = vec3(c) + 0.5;
+  vec3 p = (vec3(c) + 0.5) * hc;                      // in smoke voxels (Fine Smoke: a flow cell is hc voxels)
   vec4 v = texelFetch(vel, c, 0);
   vec3 a = vec3(0.0);
   for (int i = 0; i < 8; i++) {                       // line forces: push away from (or pull to) a segment, carry along it
@@ -313,14 +339,14 @@ void main(){
     "splat": dict(
         samplers=[("pts", "FLOAT_2D")],
         images=[("dst", "R32F", "WRITE")],
-        consts=[("VEC3", "N"), ("INT", "count"), ("INT", "width")],
+        consts=[("VEC3", "N"), ("INT", "count"), ("INT", "width"), ("INT", "fp")],
         src="""
 void main(){
   int i = int(gl_GlobalInvocationID.x);
   if (i >= count) return;
   vec3 p = texelFetch(pts, ivec2(i % width, i / width), 0).xyz;
-  ivec3 b = ivec3(floor(p - 0.5));
-  for (int z = 0; z < 2; z++) for (int y = 0; y < 2; y++) for (int x = 0; x < 2; x++) {
+  ivec3 b = ivec3(floor(p - 0.5)) - (fp / 2 - 1);      // fp x fp x fp voxels around the point (2; Fine Smoke emitters: 4, a flow cell's 2)
+  for (int z = 0; z < fp; z++) for (int y = 0; y < fp; y++) for (int x = 0; x < fp; x++) {
     ivec3 c = b + ivec3(x, y, z);
     if (!outside(c, N)) imageStore(dst, c, vec4(1.0));
   }
@@ -331,15 +357,17 @@ void main(){
     "shell": dict(
         samplers=[("solid", "FLOAT_3D"), ("inner", "FLOAT_3D")],
         images=[("dst", "R32F", "WRITE")],
-        consts=[("VEC3", "N")],
+        consts=[("VEC3", "N"), ("INT", "wd")],
         src="""
+// wd: the layer's width in voxels (1; Fine Smoke: 2, a flow cell)
 float S(ivec3 c) { return texelFetch(inner, clamp(c, ivec3(0), ivec3(N) - 1), 0).r; }
 void main(){
   ivec3 c = cell(); if (outside(c, N)) return;
   float e = 0.0;
   if (texelFetch(solid, c, 0).r < 0.5)
-    e = max(max(max(S(c + ivec3(1,0,0)), S(c - ivec3(1,0,0))), max(S(c + ivec3(0,1,0)), S(c - ivec3(0,1,0)))),
-            max(S(c + ivec3(0,0,1)), S(c - ivec3(0,0,1))));
+    for (int k = 1; k <= wd; k++)
+      e = max(e, max(max(max(S(c + ivec3(k,0,0)), S(c - ivec3(k,0,0))), max(S(c + ivec3(0,k,0)), S(c - ivec3(0,k,0)))),
+                     max(S(c + ivec3(0,0,k)), S(c - ivec3(0,0,k)))));
   imageStore(dst, c, vec4(e));
 }""",
     ),
@@ -348,14 +376,15 @@ void main(){
     "shell4": dict(
         samplers=[("solid", "FLOAT_3D"), ("inner", "FLOAT_3D"), ("src", "FLOAT_3D"), ("srcv", "FLOAT_3D")],
         images=[("dst", "RGBA32F", "WRITE"), ("dstv", "RGBA32F", "WRITE")],
-        consts=[("VEC3", "N")],
+        consts=[("VEC3", "N"), ("INT", "wd")],
         src="""
 void main(){
   ivec3 c = cell(); if (outside(c, N)) return;
   vec4 a = vec4(0.0), v = vec4(0.0);
   if (texelFetch(solid, c, 0).r < 0.5)
-    for (int i = 0; i < 6; i++) {
-      ivec3 q = clamp(c + ivec3(i == 0, i == 2, i == 4) - ivec3(i == 1, i == 3, i == 5), ivec3(0), ivec3(N) - 1);
+    for (int i = 0; i < 6 * wd; i++) {
+      int j = i % 6, k = i / 6 + 1;
+      ivec3 q = clamp(c + (ivec3(j == 0, j == 2, j == 4) - ivec3(j == 1, j == 3, j == 5)) * k, ivec3(0), ivec3(N) - 1);
       if (texelFetch(inner, q, 0).r > 0.5) {
         vec4 qa = texelFetch(src, q, 0);
         if (qa.a > a.a || (qa.a == a.a && qa.x + qa.y + qa.z > a.x + a.y + a.z)) { a = qa; v = texelFetch(srcv, q, 0); }
@@ -393,7 +422,7 @@ void main(){
     "splat_attr": dict(
         samplers=[("pts", "FLOAT_2D"), ("pat", "FLOAT_2D"), ("pvel", "FLOAT_2D")],
         images=[("dst", "RGBA32F", "WRITE"), ("dstv", "RGBA32F", "WRITE")],
-        consts=[("VEC3", "N"), ("INT", "count"), ("INT", "width")],
+        consts=[("VEC3", "N"), ("INT", "count"), ("INT", "width"), ("INT", "fp")],
         src="""
 void main(){
   int i = int(gl_GlobalInvocationID.x);
@@ -401,8 +430,8 @@ void main(){
   ivec2 t = ivec2(i % width, i / width);
   vec3 p = texelFetch(pts, t, 0).xyz;
   vec4 a = texelFetch(pat, t, 0), v = texelFetch(pvel, t, 0);
-  ivec3 b = ivec3(floor(p - 0.5));
-  for (int z = 0; z < 2; z++) for (int y = 0; y < 2; y++) for (int x = 0; x < 2; x++) {
+  ivec3 b = ivec3(floor(p - 0.5)) - (fp / 2 - 1);      // fp x fp x fp voxels around the point (2; Fine Smoke emitters: 4, a flow cell's 2)
+  for (int z = 0; z < fp; z++) for (int y = 0; y < fp; y++) for (int x = 0; x < fp; x++) {
     ivec3 c = b + ivec3(x, y, z);
     if (!outside(c, N)) { imageStore(dst, c, vec4(a.rgb, 1.0)); if (v.w > 0.0) imageStore(dstv, c, v); }
   }
@@ -425,7 +454,7 @@ void main(){
     "advect_vel": dict(
         samplers=[("vel", "FLOAT_3D"), ("hat", "FLOAT_3D")],
         images=[("dst", "RGBA32F", "WRITE")],
-        consts=[("VEC3", "N"), ("FLOAT", "dt"), ("FLOAT", "damp"), ("VEC3", "amb"), ("FLOAT", "sharp")],
+        consts=[("VEC3", "N"), ("FLOAT", "dt"), ("FLOAT", "damp"), ("VEC3", "amb"), ("FLOAT", "sharp"), ("FLOAT", "h")],
         src="""
 // amb = the wind (voxels per second): air coming in from outside moves with it
 void main(){
@@ -455,7 +484,7 @@ void main(){
   vec2 rel = nv.xy - amb.xy;
   keep = mix(keep, vec2(1.0), step(0.0, rel * outward));      // leaving: untouched
   nv.xy = amb.xy + rel * keep;
-  float sp = length(nv), vmax = 1.5 * max(N.x, max(N.y, N.z));               // safety cap: 1.5 domain lengths per second
+  float sp = length(nv), vmax = 1.5 * h * max(N.x, max(N.y, N.z));           // safety cap: 1.5 domain lengths per second
   if (sp > vmax) nv *= vmax / sp;
   imageStore(dst, c, vec4(nv, 0.0));
 }""",
@@ -557,15 +586,15 @@ void main(){
         samplers=[("vel", "FLOAT_3D"), ("scal", "FLOAT_3D"), ("crl", "FLOAT_3D"), ("mask", "FLOAT_3D"), ("emv", "FLOAT_3D")],
         images=[("dst", "RGBA32F", "WRITE")],
         consts=[("VEC3", "N"), ("FLOAT", "dt"), ("VEC4", "frc"), ("VEC4", "wind"), ("VEC4", "turb"), ("VEC4", "jet"), ("FLOAT", "attr"),
-                ("VEC4", "shred"), ("FLOAT", "push"), ("FLOAT", "st")],
-        src="""
+                ("VEC4", "shred"), ("FLOAT", "push"), ("FLOAT", "st"), ("FLOAT", "h")],
+        src=FLOW_AT + """
 // frc = (buoyancy, smoke weight, vorticity, flame vorticity); shred = (strength, from heat, heat range, size in voxels)
 // wind = (wind xyz in voxels/s, pull per second); turb = (strength, size in voxels, time, unused); jet = (velocity xyz, on)
 float W(ivec3 c) { return texelFetch(crl, clamp(c, ivec3(0), ivec3(N) - 1), 0).w; }
 void main(){
   ivec3 c = cell(); if (outside(c, N)) return;
   vec3 v = texelFetch(vel, c, 0).xyz;
-  vec4 s = texelFetch(scal, c, 0);
+  vec4 s = favg(scal, c, h);
   vec4 w = texelFetch(crl, c, 0);
   float up = frc.x * s.y - frc.y * s.x;
   int k = int(st);
@@ -574,7 +603,7 @@ void main(){
                   W(c + ivec3(0,0,k)) - W(c - ivec3(0,0,k))) * 0.5;
   vec3 conf = vec3(0.0);
   if (length(eta) > 1e-5) conf = cross(normalize(eta), w.xyz) * (frc.z + frc.w * min(s.w, 1.0));
-  float m = attr > 0.5 ? texelFetch(mask, c, 0).a : texelFetch(mask, c, 0).r;
+  float m = attr > 0.5 ? fmax(mask, c, h).a : fmax(mask, c, h).r;
   // turbulence: an animated noise force, only where there is gas to move
   vec3 tp = vec3(c) / max(turb.y, 1.0) + vec3(0.0, 0.0, -turb.z * 0.7);
   vec3 tn = vec3(noise(tp), noise(tp + 31.7), noise(tp + 71.3)) * 2.0 - 1.0;
@@ -590,7 +619,7 @@ void main(){
   if (jet.w > 0.5) v = mix(v, jet.xyz, max(m, clamp(s.z * 1.5, 0.0, 1.0) * min(1.0, 6.0 * dt)));
   else if (m > 0.0 && frc.x > 0.0) v.z = max(v.z, m * frc.x * push);   // fuel leaves the emitter upwards (only there: heavy smoke must fall)
   if (attr > 0.5) {                                   // tf_velocity: the gas leaves these emitter points with their own velocity
-    vec4 ev = texelFetch(emv, c, 0);
+    vec4 ev = fvel(emv, c, h);
     if (ev.w > 0.0) v = ev.xyz;
   }
   imageStore(dst, c, vec4(v, 0.0));
@@ -599,8 +628,8 @@ void main(){
     "divergence": dict(
         samplers=[("vel", "FLOAT_3D"), ("scal", "FLOAT_3D")],
         images=[("dst", "R32F", "WRITE")],
-        consts=[("VEC3", "N"), ("FLOAT", "expansion")],
-        src="""
+        consts=[("VEC3", "N"), ("FLOAT", "expansion"), ("FLOAT", "h")],
+        src=FLOW_AT + """
 // open sides and top (the flow continues past the border), closed floor
 vec3 V(ivec3 c) {
   if (c.z < 0) return vec3(0.0);
@@ -611,7 +640,7 @@ void main(){
   float d = (V(c + ivec3(1,0,0)).x - V(c - ivec3(1,0,0)).x
            + V(c + ivec3(0,1,0)).y - V(c - ivec3(0,1,0)).y
            + V(c + ivec3(0,0,1)).z - V(c - ivec3(0,0,1)).z) * 0.5;
-  d -= expansion * texelFetch(scal, c, 0).w;      // burning gas expands: the pressure solve pushes it outwards
+  d -= expansion * favg(scal, c, h).w;      // burning gas expands: the pressure solve pushes it outwards
   imageStore(dst, c, vec4(d));
 }""",
     ),
@@ -707,6 +736,34 @@ void main(){
 }""",
     ),
     # a coarse cell is solid when all of its fine cells are
+    # Fine Smoke: the solid cells of the flow grid (a cell is solid when any of its 2 x 2 x 2 voxels is)
+    "flow_solid": dict(
+        samplers=[("sol", "FLOAT_3D")],
+        images=[("dst", "R32F", "WRITE")],
+        consts=[("VEC3", "N")],
+        src="""
+void main(){
+  ivec3 c = cell(); if (outside(c, N)) return;
+  float s = 0.0;
+  for (int z = 0; z < 2; z++) for (int y = 0; y < 2; y++) for (int x = 0; x < 2; x++) s = max(s, texelFetch(sol, c * 2 + ivec3(x, y, z), 0).r);
+  imageStore(dst, c, vec4(s));
+}""",
+    ),
+    # Fine Smoke: solids in whole flow cells on the smoke grid too (a voxel is solid when any voxel of its 2 x 2 x 2 block is), so the smoke
+    # and the flow agree on where the walls are, and solid emitters give off their fuel in cells the flow can carry it from
+    "solid_blocks": dict(
+        samplers=[("sol", "FLOAT_3D")],
+        images=[("dst", "R32F", "WRITE")],
+        consts=[("VEC3", "N")],
+        src="""
+void main(){
+  ivec3 c = cell(); if (outside(c, N)) return;
+  ivec3 b = (c / 2) * 2;
+  float s = 0.0;
+  for (int z = 0; z < 2; z++) for (int y = 0; y < 2; y++) for (int x = 0; x < 2; x++) s = max(s, texelFetch(sol, b + ivec3(x, y, z), 0).r);
+  imageStore(dst, c, vec4(s));
+}""",
+    ),
     "mg_solid": dict(
         samplers=[("sol", "FLOAT_3D")],
         images=[("dst", "R32F", "WRITE")],

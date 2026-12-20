@@ -99,6 +99,7 @@ The box and its walls.
 | Setting | What it does |
 | --- | --- |
 | Resolution | Voxels along the longest side of the box. More is sharper and slower. `Quality` sets it for you. |
+| Fine Smoke | The smoke and the flames at twice the `Resolution`. The motion of the gas is still worked out at the `Resolution`. The fire moves and is shaped as at the `Resolution`, with much sharper edges and smaller detail. At 128 it costs about 1.8 times the time of 128, while a real 256 costs about 4 times. Use it when the fire's motion is good but it looks soft; raise the `Resolution` when you want smaller flames and eddies too. Restarts the fire. |
 | Lock Fire Size | Off: sizes and forces are relative to the box, so a bigger box gives a bigger fire with the same look. On: the fire keeps the size it has now. Make the box bigger (edit it by hand) and only the room around the fire grows. The voxels keep their size, so a bigger box has more of them and is slower (at most 640 along the longest side). |
 | Fire Size | Shown with `Lock Fire Size`: the length that sizes and forces are measured against. It starts as the longest side of the box. Larger gives a bigger, faster fire in the same box. |
 | Domain Width | Room beside the emitters, in emitter sizes. |

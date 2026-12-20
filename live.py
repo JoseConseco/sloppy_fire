@@ -407,6 +407,7 @@ class LiveSim:
     pts_vox = None         # the emitter points of the last upload, in voxels
     eddy_rng = None        # Eddies force: its random numbers, made at the first use
     zact = 0               # Adaptive Height: layers of the box in use
+    h = 1                  # Fine Smoke: a flow cell is h x h x h smoke voxels (1: one grid for both)
 
     def __init__(self, domain, emitters, s, colliders=()):
         self.domain_name = domain.name
@@ -421,8 +422,12 @@ class LiveSim:
         if s.live_fire_size_lock and s.live_fire_size > 0.0:
             # Lock Fire Size: the voxels keep their size, so a larger box gets more of them (up to GRID_MAX along the longest side)
             res = min(GRID_MAX, res * _box_length(domain) / s.live_fire_size)
-        self.N = tuple(max(8, int(round(res * d / longest / GROUP)) * GROUP) for d in self.bsize)
+        # Fine Smoke: the smoke and the fire at twice the Resolution, the flow (velocity, pressure) at the Resolution
+        self.h = 2 if s.live_fine_smoke else 1
+        self.Nc = tuple(max(8, int(round(res * d / longest / GROUP)) * GROUP) for d in self.bsize)   # the flow grid
+        self.N = tuple(n * self.h for n in self.Nc)                                                  # the smoke grid
         self.Nf = tuple(float(n) for n in self.N)
+        self.Ncf = tuple(float(n) for n in self.Nc)
         vox = min(self.bsize[i] / self.N[i] for i in range(3)) * max(domain.matrix_world.to_scale())
         self.vox = vox
         self.surf = _Surface(emitters, vox)
@@ -479,14 +484,34 @@ class LiveSim:
             return n * s.live_fire_size / max(_box_length(dom), 1e-6)
         return n
 
+    def _size(self, k):
+        """The size of grid k: the flow grids have the flow's (Fine Smoke: half), the lighting half the smoke's"""
+        if k in FLOW_GRIDS:
+            return self.Nc
+        return tuple((v + 1) // 2 for v in self.N) if k in ("light", "shad") else self.N
+
+    @property
+    def fsolid(self):
+        """The solid cells of the flow grid"""
+        return "solidc" if self.h > 1 else "solid"
+
+    def _flow_groups(self, g):
+        """The groups of a flow pass, from those of a smoke pass (the same with one grid)"""
+        if self.h == 1:
+            return g
+        nz = min(self.Nc[2], (g[2] * GROUP + self.h - 1) // self.h)
+        return ((self.Nc[0] + GROUP - 1) // GROUP, (self.Nc[1] + GROUP - 1) // GROUP, (nz + GROUP - 1) // GROUP)
+
     def _alloc(self):
-        n = self.N
-        for k, fmt in (("vel", "RGBA32F"), ("vel2", "RGBA32F"), ("scal", "RGBA32F"), ("scal2", "RGBA32F"), ("hat", "RGBA32F"), ("velh", "RGBA32F"),
-                       ("crl", "RGBA32F"), ("mask", "R32F"), ("solid", "R32F"), ("nbr", "R32F"), ("div", "R32F"), ("p", "R32F"), ("p2", "R32F"),
-                       ("light", "RGBA32F"), ("shad", "RGBA32F")):
+        grids = [("vel", "RGBA32F"), ("vel2", "RGBA32F"), ("scal", "RGBA32F"), ("scal2", "RGBA32F"), ("hat", "RGBA32F"), ("velh", "RGBA32F"),
+                 ("crl", "RGBA32F"), ("mask", "R32F"), ("solid", "R32F"), ("nbr", "R32F"), ("div", "R32F"), ("p", "R32F"), ("p2", "R32F"),
+                 ("light", "RGBA32F"), ("shad", "RGBA32F")]
+        if self.h > 1:
+            grids.append(("solidc", "R32F"))
+        for k, fmt in grids:
             if self.half and k in HALF_GRIDS:
                 fmt = fmt.replace("32F", "16F")
-            t = gpu.types.GPUTexture(tuple((v + 1) // 2 for v in n) if k in ("light", "shad") else n, format=fmt)
+            t = gpu.types.GPUTexture(self._size(k), format=fmt)
             t.clear(format="FLOAT", value=(0.0, 0.0, 0.0, 0.0) if fmt.startswith("RGBA") else (0.0,))
             t.filter_mode(True)
             self.tex[k] = t
@@ -711,10 +736,10 @@ class LiveSim:
             ubo = _UBOS[("forces", self.domain_name)] = gpu.types.GPUUniformBuf(d)
         else:
             ubo.update(d)
-        sh = self._run("extforce", samplers=[("vel", "vel")], images=[("dst", "vel2")], N=self.Nf, dt=dt)
+        sh = self._run("extforce", samplers=[("vel", "vel")], images=[("dst", "vel2")], N=self.Ncf, dt=dt, hc=float(self.h))
         sh.uniform_sampler("field", field if field is not None else _dummy3d())
         sh.uniform_block("F", ubo)
-        gpu.compute.dispatch(sh, *self._groups())
+        gpu.compute.dispatch(sh, *self._flow_groups(self._groups()))
         return True
 
     def _eddies(self, o, f, dt):
@@ -840,7 +865,7 @@ class LiveSim:
         want = c + self.follow_offset - domain.matrix_world.translation          # world
         q = domain.matrix_world.to_3x3().inverted() @ want                       # domain local
         vs = self.voxel_size()
-        d = [int(round(q[i] / vs[i])) for i in range(3)]
+        d = [int(round(q[i] / vs[i] / self.h)) * self.h for i in range(3)]   # (Fine Smoke: whole flow cells)
         if not any(d):
             return
         D = gpu.compute.dispatch
@@ -850,7 +875,11 @@ class LiveSim:
             if k not in self.tex:
                 continue
             other = {"vel": "vel2", "scal": "scal2", "dye": "dye2"}[k]
-            D(self._run("shift", samplers=[("src", k)], images=[("dst", other)], N=self.Nf, d=(d[0], d[1], d[2], 0)), *g)
+            if k == "vel":
+                D(self._run("shift", samplers=[("src", k)], images=[("dst", other)], N=self.Ncf,
+                            d=(d[0] // self.h, d[1] // self.h, d[2] // self.h, 0)), *self._flow_groups(g))
+            else:
+                D(self._run("shift", samplers=[("src", k)], images=[("dst", other)], N=self.Nf, d=(d[0], d[1], d[2], 0)), *g)
             tmp[k] = other
         for k, other in tmp.items():
             self.tex[k], self.tex[other] = self.tex[other], self.tex[k]
@@ -873,8 +902,7 @@ class LiveSim:
         if self.half != bool(s.live_half_precision):        # Half Precision switched: the in-between grids in the other format
             self.half = bool(s.live_half_precision)
             for k in HALF_GRIDS:
-                t = gpu.types.GPUTexture(tuple((v + 1) // 2 for v in self.N) if k in ("light", "shad") else self.N,
-                                         format="RGBA16F" if self.half else "RGBA32F")
+                t = gpu.types.GPUTexture(self._size(k), format="RGBA16F" if self.half else "RGBA32F")
                 t.clear(format="FLOAT", value=(0.0, 0.0, 0.0, 0.0))
                 t.filter_mode(True)
                 self.tex[k] = t
@@ -882,9 +910,12 @@ class LiveSim:
         count, width = self._upload_points()
         self.npts, self.wpts = count, width
         g = self._active_groups(s)
+        gc = self._flow_groups(g)
         attr, mk, emv, solid_emit, solid = self._step_emitters(s, g, count, width)
-        on, vs = self._step_flow(s, dt, g, attr, mk, emv, solid_emit)
-        self._step_pressure(s, g, solid)
+        if solid and self.h > 1:
+            gpu.compute.dispatch(self._run("flow_solid", samplers=[("sol", "solid")], images=[("dst", "solidc")], N=self.Ncf), *gc)
+        on, vs = self._step_flow(s, dt, g, gc, attr, mk, emv, solid_emit)
+        self._step_pressure(s, gc, solid)
         self._step_masks(g)
         self._dye_step(dt, 1.0 if on > 0.0 else 0.0)
         self._step_particles(s, dt, on, vs)
@@ -905,18 +936,18 @@ class LiveSim:
                     self.tex[k] = t
                 self.tex[k].clear(format="FLOAT", value=(0.0, 0.0, 0.0, 0.0))
             D(self._run("splat_attr", samplers=[("pts", "pts"), ("pat", "attr_pat"), ("pvel", "attr_vel")], images=[("dst", "mask4"), ("dstv", "emv")],
-                        N=N, count=count, width=width), (count + 63) // 64, 1, 1)
+                        N=N, count=count, width=width, fp=FINE_FP if self.h > 1 else 2), (count + 63) // 64, 1, 1)
         else:
             for k in ("mask4", "emv", "attr_pat", "attr_vel"):
                 self.tex.pop(k, None)
             D(self._run("clear", images=[("dst", "mask")], N=N), *g)
-            D(self._run("splat", samplers=[("pts", "pts")], images=[("dst", "mask")], N=N, count=count, width=width),
+            D(self._run("splat", samplers=[("pts", "pts")], images=[("dst", "mask")], N=N, count=count, width=width, fp=FINE_FP if self.h > 1 else 2),
               (count + 63) // 64, 1, 1)
         mk = "mask4" if attr else "mask"
         D(self._run("clear", images=[("dst", "solid")], N=N), *g)
         if self.collider_names:
             count, width = self._upload_points(self.collider_names, self.cpoints_local, self.cpoints_owner, "cpts")
-            D(self._run("splat", samplers=[("pts", "cpts")], images=[("dst", "solid")], N=N, count=count, width=width),
+            D(self._run("splat", samplers=[("pts", "cpts")], images=[("dst", "solid")], N=N, count=count, width=width, fp=2),
               (count + 63) // 64, 1, 1)
         walls = (1.0 if s.live_closed_sides else 0.0, 1.0 if s.live_closed_top else 0.0, 0.0, 0.0)
         if walls[0] or walls[1]:
@@ -928,21 +959,36 @@ class LiveSim:
             D(self._run("clear", images=[("dst", "inner")], N=N), *g)
             count, width = self._upload_points(self.emitter_names, self.spoints_local, self.spoints_owner, "spts")
             for k in ("inner", "solid"):
-                D(self._run("splat", samplers=[("pts", "spts")], images=[("dst", k)], N=N, count=count, width=width),
+                D(self._run("splat", samplers=[("pts", "spts")], images=[("dst", k)], N=N, count=count, width=width, fp=2),
                   (count + 63) // 64, 1, 1)
+            self._solid_blocks(g, ("inner", "solid"))
             if attr:                                         # (Geometry Nodes values and velocities go to that layer too)
                 for k in ("mask4s", "emvs"):
                     if k not in self.tex:
                         self.tex[k] = gpu.types.GPUTexture(self.N, format="RGBA32F")
                 D(self._run("shell4", samplers=[("solid", "solid"), ("inner", "inner"), ("src", "mask4"), ("srcv", "emv")],
-                            images=[("dst", "mask4s"), ("dstv", "emvs")], N=N), *g)
+                            images=[("dst", "mask4s"), ("dstv", "emvs")], N=N, wd=self.h), *g)
                 mk = "mask4s"
             else:
-                D(self._run("shell", samplers=[("solid", "solid"), ("inner", "inner")], images=[("dst", "mask")], N=N), *g)
+                D(self._run("shell", samplers=[("solid", "solid"), ("inner", "inner")], images=[("dst", "mask")], N=N, wd=self.h), *g)
+        elif self.collider_names or walls[0] or walls[1]:
+            self._solid_blocks(g, ("solid",))
         emv = "emvs" if solid_emit and attr else "emv"
         return attr, mk, emv, solid_emit, bool(self.collider_names or solid_emit or walls[0] or walls[1])
 
-    def _step_flow(self, s, dt, g, attr, mk, emv, solid_emit):
+    def _solid_blocks(self, g, keys):
+        """Fine Smoke: these solid grids in whole flow cells"""
+        if self.h == 1:
+            return
+        if "solidb" not in self.tex:
+            t = self.tex["solidb"] = gpu.types.GPUTexture(self.N, format="R32F")
+            t.clear(format="FLOAT", value=(0.0,))
+            t.filter_mode(True)
+        for k in keys:
+            gpu.compute.dispatch(self._run("solid_blocks", samplers=[("sol", k)], images=[("dst", "solidb")], N=self.Nf), *g)
+            self.tex[k], self.tex["solidb"] = self.tex["solidb"], self.tex[k]
+
+    def _step_flow(self, s, dt, g, gc, attr, mk, emv, solid_emit):
         """Move the velocity and the gas with the flow, emit and burn, then the forces. -> (emission now 0..1, metres per voxel)"""
         N, D = self.Nf, gpu.compute.dispatch
         nref = self.nref(s)
@@ -953,10 +999,11 @@ class LiveSim:
         jw = bpy.data.objects[self.domain_name].matrix_world.to_quaternion().inverted() @ jw   # into the box's axes
         jet = tuple(jw[i] / vs[i] for i in range(3))
         fd = s.live_flow_detail
+        h, Nc = self.h, self.Ncf                            # the flow grid (Fine Smoke: cells of h voxels; velocity in voxels/s)
         if fd > 0.0:
-            D(self._run("advect_vel_sl", samplers=[("vel", "vel")], images=[("dst", "velh")], N=N, dt=dt), *g)
-        D(self._run("advect_vel", samplers=[("vel", "vel"), ("hat", "velh")], images=[("dst", "vel2")], N=N, dt=dt,
-                    damp=0.998 * math.exp(-s.live_drag * dt), amb=amb, sharp=fd), *g)
+            D(self._run("advect_vel_sl", samplers=[("vel", "vel")], images=[("dst", "velh")], N=Nc, dt=dt / h), *gc)
+        D(self._run("advect_vel", samplers=[("vel", "vel"), ("hat", "velh")], images=[("dst", "vel2")], N=Nc, dt=dt / h,
+                    damp=0.998 * math.exp(-s.live_drag * dt), amb=amb, sharp=fd, h=float(h)), *gc)
         on = _emit_on(s, self.time)                         # bursts: emit only now and then (and some bursts stronger)
         D(self._run("advect_sl", samplers=[("vel", "vel2"), ("scal", "scal")], images=[("dst", "hat")], N=N, dt=dt), *g)
         trail = "trail" in self.tex and any(_trails(ps) for _k, ps in particle_systems(s))
@@ -968,30 +1015,35 @@ class LiveSim:
                     enoise=(s.live_emit_noise, s.live_emit_noise_size * nref / max(N), s.live_emit_noise_speed, 0.0),
                     emit=(s.live_fuel * on, on, 0.08 * s.live_smoke_amount * on, self.time),
                     burn=(s.live_burn_rate, 0.6, 0.25 * s.live_smoke_amount, s.live_cooling)), *g)
-        st = float(max(1, round(s.live_vorticity_size * nref / 64.0)))   # Vorticity Size: the eddies keep their size in the box
-        D(self._run("curl", samplers=[("vel", "vel2")], images=[("dst", "crl")], N=N, st=st), *g)
+        # Vorticity Size: the eddies keep their size in the box (in flow cells). The swirl of a flow cell is measured per cell, h voxels:
+        # / h gives it per voxel, as the velocity
+        st = float(max(1, round(s.live_vorticity_size * nref / 64.0 / h)))
+        D(self._run("curl", samplers=[("vel", "vel2")], images=[("dst", "crl")], N=Nc, st=st), *gc)
         D(self._run("forces", samplers=[("vel", "vel2"), ("scal", "scal2"), ("crl", "crl"), ("mask", mk), ("emv", emv if attr else "mask")],
                     images=[("dst", "vel")],
-                    N=N, dt=dt, frc=(s.live_buoyancy * scale, s.live_smoke_weight * scale, s.live_vorticity * scale, s.live_flame_vorticity * scale),
-                    wind=(*amb, 0.5), turb=(s.live_turbulence * scale * 4.0, s.live_turbulence_size * nref / 64.0, self.time, 0.0),
+                    N=Nc, dt=dt, frc=(s.live_buoyancy * scale, s.live_smoke_weight * scale, s.live_vorticity * scale / h, s.live_flame_vorticity * scale / h),
+                    wind=(*amb, 0.5), turb=(s.live_turbulence * scale * 4.0, s.live_turbulence_size * nref / 64.0 / h, self.time, 0.0),
                     jet=(*jet, 1.0 if any(s.live_jet) else 0.0), attr=1.0 if attr else 0.0, push=0.0 if solid_emit else 0.6, st=st,
-                    shred=(s.live_shredding * scale * 4.0, s.live_shred_heat, s.live_shred_width, s.live_shred_size * nref / 64.0)), *g)
+                    shred=(s.live_shredding * scale * 4.0, s.live_shred_heat, s.live_shred_width, s.live_shred_size * nref / 64.0 / h),
+                    h=float(h)), *gc)
         if self._ext_forces(s, dt):
             self.tex["vel"], self.tex["vel2"] = self.tex["vel2"], self.tex["vel"]
         return on, vs
 
     def _step_pressure(self, s, g, solid):
         """Make the flow free of divergence (Jacobi iterations, starting from the last pressure), then the new fields become current"""
-        N, D = self.Nf, gpu.compute.dispatch
-        # a rate per second: the same at any resolution (as at 128 before)
-        D(self._run("divergence", samplers=[("vel", "vel"), ("scal", "scal2")], images=[("dst", "div")], N=N, expansion=s.live_expansion * 2.0), *g)
+        N, D = self.Ncf, gpu.compute.dispatch                 # (all on the flow grid)
+        fs = self.fsolid
+        # a rate per second: the same at any resolution (as at 128 before). The divergence of a flow cell is per cell (h voxels): x h
+        D(self._run("divergence", samplers=[("vel", "vel"), ("scal", "scal2")], images=[("dst", "div")], N=N,
+                    expansion=s.live_expansion * 2.0 * self.h, h=float(self.h)), *g)
         a, b = "p", "p2"
         if s.live_expansion > 0.0:                          # keep part of the last pressure: all of it bounces back after a blast
             D(self._run("pscale", images=[("prs", "p")], N=N, k=0.7), *g)
         if s.live_pressure_solver == "MULTIGRID":
             a = self._mg_solve(g, solid, s.live_pressure_cycles)
         elif solid:
-            D(self._run("nbrmask", samplers=[("solid", "solid")], images=[("dst", "nbr")], N=N), *g)
+            D(self._run("nbrmask", samplers=[("solid", fs)], images=[("dst", "nbr")], N=N), *g)
             for _ in range(s.live_pressure_iterations):
                 D(self._run("jacobi", samplers=[("prs", a), ("div", "div"), ("nbr", "nbr")], images=[("dst", b)], N=N), *g)
                 a, b = b, a
@@ -999,7 +1051,7 @@ class LiveSim:
             for _ in range(s.live_pressure_iterations):
                 D(self._run("jacobi_open", samplers=[("prs", a), ("div", "div")], images=[("dst", b)], N=N), *g)
                 a, b = b, a
-        D(self._run("project", samplers=[("vel", "vel"), ("prs", a), ("solid", "solid")], images=[("dst", "vel2")], N=N), *g)
+        D(self._run("project", samplers=[("vel", "vel"), ("prs", a), ("solid", fs)], images=[("dst", "vel2")], N=N), *g)
         if a != "p":                                        # the next step starts from this pressure
             self.tex["p"], self.tex["p2"] = self.tex["p2"], self.tex["p"]
         self.tex["vel"], self.tex["vel2"] = self.tex["vel2"], self.tex["vel"]
@@ -1010,12 +1062,12 @@ class LiveSim:
         the errors of its own size, so the large ones, which Jacobi needs hundreds of iterations for, go on the small grids.
         -> the texture with the result ("p" or "p2")"""
         D = gpu.compute.dispatch
-        n0 = (self.N[0], self.N[1], g[2] * GROUP)             # Adaptive Height: only the active layers (above: pressure 0)
+        n0 = (self.Nc[0], self.Nc[1], g[2] * GROUP)           # Adaptive Height: only the active layers (above: pressure 0)
         sizes = [n0]
         while min(sizes[-1]) >= 8 and len(sizes) < MG["levels"]:
             sizes.append(tuple((v + 1) // 2 for v in sizes[-1]))
         L = len(sizes)
-        full = [self.N]
+        full = [self.Nc]
         for _l in range(1, L):
             full.append(tuple((v + 1) // 2 for v in full[-1]))
         for lv in range(1, L):                                # the coarse levels' textures (made once, the size of the whole box)
@@ -1031,7 +1083,7 @@ class LiveSim:
         hs = 1.0 if solid else 0.0
         names = [["p", "p2"]] + [[f"mgp{lv}", f"mgq{lv}"] for lv in range(1, L)]
         rhs = ["div"] + [f"mgb{lv}" for lv in range(1, L)]
-        sol = ["solid"] + [f"mgs{lv}" for lv in range(1, L)]
+        sol = [self.fsolid] + [f"mgs{lv}" for lv in range(1, L)]
         if solid:
             for lv in range(1, L):
                 D(self._run("mg_solid", samplers=[("sol", sol[lv - 1])], images=[("dst", sol[lv])], N=fl(sizes[lv - 1]), NC=fl(sizes[lv])),
@@ -1072,7 +1124,7 @@ class LiveSim:
             self.tex["kill"] = gpu.types.GPUTexture(self.N, format="R32F")
         D(self._run("clear", images=[("dst", "kill")], N=N), *g)
         count, width = self._upload_points(self.mask_names, self.mpoints_local, self.mpoints_owner, "mpts")
-        D(self._run("splat", samplers=[("pts", "mpts")], images=[("dst", "kill")], N=N, count=count, width=width), (count + 63) // 64, 1, 1)
+        D(self._run("splat", samplers=[("pts", "mpts")], images=[("dst", "kill")], N=N, count=count, width=width, fp=2), (count + 63) // 64, 1, 1)
         D(self._run("erase", samplers=[("kill", "kill")], images=[("scal", "scal")], N=N), *g)
 
     def _step_particles(self, s, dt, on, vs):
@@ -1166,8 +1218,11 @@ class LiveSim:
 
     def read_velocity(self):
         """(nz, ny, nx, 3) numpy array: velocity in voxels per second"""
-        arr = np.frombuffer(self.tex["vel"].read(), dtype=np.float32)
-        return arr.reshape(self.N[2], self.N[1], self.N[0], 4)[..., :3].copy()
+        nx, ny, nz = self.Nc
+        v = np.frombuffer(self.tex["vel"].read(), dtype=np.float32).reshape(nz, ny, nx, 4)[..., :3]
+        if self.h > 1:                                      # Fine Smoke: the flow cell's velocity for each of its voxels
+            v = v.repeat(self.h, 0).repeat(self.h, 1).repeat(self.h, 2)
+        return np.ascontiguousarray(v)
 
     def read_dye(self):
         """(nz, ny, nx, 4) dye: rgb x weight, weight; None when no emitter has its own smoke colour"""
@@ -1201,7 +1256,7 @@ class LiveSim:
         """The other half of save_state: same grid size (N) as when it was saved"""
         for k, arr in arrays.items():
             part = k.startswith(("ppos", "pvel"))
-            size = (128, PCOUNT // 128) if part else self.N
+            size = (128, PCOUNT // 128) if part else self._size(k)
             fmt = info["formats"][k]
             if arr.size != size[0] * size[1] * (size[2] if len(size) > 2 else 1) * (4 if fmt.startswith("RGBA") else 1):
                 raise ValueError(f"texture {k} has another size")
@@ -1393,6 +1448,8 @@ MASK_MODES = ("NONE", "DENSITY", "TEMPERATURE", "FLAME")
 # memory; 1-2% less smoke). The grids that build up over the steps stay 32 bit: in 16 bit the tiny change one substep makes
 # is rounded away (16 bit velocity: the gas 16% slower; 16 bit smoke: 4% less of it). The pressure grids stay 32 bit too
 HALF_GRIDS = ("hat", "velh", "crl", "light", "shad")
+FINE_FP = 3       # Fine Smoke: the emitters fill 3 x 3 x 3 voxels around each point (as much fuel as 2 x 2 x 2 flow cells give: measured)
+FLOW_GRIDS = ("vel", "vel2", "velh", "crl", "nbr", "div", "p", "p2", "solidc")   # Fine Smoke: these have the flow's (half) size
 MG = dict(pre=2, post=2, coarse=16, omega=6.0 / 7.0, levels=6)   # multigrid pressure: smoothing per level down / up, on the coarsest level
 _UBOS = {}   # one uniform buffer per fire, kept alive: freeing it while the GPU still reads it crashes Blender
 
@@ -1671,7 +1728,7 @@ def _sim_hash(context):
     """A fingerprint of everything that changes the simulation (not the look): stored with the bake, compared in the panel"""
     s = context.scene.turbo_fire
     keys = (TURBOFIRE_PT_live_sim.props + TURBOFIRE_PT_live_forces.props + PARTICLE_PROPS
-            + ("live_speed", "live_substeps", "live_pressure_solver", "live_pressure_cycles", "live_pressure_iterations", "live_quality", "live_edge_fade", "live_bottom_fade", "live_glow",
+            + ("live_speed", "live_substeps", "live_pressure_solver", "live_pressure_cycles", "live_pressure_iterations", "live_half_precision", "live_fine_smoke", "live_quality", "live_edge_fade", "live_bottom_fade", "live_glow",
                "live_glow_strength", "live_glow_radius", "live_glow_detail") + FILTER_PROPS)
     vals = [repr(getattr(s, k, None)) for k in keys]
     vals += [repr([tuple(getattr(ps, k) for k in PARTICLE_PROPS) for ps in context.scene.turbo_fire_psystems])]
@@ -3981,7 +4038,7 @@ class TURBOFIRE_PT_live_sim(_LiveSub, bpy.types.Panel):
 
     # (layout panel id, label, closed by default, property shown in the header or None, props): the order of the gas, from the box to the solver
     GROUPS = (
-        ("tf_sim_domain", "Domain", False, None, ("live_resolution", "live_fire_size_lock", "live_fire_size", "live_width", "live_height", "live_follow", "live_follow_object",
+        ("tf_sim_domain", "Domain", False, None, ("live_resolution", "live_fine_smoke", "live_fire_size_lock", "live_fire_size", "live_width", "live_height", "live_follow", "live_follow_object",
                                                   "live_fit_path", "live_closed_sides", "live_closed_top")),
         ("tf_sim_emission", "Emission", False, None, ("live_emit_from", "live_solid_emitter", "live_fuel", "live_emit_noise",
                                                       "live_emit_noise_size", "live_emit_noise_speed")),
@@ -4031,7 +4088,7 @@ class TURBOFIRE_PT_live_sim(_LiveSub, bpy.types.Panel):
             layout = layout.column()
             layout.active = False
         layout.prop(s, p)
-    props = ("live_resolution", "live_width", "live_height", "live_follow", "live_follow_object", "live_fit_path", "live_closed_sides", "live_closed_top",
+    props = ("live_resolution", "live_fine_smoke", "live_width", "live_height", "live_follow", "live_follow_object", "live_fit_path", "live_closed_sides", "live_closed_top",
              "live_emit_from", "live_solid_emitter", "live_fuel", "live_burn_rate", "live_buoyancy", "live_smoke_weight", "live_drag", "live_dissipation",
              "live_vorticity", "live_vorticity_size",
              "live_flame_vorticity", "live_shredding", "live_shred_heat", "live_shred_width", "live_shred_size", "live_cooling", "live_flame_life",
@@ -4547,6 +4604,11 @@ class TURBOFIRE_PT_live_advanced(_LiveSub, bpy.types.Panel):
 LIVE_PROPS = dict(
     live_resolution=bpy.props.IntProperty(name="Resolution", description="Voxels along the longest side (GPU). Restart to apply", default=128, min=16,
                                           soft_max=256),
+    live_fine_smoke=bpy.props.BoolProperty(
+        name="Fine Smoke", default=False, update=_restart_all,
+        description="Smoke and fire at twice the Resolution; the flow (how the gas moves) stays at the Resolution. "
+                    "Much sharper smoke and flames for a part of the cost of twice the Resolution. "
+                    "The fire moves as at the Resolution"),
     live_fuel=bpy.props.FloatProperty(name="Fuel", default=1.0, min=0.0, soft_max=3.0),
     live_burn_rate=bpy.props.FloatProperty(name="Burn Rate", description="How fast the fuel burns", default=1.6, min=0.0, soft_max=6.0),
     live_buoyancy=bpy.props.FloatProperty(name="Buoyancy", description="How fast hot gas rises", default=12.0, min=0.0, soft_max=60.0),
