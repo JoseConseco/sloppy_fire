@@ -1410,7 +1410,7 @@ def _draw_sim(name, sim, dom, s, persp, cam_world, vp, dtex, mode=0.0, fdt=0.0, 
                 tint=(*s.live_flame_color, 1.0),
                 flm=(1.0 if s.live_flame_source == "TEMPERATURE" else 0.0, 0.3 * max(sim.Nf) / 256.0, s.live_flame_ramp_curve,
                      s.live_smoke_ramp_curve),
-                dorg=(dorg[0], dorg[1], s.live_smoke_ramp_end, s.live_flame_thinness))
+                dorg=(dorg[0], dorg[1], s.live_smoke_ramp_end, 0.0))
     fkey = (sim.frame, _filter_key(s))
     if sim.filter_key != fkey:         # filters changed while paused, or a new baked frame
         sim._filters(s)
@@ -4161,7 +4161,6 @@ class TURBOFIRE_PT_live_look(_LiveSub, bpy.types.Panel):
         else:
             col.prop(s, "live_flame_color")
         col.prop(s, "live_flame_ramp_curve", slider=True)
-        col.prop(s, "live_flame_thinness", slider=True)
         col.prop(s, "live_flame_source")
         col.prop(s, "live_brightness")
         col.prop(s, "live_white_core")
@@ -4647,10 +4646,6 @@ LIVE_PROPS = dict(
         name="Flow Detail", default=0.0, min=0.0, max=1.0, subtype="FACTOR",
         description="Keeps the small eddies of the flow itself (MacCormack advection of the velocity): busier, finer curls instead of big "
                     "round shapes. A little slower, and one more grid of memory. 0 = off"),
-    live_flame_thinness=bpy.props.FloatProperty(
-        name="Flame Thinness", default=0.0, min=0.0, max=1.0, subtype="FACTOR",
-        description="Only the strongest flame glows: thin tongues with dark gaps between them instead of filled shapes. "
-                    "Viewport only for now (the bake material does not follow yet)"),
     live_sharpness=bpy.props.FloatProperty(name="Sharpness", description="Keeps small detail in flames and smoke (MacCormack advection). 0 = softer, cheaper",
                                            default=1.0, min=0.0, max=1.0, subtype="FACTOR"),
     live_quality=bpy.props.EnumProperty(name="Quality", items=[("DRAFT", "Draft", "64 voxels"), ("MID", "Mid", "128 voxels"),

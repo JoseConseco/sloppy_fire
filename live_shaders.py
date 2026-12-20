@@ -1017,11 +1017,8 @@ void main(){
       fc = rc.rgb * rc.a * 1.6;
     }
     // temperature mode: flames glow and hide what is behind them (you see the front tongues, not all of them added up)
-    // Flame Thinness (dorg.w): only the strongest flame glows -> thin tongues with dark gaps instead of filled shapes
-    float fw = dorg.w > 0.0 ? s.w * smoothstep(0.2 * dorg.w, 0.6 * dorg.w, s.w) * (1.0 + dorg.w) : s.w;
-    float fh = 0.15 * s.y * s.y * (1.0 - dorg.w);
-    float af = flm.x > 0.5 ? 1.0 - exp(-fw * flm.y * sv) : 0.0;
-    vec3 emit = flm.x > 0.5 ? fc * af * look.x * 2.0 : fc * (fw * fw + fh) * look.x * sv;
+    float af = flm.x > 0.5 ? 1.0 - exp(-s.w * flm.y * sv) : 0.0;
+    vec3 emit = flm.x > 0.5 ? fc * af * look.x * 2.0 : fc * (s.w * s.w + 0.15 * s.y * s.y) * look.x * sv;
     if (U.misc.w > 2.5) emit = vec3(0.0);
     if (U.fx.y > 0.5) {                                                         // emission mask: glow only where it is dense / hot / burning
       float m = U.fx.y < 1.5 ? s.x * 2.0 : (U.fx.y < 2.5 ? s.y : s.w * 1.5);
