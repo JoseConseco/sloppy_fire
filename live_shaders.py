@@ -409,11 +409,23 @@ void main(){
 }""",
         group=(64, 1, 1),
     ),
-    # semi-Lagrangian advection of velocity, with damping and closed walls
-    "advect_vel": dict(
+    # first half of MacCormack for the velocity (only run when Flow Detail > 0)
+    "advect_vel_sl": dict(
         samplers=[("vel", "FLOAT_3D")],
         images=[("dst", "RGBA32F", "WRITE")],
-        consts=[("VEC3", "N"), ("FLOAT", "dt"), ("FLOAT", "damp"), ("VEC3", "amb")],
+        consts=[("VEC3", "N"), ("FLOAT", "dt")],
+        src="""
+void main(){
+  ivec3 c = cell(); if (outside(c, N)) return;
+  vec3 p = vec3(c) + 0.5;
+  imageStore(dst, c, vec4(texture(vel, (p - dt * texture(vel, p / N).xyz) / N).xyz, 0.0));
+}""",
+    ),
+    # advection of velocity (semi-Lagrangian, or MacCormack with sharp > 0), with damping and closed walls
+    "advect_vel": dict(
+        samplers=[("vel", "FLOAT_3D"), ("hat", "FLOAT_3D")],
+        images=[("dst", "RGBA32F", "WRITE")],
+        consts=[("VEC3", "N"), ("FLOAT", "dt"), ("FLOAT", "damp"), ("VEC3", "amb"), ("FLOAT", "sharp")],
         src="""
 // amb = the wind (voxels per second): air coming in from outside moves with it
 void main(){
@@ -421,7 +433,19 @@ void main(){
   vec3 p = vec3(c) + 0.5;
   vec3 v = texture(vel, p / N).xyz;
   vec3 q = p - dt * v;
-  vec3 nv = texture(vel, q / N).xyz * damp;
+  vec3 nv = texture(vel, q / N).xyz;
+  if (sharp > 0.0) {
+    // MacCormack (Flow Detail): the small eddies survive the transport, so the flow stays busy instead of rounding off
+    vec3 corr = texelFetch(hat, c, 0).xyz + 0.5 * sharp * (v - texture(hat, (p + dt * v) / N).xyz);
+    ivec3 b = ivec3(floor(q - 0.5));
+    vec3 lo = vec3(1e9), hi = vec3(-1e9);
+    for (int z = 0; z < 2; z++) for (int y = 0; y < 2; y++) for (int x = 0; x < 2; x++) {
+      vec3 t = texelFetch(vel, clamp(b + ivec3(x, y, z), ivec3(0), ivec3(N) - 1), 0).xyz;
+      lo = min(lo, t); hi = max(hi, t);
+    }
+    nv = clamp(corr, lo, hi);
+  }
+  nv *= damp;
   if (any(lessThan(q.xy, vec2(0.0))) || any(greaterThan(q.xy, N.xy)) || q.z > N.z) nv = amb;   // air from outside (sides, top): still, or the wind
   // sponge at the side walls: pulls the flow back to the wind, so sideways drift can not build up over minutes
   // only flow coming IN is damped: smoke and jets must be able to leave through the walls
@@ -973,8 +997,11 @@ void main(){
       fc = rc.rgb * rc.a * 1.6;
     }
     // temperature mode: flames glow and hide what is behind them (you see the front tongues, not all of them added up)
-    float af = flm.x > 0.5 ? 1.0 - exp(-s.w * flm.y * sv) : 0.0;
-    vec3 emit = flm.x > 0.5 ? fc * af * look.x * 2.0 : fc * (s.w * s.w + 0.15 * s.y * s.y) * look.x * sv;
+    // Flame Thinness (dorg.w): only the strongest flame glows -> thin tongues with dark gaps instead of filled shapes
+    float fw = dorg.w > 0.0 ? s.w * smoothstep(0.2 * dorg.w, 0.6 * dorg.w, s.w) * (1.0 + dorg.w) : s.w;
+    float fh = 0.15 * s.y * s.y * (1.0 - dorg.w);
+    float af = flm.x > 0.5 ? 1.0 - exp(-fw * flm.y * sv) : 0.0;
+    vec3 emit = flm.x > 0.5 ? fc * af * look.x * 2.0 : fc * (fw * fw + fh) * look.x * sv;
     if (U.misc.w > 2.5) emit = vec3(0.0);
     if (U.fx.y > 0.5) {                                                         // emission mask: glow only where it is dense / hot / burning
       float m = U.fx.y < 1.5 ? s.x * 2.0 : (U.fx.y < 2.5 ? s.y : s.w * 1.5);

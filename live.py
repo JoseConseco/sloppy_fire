@@ -454,7 +454,7 @@ class LiveSim:
 
     def _alloc(self):
         n = self.N
-        for k, fmt in (("vel", "RGBA32F"), ("vel2", "RGBA32F"), ("scal", "RGBA32F"), ("scal2", "RGBA32F"), ("hat", "RGBA32F"),
+        for k, fmt in (("vel", "RGBA32F"), ("vel2", "RGBA32F"), ("scal", "RGBA32F"), ("scal2", "RGBA32F"), ("hat", "RGBA32F"), ("velh", "RGBA32F"),
                        ("crl", "RGBA32F"), ("mask", "R32F"), ("solid", "R32F"), ("div", "R32F"), ("p", "R32F"), ("p2", "R32F"),
                        ("light", "RGBA32F"), ("shad", "RGBA32F")):
             t = gpu.types.GPUTexture(tuple((v + 1) // 2 for v in n) if k in ("light", "shad") else n, format=fmt)
@@ -911,7 +911,11 @@ class LiveSim:
         jw = _jet(s, self.emitter_names)
         jw = bpy.data.objects[self.domain_name].matrix_world.to_quaternion().inverted() @ jw   # into the box's axes
         jet = tuple(jw[i] / vs[i] for i in range(3))
-        D(self._run("advect_vel", samplers=[("vel", "vel")], images=[("dst", "vel2")], N=N, dt=dt, damp=0.998 * math.exp(-s.live_drag * dt), amb=amb), *g)
+        fd = s.live_flow_detail
+        if fd > 0.0:
+            D(self._run("advect_vel_sl", samplers=[("vel", "vel")], images=[("dst", "velh")], N=N, dt=dt), *g)
+        D(self._run("advect_vel", samplers=[("vel", "vel"), ("hat", "velh")], images=[("dst", "vel2")], N=N, dt=dt,
+                    damp=0.998 * math.exp(-s.live_drag * dt), amb=amb, sharp=fd), *g)
         on = _emit_on(s, self.time)                         # bursts: emit only now and then (and some bursts stronger)
         D(self._run("advect_sl", samplers=[("vel", "vel2"), ("scal", "scal")], images=[("dst", "hat")], N=N, dt=dt), *g)
         trail = "trail" in self.tex and any(_trails(ps) for _k, ps in particle_systems(s))
@@ -1404,7 +1408,7 @@ def _draw_sim(name, sim, dom, s, persp, cam_world, vp, dtex, mode=0.0, fdt=0.0, 
                 tint=(*s.live_flame_color, 1.0),
                 flm=(1.0 if s.live_flame_source == "TEMPERATURE" else 0.0, 0.3 * max(sim.Nf) / 256.0, s.live_flame_ramp_curve,
                      s.live_smoke_ramp_curve),
-                dorg=(dorg[0], dorg[1], s.live_smoke_ramp_end, 0.0))
+                dorg=(dorg[0], dorg[1], s.live_smoke_ramp_end, s.live_flame_thinness))
     fkey = (sim.frame, _filter_key(s))
     if sim.filter_key != fkey:         # filters changed while paused, or a new baked frame
         sim._filters(s)
@@ -3794,7 +3798,7 @@ class TURBOFIRE_PT_live_sim(_LiveSub, bpy.types.Panel):
         ("tf_sim_motion", "Motion", False, None, ("live_buoyancy", "live_drag", "live_vorticity", "live_flame_vorticity")),
         ("tf_sim_shred", "Shredding", True, "live_shredding", ("live_shred_heat", "live_shred_width", "live_shred_size")),
         ("tf_sim_smoke", "Smoke", False, None, ("live_smoke_amount", "live_smoke_weight", "live_dissipation")),
-        ("tf_sim_solver", "Detail", True, None, ("live_sharpness", "live_limiter")),
+        ("tf_sim_solver", "Detail", True, None, ("live_sharpness", "live_limiter", "live_flow_detail")),
     )
 
     def draw(self, context):
@@ -3838,7 +3842,7 @@ class TURBOFIRE_PT_live_sim(_LiveSub, bpy.types.Panel):
              "live_vorticity",
              "live_flame_vorticity", "live_shredding", "live_shred_heat", "live_shred_width", "live_shred_size", "live_cooling", "live_flame_life",
              "live_smoke_amount", "live_expansion", "live_emit_duration", "live_bursts", "live_burst_gap", "live_burst_random", "live_emit_noise",
-             "live_emit_noise_size", "live_emit_noise_speed", "live_sharpness", "live_limiter")
+             "live_emit_noise_size", "live_emit_noise_speed", "live_sharpness", "live_limiter", "live_flow_detail")
 
 
 class TURBOFIRE_PT_live_forces(_LiveSub, bpy.types.Panel):
@@ -4155,6 +4159,7 @@ class TURBOFIRE_PT_live_look(_LiveSub, bpy.types.Panel):
         else:
             col.prop(s, "live_flame_color")
         col.prop(s, "live_flame_ramp_curve", slider=True)
+        col.prop(s, "live_flame_thinness", slider=True)
         col.prop(s, "live_flame_source")
         col.prop(s, "live_brightness")
         col.prop(s, "live_white_core")
@@ -4631,6 +4636,14 @@ LIVE_PROPS = dict(
         ("CLAMP", "Clamp", "Cut the sharpening where it would make new highs or lows: crisp detail"),
         ("REVERT", "Revert", "Where the sharpening overshoots, keep the plain value there: smoother, fewer specks")],
         default="CLAMP", description="How the Sharpness correction is kept in bounds"),
+    live_flow_detail=bpy.props.FloatProperty(
+        name="Flow Detail", default=0.0, min=0.0, max=1.0, subtype="FACTOR",
+        description="Keeps the small eddies of the flow itself (MacCormack advection of the velocity): busier, finer curls instead of big "
+                    "round shapes. A little slower, and one more grid of memory. 0 = off"),
+    live_flame_thinness=bpy.props.FloatProperty(
+        name="Flame Thinness", default=0.0, min=0.0, max=1.0, subtype="FACTOR",
+        description="Only the strongest flame glows: thin tongues with dark gaps between them instead of filled shapes. "
+                    "Viewport only for now (the bake material does not follow yet)"),
     live_sharpness=bpy.props.FloatProperty(name="Sharpness", description="Keeps small detail in flames and smoke (MacCormack advection). 0 = softer, cheaper",
                                            default=1.0, min=0.0, max=1.0, subtype="FACTOR"),
     live_quality=bpy.props.EnumProperty(name="Quality", items=[("DRAFT", "Draft", "64 voxels"), ("MID", "Mid", "128 voxels"),
