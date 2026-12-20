@@ -8,6 +8,8 @@ Sloppy Fire: real-time GPU fire, smoke and explosions for Blender (free extensio
 
 ## Description
 
+(YouTube does not allow angle brackets: use → in paths.)
+
 Sloppy Fire is a free Blender extension that simulates fire, smoke, explosions, magic effects, clouds and liquids live on the GPU, right in the viewport. Pick one of 119 presets, change any setting while it plays, then bake it to OpenVDB and render it in Cycles or EEVEE.
 
 Made by AI. Why you should not use it: https://joseconseco.github.io/slop_forge/#why
@@ -18,7 +20,7 @@ Sample scene (wall of fire): https://joseconseco.github.io/sloppy_fire/docs/file
 Source and releases: https://github.com/JoseConseco/sloppy_fire
 Wish for the next free clone, or help make them: https://github.com/JoseConseco/slop_forge/discussions
 
-Install (Blender 5.2+): Edit > Preferences > Get Extensions > Repositories > + > Add Remote Repository, paste
+Install (Blender 5.2+): Edit → Preferences → Get Extensions → Repositories → + → Add Remote Repository, paste
 https://joseconseco.github.io/slop_forge/index.json
 then search for Sloppy Fire and click Install. Or drag the install button from https://joseconseco.github.io/slop_forge/ into Blender.
 
