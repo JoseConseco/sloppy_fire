@@ -4352,9 +4352,10 @@ LIVE_PROPS = dict(
                                       default=0.0, min=0.0, soft_max=10.0),
     live_vorticity=bpy.props.FloatProperty(name="Vorticity", description="Small swirls in the smoke", default=2.0, min=0.0, soft_max=20.0),
     live_vorticity_size=bpy.props.FloatProperty(
-        name="Swirl Size", default=0.0, min=0.0, soft_max=2.0,
-        description="The size of the swirls that Vorticity and Flame Swirl strengthen. 0: the smallest the grid holds (voxel-sized: "
-                    "grainy at a high resolution). 1: the size they have at resolution 64, whatever the resolution"),
+        name="Vorticity Size", default=1.0, min=0.0, soft_max=2.0,
+        description="The size of the swirls that Vorticity and Flame Swirl strengthen, in 1/64 of the box's longest side "
+                    "(like Shred Size and Turbulence Size). 1: the same swirls at any resolution. Higher: larger, lazier curls. "
+                    "0: the smallest the grid holds (voxel-sized: grainy at a high resolution)"),
     live_flame_vorticity=bpy.props.FloatProperty(name="Flame Swirl", description="Extra swirls inside the flames", default=8.0, min=0.0, soft_max=30.0),
     live_shredding=bpy.props.FloatProperty(name="Shredding", default=0.0, min=0.0, soft_max=20.0,
                                            description="Tears the hot gas into ragged tongues with fast, small gusts (0: off)"),

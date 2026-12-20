@@ -133,6 +133,7 @@ How the gas moves.
 | Drag | Slows every motion down, for thick fluids like honey or mud. |
 | Vorticity | Small swirls in the smoke. |
 | Flame Swirl | Extra swirls inside the flames. |
+| Vorticity Size | The size of the swirls that `Vorticity` and `Flame Swirl` strengthen, in 1/64 of the box's longest side (the same unit as `Shred Size` and `Turbulence Size`). At 1 the swirls are the same at any resolution. Higher values give larger, lazier curls. 0 uses the smallest swirls the grid holds: grainy at a high resolution. |
 
 #### Shredding
 

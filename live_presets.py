@@ -3,7 +3,7 @@
 QUALITY = {"DRAFT": 64, "MID": 128, "HIGH": 192, "ULTRA": 256}
 
 # every preset starts from BASE (so no setting is left over from the previous one) and changes what makes it different
-BASE = dict(live_filter_sharpen=0.0, live_flame_life=0.3, live_sharpness=1.0, live_fuel=1.0, live_burn_rate=1.6, live_buoyancy=20.0, live_vorticity=2.0, live_flame_vorticity=8.0,
+BASE = dict(live_vorticity_size=1.0, live_filter_sharpen=0.0, live_flame_life=0.3, live_sharpness=1.0, live_fuel=1.0, live_burn_rate=1.6, live_buoyancy=20.0, live_vorticity=2.0, live_flame_vorticity=8.0,
             live_cooling=1.2,
             live_smoke_amount=1.0, live_brightness=0.6, live_smoke_density=0.5, live_expansion=0.0, live_emit_duration=0.0,
             live_flame_color=(1.0, 0.38, 0.05), live_width=1.5, live_height=4.0, live_wind=(0.0, 0.0, 0.0), live_turbulence=0.0,
