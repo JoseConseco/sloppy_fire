@@ -927,12 +927,13 @@ class LiveSim:
                     enoise=(s.live_emit_noise, s.live_emit_noise_size, s.live_emit_noise_speed, 0.0),
                     emit=(s.live_fuel * on, on, 0.08 * s.live_smoke_amount * on, self.time),
                     burn=(s.live_burn_rate, 0.6, 0.25 * s.live_smoke_amount, s.live_cooling)), *g)
-        D(self._run("curl", samplers=[("vel", "vel2")], images=[("dst", "crl")], N=N), *g)
+        st = float(max(1, round(s.live_vorticity_size * max(N) / 64.0)))   # Swirl Size: the eddies keep their size in the box
+        D(self._run("curl", samplers=[("vel", "vel2")], images=[("dst", "crl")], N=N, st=st), *g)
         D(self._run("forces", samplers=[("vel", "vel2"), ("scal", "scal2"), ("crl", "crl"), ("mask", mk), ("emv", emv if attr else "mask")],
                     images=[("dst", "vel")],
                     N=N, dt=dt, frc=(s.live_buoyancy * scale, s.live_smoke_weight * scale, s.live_vorticity * scale, s.live_flame_vorticity * scale),
                     wind=(*amb, 0.5), turb=(s.live_turbulence * scale * 4.0, s.live_turbulence_size * max(N) / 64.0, self.time, 0.0),
-                    jet=(*jet, 1.0 if any(s.live_jet) else 0.0), attr=1.0 if attr else 0.0, push=0.0 if solid_emit else 0.6,
+                    jet=(*jet, 1.0 if any(s.live_jet) else 0.0), attr=1.0 if attr else 0.0, push=0.0 if solid_emit else 0.6, st=st,
                     shred=(s.live_shredding * scale * 4.0, s.live_shred_heat, s.live_shred_width, s.live_shred_size * max(N) / 64.0)), *g)
         if self._ext_forces(s, dt):
             self.tex["vel"], self.tex["vel2"] = self.tex["vel2"], self.tex["vel"]
@@ -3795,7 +3796,7 @@ class TURBOFIRE_PT_live_sim(_LiveSub, bpy.types.Panel):
                                                       "live_emit_noise_size", "live_emit_noise_speed")),
         ("tf_sim_timing", "Timing", True, "live_emit_duration", ("live_bursts", "live_burst_gap", "live_burst_random")),
         ("tf_sim_burn", "Combustion", False, None, ("live_burn_rate", "live_flame_life", "live_cooling", "live_expansion")),
-        ("tf_sim_motion", "Motion", False, None, ("live_buoyancy", "live_drag", "live_vorticity", "live_flame_vorticity")),
+        ("tf_sim_motion", "Motion", False, None, ("live_buoyancy", "live_drag", "live_vorticity", "live_flame_vorticity", "live_vorticity_size")),
         ("tf_sim_shred", "Shredding", True, "live_shredding", ("live_shred_heat", "live_shred_width", "live_shred_size")),
         ("tf_sim_smoke", "Smoke", False, None, ("live_smoke_amount", "live_smoke_weight", "live_dissipation")),
         ("tf_sim_solver", "Detail", True, None, ("live_sharpness", "live_limiter", "live_flow_detail")),
@@ -3839,7 +3840,7 @@ class TURBOFIRE_PT_live_sim(_LiveSub, bpy.types.Panel):
         layout.prop(s, p)
     props = ("live_resolution", "live_width", "live_height", "live_follow", "live_follow_object", "live_fit_path", "live_closed_sides", "live_closed_top",
              "live_emit_from", "live_solid_emitter", "live_fuel", "live_burn_rate", "live_buoyancy", "live_smoke_weight", "live_drag", "live_dissipation",
-             "live_vorticity",
+             "live_vorticity", "live_vorticity_size",
              "live_flame_vorticity", "live_shredding", "live_shred_heat", "live_shred_width", "live_shred_size", "live_cooling", "live_flame_life",
              "live_smoke_amount", "live_expansion", "live_emit_duration", "live_bursts", "live_burst_gap", "live_burst_random", "live_emit_noise",
              "live_emit_noise_size", "live_emit_noise_speed", "live_sharpness", "live_limiter", "live_flow_detail")
@@ -4349,6 +4350,10 @@ LIVE_PROPS = dict(
     live_drag=bpy.props.FloatProperty(name="Drag", description="Slows every motion down: thick, slow fluids like honey or mud. 0 = none",
                                       default=0.0, min=0.0, soft_max=10.0),
     live_vorticity=bpy.props.FloatProperty(name="Vorticity", description="Small swirls in the smoke", default=2.0, min=0.0, soft_max=20.0),
+    live_vorticity_size=bpy.props.FloatProperty(
+        name="Swirl Size", default=0.0, min=0.0, soft_max=2.0,
+        description="The size of the swirls that Vorticity and Flame Swirl strengthen. 0: the smallest the grid holds (voxel-sized: "
+                    "grainy at a high resolution). 1: the size they have at resolution 64, whatever the resolution"),
     live_flame_vorticity=bpy.props.FloatProperty(name="Flame Swirl", description="Extra swirls inside the flames", default=8.0, min=0.0, soft_max=30.0),
     live_shredding=bpy.props.FloatProperty(name="Shredding", default=0.0, min=0.0, soft_max=20.0,
                                            description="Tears the hot gas into ragged tongues with fast, small gusts (0: off)"),

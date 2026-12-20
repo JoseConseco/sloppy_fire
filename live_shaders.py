@@ -538,14 +538,16 @@ void main(){
     "curl": dict(
         samplers=[("vel", "FLOAT_3D")],
         images=[("dst", "RGBA32F", "WRITE")],
-        consts=[("VEC3", "N")],
+        consts=[("VEC3", "N"), ("FLOAT", "st")],
         src="""
+// st: the stencil in voxels (Swirl Size): 1 = the smallest eddies the grid holds, wider = larger eddies
 vec3 V(ivec3 c) { return texelFetch(vel, clamp(c, ivec3(0), ivec3(N) - 1), 0).xyz; }
 void main(){
   ivec3 c = cell(); if (outside(c, N)) return;
-  vec3 dx = (V(c + ivec3(1,0,0)) - V(c - ivec3(1,0,0))) * 0.5;
-  vec3 dy = (V(c + ivec3(0,1,0)) - V(c - ivec3(0,1,0))) * 0.5;
-  vec3 dz = (V(c + ivec3(0,0,1)) - V(c - ivec3(0,0,1))) * 0.5;
+  int k = int(st);
+  vec3 dx = (V(c + ivec3(k,0,0)) - V(c - ivec3(k,0,0))) * 0.5 / st;
+  vec3 dy = (V(c + ivec3(0,k,0)) - V(c - ivec3(0,k,0))) * 0.5 / st;
+  vec3 dz = (V(c + ivec3(0,0,k)) - V(c - ivec3(0,0,k))) * 0.5 / st;
   vec3 w = vec3(dy.z - dz.y, dz.x - dx.z, dx.y - dy.x);
   imageStore(dst, c, vec4(w, length(w)));
 }""",
@@ -555,7 +557,7 @@ void main(){
         samplers=[("vel", "FLOAT_3D"), ("scal", "FLOAT_3D"), ("crl", "FLOAT_3D"), ("mask", "FLOAT_3D"), ("emv", "FLOAT_3D")],
         images=[("dst", "RGBA32F", "WRITE")],
         consts=[("VEC3", "N"), ("FLOAT", "dt"), ("VEC4", "frc"), ("VEC4", "wind"), ("VEC4", "turb"), ("VEC4", "jet"), ("FLOAT", "attr"),
-                ("VEC4", "shred"), ("FLOAT", "push")],
+                ("VEC4", "shred"), ("FLOAT", "push"), ("FLOAT", "st")],
         src="""
 // frc = (buoyancy, smoke weight, vorticity, flame vorticity); shred = (strength, from heat, heat range, size in voxels)
 // wind = (wind xyz in voxels/s, pull per second); turb = (strength, size in voxels, time, unused); jet = (velocity xyz, on)
@@ -566,9 +568,10 @@ void main(){
   vec4 s = texelFetch(scal, c, 0);
   vec4 w = texelFetch(crl, c, 0);
   float up = frc.x * s.y - frc.y * s.x;
-  vec3 eta = vec3(W(c + ivec3(1,0,0)) - W(c - ivec3(1,0,0)),
-                  W(c + ivec3(0,1,0)) - W(c - ivec3(0,1,0)),
-                  W(c + ivec3(0,0,1)) - W(c - ivec3(0,0,1))) * 0.5;
+  int k = int(st);
+  vec3 eta = vec3(W(c + ivec3(k,0,0)) - W(c - ivec3(k,0,0)),
+                  W(c + ivec3(0,k,0)) - W(c - ivec3(0,k,0)),
+                  W(c + ivec3(0,0,k)) - W(c - ivec3(0,0,k))) * 0.5;
   vec3 conf = vec3(0.0);
   if (length(eta) > 1e-5) conf = cross(normalize(eta), w.xyz) * (frc.z + frc.w * min(s.w, 1.0));
   float m = attr > 0.5 ? texelFetch(mask, c, 0).a : texelFetch(mask, c, 0).r;
