@@ -626,14 +626,17 @@ void main(){
 }""",
     ),
     "divergence": dict(
-        samplers=[("vel", "FLOAT_3D"), ("scal", "FLOAT_3D")],
+        samplers=[("vel", "FLOAT_3D"), ("scal", "FLOAT_3D"), ("sol", "FLOAT_3D"), ("solv", "FLOAT_3D")],
         images=[("dst", "R32F", "WRITE")],
-        consts=[("VEC3", "N"), ("FLOAT", "expansion"), ("FLOAT", "h")],
+        consts=[("VEC3", "N"), ("FLOAT", "expansion"), ("FLOAT", "h"), ("FLOAT", "mv")],
         src=FLOW_AT + """
-// open sides and top (the flow continues past the border), closed floor
+// open sides and top (the flow continues past the border), closed floor.
+// mv: moving colliders: a solid cell moves with its collider, so the gas in its way is pushed (and the gas behind it pulled along)
 vec3 V(ivec3 c) {
   if (c.z < 0) return vec3(0.0);
-  return texelFetch(vel, clamp(c, ivec3(0), ivec3(N) - 1), 0).xyz;
+  ivec3 q = clamp(c, ivec3(0), ivec3(N) - 1);
+  if (mv > 0.5 && texelFetch(sol, q, 0).r > 0.5) return texelFetch(solv, q, 0).xyz;
+  return texelFetch(vel, q, 0).xyz;
 }
 void main(){
   ivec3 c = cell(); if (outside(c, N)) return;
@@ -764,6 +767,37 @@ void main(){
   imageStore(dst, c, vec4(s));
 }""",
     ),
+    # moving colliders: solid cells and their velocity (voxels per second, w = 1) from the collider points
+    "splat_solid": dict(
+        samplers=[("pts", "FLOAT_2D"), ("pvel", "FLOAT_2D")],
+        images=[("dst", "R32F", "WRITE"), ("dstv", "RGBA32F", "WRITE")],
+        consts=[("VEC3", "N"), ("INT", "count"), ("INT", "width")],
+        src="""
+void main(){
+  int i = int(gl_GlobalInvocationID.x);
+  if (i >= count) return;
+  ivec2 t = ivec2(i % width, i / width);
+  vec3 p = texelFetch(pts, t, 0).xyz;
+  vec4 v = vec4(texelFetch(pvel, t, 0).xyz, 1.0);
+  ivec3 b = ivec3(floor(p - 0.5));
+  for (int z = 0; z < 2; z++) for (int y = 0; y < 2; y++) for (int x = 0; x < 2; x++) {
+    ivec3 c = b + ivec3(x, y, z);
+    if (!outside(c, N)) { imageStore(dst, c, vec4(1.0)); imageStore(dstv, c, v); }
+  }
+}""",
+        group=(64, 1, 1),
+    ),
+    # Fine Smoke: the collider velocity of a flow cell (the average of its voxels that have one)
+    "flow_vel": dict(
+        samplers=[("src", "FLOAT_3D")],
+        images=[("dst", "RGBA32F", "WRITE")],
+        consts=[("VEC3", "N")],
+        src=FLOW_AT + """
+void main(){
+  ivec3 c = cell(); if (outside(c, N)) return;
+  imageStore(dst, c, fvel(src, c, 2.0));
+}""",
+    ),
     "mg_solid": dict(
         samplers=[("sol", "FLOAT_3D")],
         images=[("dst", "R32F", "WRITE")],
@@ -793,9 +827,9 @@ void main(){
 }""",
     ),
     "project": dict(
-        samplers=[("vel", "FLOAT_3D"), ("prs", "FLOAT_3D"), ("solid", "FLOAT_3D")],
+        samplers=[("vel", "FLOAT_3D"), ("prs", "FLOAT_3D"), ("solid", "FLOAT_3D"), ("solv", "FLOAT_3D")],
         images=[("dst", "RGBA32F", "WRITE")],
-        consts=[("VEC3", "N")],
+        consts=[("VEC3", "N"), ("FLOAT", "mv")],
         src=PRESSURE_AT + """
 void main(){
   ivec3 c = cell(); if (outside(c, N)) return;
@@ -805,7 +839,7 @@ void main(){
                 P(c + ivec3(0,0,1), pc) - P(c - ivec3(0,0,1), pc)) * 0.5;
   vec3 v = texelFetch(vel, c, 0).xyz - g;
   if (c.z == 0) v.z = max(v.z, 0.0);
-  if (texelFetch(solid, c, 0).r > 0.5) v = vec3(0.0);
+  if (texelFetch(solid, c, 0).r > 0.5) v = mv > 0.5 ? texelFetch(solv, c, 0).xyz : vec3(0.0);   // (moving colliders: their velocity)
   imageStore(dst, c, vec4(v, 0.0));
 }""",
     ),

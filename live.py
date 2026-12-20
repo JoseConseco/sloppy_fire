@@ -408,6 +408,8 @@ class LiveSim:
     eddy_rng = None        # Eddies force: its random numbers, made at the first use
     zact = 0               # Adaptive Height: layers of the box in use
     h = 1                  # Fine Smoke: a flow cell is h x h x h smoke voxels (1: one grid for both)
+    cmove = None           # moving colliders: where their points were, where they go, their velocity (see _collider_motion)
+    cpts_vox = None        # the collider points of the last upload, in voxels
 
     def __init__(self, domain, emitters, s, colliders=()):
         self.domain_name = domain.name
@@ -537,6 +539,7 @@ class LiveSim:
         self.light_key = None
         self.zact = 0
         self._uploads.clear()                            # (the point textures were cleared too)
+        self.cmove = None
 
     def free(self):
         self.tex.clear()
@@ -641,6 +644,8 @@ class LiveSim:
         vox = (pts - np.array(self.bmin, np.float32)) / np.array(self.bsize, np.float32) * np.array(self.Nf, np.float32)
         if key == "pts":
             self.pts_vox = vox
+        elif key == "cpts":
+            self.cpts_vox = vox
         w = 256
         h = (len(vox) + w - 1) // w
         buf = np.zeros((h * w, 4), np.float32)
@@ -911,11 +916,14 @@ class LiveSim:
         self.npts, self.wpts = count, width
         g = self._active_groups(s)
         gc = self._flow_groups(g)
-        attr, mk, emv, solid_emit, solid = self._step_emitters(s, g, count, width)
+        attr, mk, emv, solid_emit, solid, moving = self._step_emitters(s, g, count, width, dt)
         if solid and self.h > 1:
             gpu.compute.dispatch(self._run("flow_solid", samplers=[("sol", "solid")], images=[("dst", "solidc")], N=self.Ncf), *gc)
+            if moving:
+                self._grid("solidvc", self.Nc)
+                gpu.compute.dispatch(self._run("flow_vel", samplers=[("src", "solidv")], images=[("dst", "solidvc")], N=self.Ncf), *gc)
         on, vs = self._step_flow(s, dt, g, gc, attr, mk, emv, solid_emit)
-        self._step_pressure(s, gc, solid)
+        self._step_pressure(s, gc, solid, moving)
         self._step_masks(g)
         self._dye_step(dt, 1.0 if on > 0.0 else 0.0)
         self._step_particles(s, dt, on, vs)
@@ -923,7 +931,43 @@ class LiveSim:
         self.time += dt
         self._filters(s)                                   # after the frame count: the draw sees an up-to-date key
 
-    def _step_emitters(self, s, g, count, width):
+    def _grid(self, k, size, fmt="RGBA32F"):
+        """Texture k (made the first time, cleared)"""
+        if k not in self.tex:
+            t = self.tex[k] = gpu.types.GPUTexture(size, format=fmt)
+            t.filter_mode(True)
+        self.tex[k].clear(format="FLOAT", value=(0.0, 0.0, 0.0, 0.0) if fmt.startswith("RGBA") else (0.0,))
+        return k
+
+    def _collider_motion(self, s, dt):
+        """Moving colliders push the gas. When the colliders moved (a new frame, or dragged), their points glide from where they
+        were to the new place over the substeps of a frame, with the velocity of that move.
+        -> True when this step's points ('cpts_m') carry velocities ('cvel'); False: at rest, the points in 'cpts'"""
+        vox = self.cpts_vox
+        st = self.cmove
+        frame = bpy.context.scene.frame_current
+        n = max(1, s.live_substeps)
+        if st is None or st["src"] is not vox:            # a new upload: something moved
+            prev = st["pos"] if st is not None else None   # (from where the points are now, also halfway through a move)
+            jump = st is None or frame - st["frame"] not in (0, 1)   # scrubbing, a jump of frames: no velocity, just go there
+            if prev is None or jump or len(prev) != len(vox) or not np.any(vox != prev):
+                self.cmove = dict(src=vox, pos=vox, frame=frame, k=n, start=vox, vel=None)
+                return False
+            st = self.cmove = dict(src=vox, pos=prev, frame=frame, k=0, start=prev, vel=(vox - prev) / (n * dt))
+        if st["vel"] is None or st["k"] >= n:
+            st["pos"] = vox
+            return False
+        st["k"] += 1
+        st["pos"] = st["start"] + (vox - st["start"]) * (st["k"] / n)
+        w = self._uploads["cpts"][1][1]
+        h = (len(vox) + w - 1) // w
+        for key, arr in (("cpts_m", st["pos"]), ("cvel", st["vel"])):
+            buf = np.zeros((h * w, 4), np.float32)
+            buf[: len(arr), :3] = arr
+            self.tex[key] = gpu.types.GPUTexture((w, h), format="RGBA32F", data=gpu.types.Buffer("FLOAT", h * w * 4, buf.ravel()))
+        return True
+
+    def _step_emitters(self, s, g, count, width, dt):
         """The emitter mask (with attributes: mask4 and the emitters' velocities) and the solid cells (colliders, walls, solid emitters).
         -> (emitters carry attributes, mask texture, emitter velocity texture, solid emitters, anything solid in the box)"""
         N, D = self.Nf, gpu.compute.dispatch
@@ -945,10 +989,17 @@ class LiveSim:
               (count + 63) // 64, 1, 1)
         mk = "mask4" if attr else "mask"
         D(self._run("clear", images=[("dst", "solid")], N=N), *g)
+        moving = False
         if self.collider_names:
             count, width = self._upload_points(self.collider_names, self.cpoints_local, self.cpoints_owner, "cpts")
-            D(self._run("splat", samplers=[("pts", "cpts")], images=[("dst", "solid")], N=N, count=count, width=width, fp=2),
-              (count + 63) // 64, 1, 1)
+            moving = self._collider_motion(s, dt)
+            if moving:                                       # their cells get their velocity
+                self._grid("solidv", self.N)
+                D(self._run("splat_solid", samplers=[("pts", "cpts_m"), ("pvel", "cvel")], images=[("dst", "solid"), ("dstv", "solidv")],
+                            N=N, count=count, width=width), (count + 63) // 64, 1, 1)
+            else:
+                D(self._run("splat", samplers=[("pts", "cpts")], images=[("dst", "solid")], N=N, count=count, width=width, fp=2),
+                  (count + 63) // 64, 1, 1)
         walls = (1.0 if s.live_closed_sides else 0.0, 1.0 if s.live_closed_top else 0.0, 0.0, 0.0)
         if walls[0] or walls[1]:
             D(self._run("walls", images=[("dst", "solid")], N=N, w=walls), *g)
@@ -974,7 +1025,7 @@ class LiveSim:
         elif self.collider_names or walls[0] or walls[1]:
             self._solid_blocks(g, ("solid",))
         emv = "emvs" if solid_emit and attr else "emv"
-        return attr, mk, emv, solid_emit, bool(self.collider_names or solid_emit or walls[0] or walls[1])
+        return attr, mk, emv, solid_emit, bool(self.collider_names or solid_emit or walls[0] or walls[1]), moving
 
     def _solid_blocks(self, g, keys):
         """Fine Smoke: these solid grids in whole flow cells"""
@@ -1030,13 +1081,14 @@ class LiveSim:
             self.tex["vel"], self.tex["vel2"] = self.tex["vel2"], self.tex["vel"]
         return on, vs
 
-    def _step_pressure(self, s, g, solid):
+    def _step_pressure(self, s, g, solid, moving=False):
         """Make the flow free of divergence (Jacobi iterations, starting from the last pressure), then the new fields become current"""
         N, D = self.Ncf, gpu.compute.dispatch                 # (all on the flow grid)
         fs = self.fsolid
         # a rate per second: the same at any resolution (as at 128 before). The divergence of a flow cell is per cell (h voxels): x h
-        D(self._run("divergence", samplers=[("vel", "vel"), ("scal", "scal2")], images=[("dst", "div")], N=N,
-                    expansion=s.live_expansion * 2.0 * self.h, h=float(self.h)), *g)
+        sv = ("solidvc" if self.h > 1 else "solidv") if moving else fs      # the colliders' velocity (moving), else not read
+        D(self._run("divergence", samplers=[("vel", "vel"), ("scal", "scal2"), ("sol", fs), ("solv", sv)], images=[("dst", "div")], N=N,
+                    expansion=s.live_expansion * 2.0 * self.h, h=float(self.h), mv=1.0 if moving else 0.0), *g)
         a, b = "p", "p2"
         if s.live_expansion > 0.0:                          # keep part of the last pressure: all of it bounces back after a blast
             D(self._run("pscale", images=[("prs", "p")], N=N, k=0.7), *g)
@@ -1051,7 +1103,8 @@ class LiveSim:
             for _ in range(s.live_pressure_iterations):
                 D(self._run("jacobi_open", samplers=[("prs", a), ("div", "div")], images=[("dst", b)], N=N), *g)
                 a, b = b, a
-        D(self._run("project", samplers=[("vel", "vel"), ("prs", a), ("solid", fs)], images=[("dst", "vel2")], N=N), *g)
+        D(self._run("project", samplers=[("vel", "vel"), ("prs", a), ("solid", fs), ("solv", sv)], images=[("dst", "vel2")], N=N,
+                    mv=1.0 if moving else 0.0), *g)
         if a != "p":                                        # the next step starts from this pressure
             self.tex["p"], self.tex["p2"] = self.tex["p2"], self.tex["p"]
         self.tex["vel"], self.tex["vel2"] = self.tex["vel2"], self.tex["vel"]

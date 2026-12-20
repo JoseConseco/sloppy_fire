@@ -314,7 +314,7 @@ Every field in the scene moves the fire. To choose which ones, put them in a col
 
 *The `Dry Ice Fog` preset: the heavy fog spills over the rim of the bowl and creeps across the floor.*
 
-**Colliders.** Select the meshes that should block the fire and click `Use Selected as Colliders`. Fire and smoke flow around them. Particles bounce off them. Click `X` to remove all colliders.
+**Colliders.** Select the meshes that should block the fire and click `Use Selected as Colliders`. Fire and smoke flow around them. Particles bounce off them. Click `X` to remove all colliders. A collider that moves (animated, or dragged while the fire burns) pushes the gas in front of it and pulls it along behind it: a paddle, a car driving through smoke, a hand waving through a flame. Its own deformation (an armature, a modifier) counts too. A collider that jumps (scrubbing the timeline, skipping frames) does not push.
 
 **Masks.** Select closed meshes and click `Use Selected as Masks`. Smoke and fire are erased inside them, but the flow goes through them: a way to cut a hole in the smoke, or to keep a room or a character clear. Masks can move. The `X` next to the button removes them.
 
