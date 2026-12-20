@@ -307,7 +307,7 @@ Every field in the scene moves the fire. To choose which ones, put them in a col
 
 ### Look
 
-At the top are eight **look presets**. A look sets the lighting, the inner glow and the colouring in one click. Each fire preset starts on a look that suits it, and you can pick another one at any time.
+At the top are eight **look presets**, then your own (see [Your own looks](#your-own-looks)). A look sets the lighting, the inner glow and the colouring in one click. Each fire preset starts on a look that suits it, and you can pick another one at any time.
 
 | Look | What it gives |
 | --- | --- |
@@ -324,6 +324,21 @@ At the top are eight **look presets**. A look sets the lighting, the inner glow 
 *The Rocket Engine burning while the looks are clicked one by one. At the end, `Flame Color` is turned blue and `Brightness` is raised by hand.*
 
 A look changes only the settings below. It does not change the simulation, and the fire does not restart.
+
+#### Your own looks
+
+Click the presets icon right of the look buttons to open `Manage Looks`. It works like [Manage Presets](#your-own-presets), but only for the settings of the `Look` panel: the lighting, the colours, the inner glow and both colour ramps.
+
+| Button | What it does |
+| --- | --- |
+| `Update "<look>"` | Saves the `Look` settings into the picked look. For a built-in look this saves your version of it; the original stays in the add-on. |
+| `Save as New...` | Saves the `Look` settings as a new look with a name and a tooltip. It gets its own button after the built-in looks. |
+| `Restore Default` | Deletes your version of a built-in look and sets the original. |
+| `Delete` | Deletes your own look. The settings stay as they are. |
+| `Restore All Defaults` | Deletes your versions of all built-in looks. Your own new looks stay. |
+| `Folder`, `Reload` | Opens the presets folder; reads the looks again after you copied look files into it. |
+
+The looks are plain files in `presets/turbo_fire/looks/<Name>.json` in your Blender user scripts folder. An effect preset that you save remembers its look, also your own. To take only the look of another effect preset, use [Compare / Mix](#compare-and-mix-with-a-preset).
 
 | Setting | What it does |
 | --- | --- |

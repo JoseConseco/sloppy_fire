@@ -3607,6 +3607,15 @@ def _look_update(self, context):
     _apply_look(self, self.live_look)
 
 
+_LOOK_ITEMS = []     # the built-in looks, then the user's own (look_manager.py); kept alive for Blender
+
+
+def _look_items(self, context):
+    if not _LOOK_ITEMS:
+        _LOOK_ITEMS.extend((k, v[0], v[1], i) for i, k_v in enumerate(LOOKS.items()) for k, v in [k_v])
+    return _LOOK_ITEMS
+
+
 def _preset_look(key):
     cat, _name, _desc, over = PRESETS[key]
     if "look" in over:
@@ -4224,9 +4233,11 @@ class TURBOFIRE_PT_live_look(_LiveSub, bpy.types.Panel):
     def draw(self, context):
         s = context.scene.turbo_fire
         lay = self.layout
-        grid = lay.grid_flow(row_major=True, columns=4, even_columns=True, align=True)
+        row = lay.row()
+        grid = row.grid_flow(row_major=True, columns=4, even_columns=True, align=True)
         for k in LOOKS:
             grid.prop_enum(s, "live_look", k)
+        row.popover("TURBOFIRE_PT_look_manager", text="", icon="PRESET")
         rn = _ramp_nodes()
         col = lay.column()
         col.use_property_split = True
@@ -4472,7 +4483,7 @@ LIVE_PROPS = dict(
     live_ambient=bpy.props.FloatProperty(name="Ambient", description="Light inside the shadows (viewport)", default=0.12, min=0.0, max=1.0,
                                          subtype="FACTOR"),
     live_look=bpy.props.EnumProperty(name="Look", description="Lighting and colours of the fire (viewport; the bake material follows the colours)",
-                                     items=[(k, v[0], v[1]) for k, v in LOOKS.items()], default="DEFAULT", update=_look_update),
+                                     items=_look_items, default=0, update=_look_update),
     live_flame_mode=bpy.props.EnumProperty(name="Flame Coloring", items=[("COLOR", "Color", "One flame colour, darker where cooler"),
                                            ("RAMP", "Ramp", "Colour the flames by their heat with a colour ramp")],
                                            default="COLOR", update=_ensure_ramps),

@@ -63,6 +63,7 @@ LOOKS = {  # id: (name, description, settings (the rest from LOOK_BASE), flame r
                                                            live_glow_radius=8.0,
               live_glow_detail=0.4, live_smoke_mode="TEMPERATURE"), None, HEAT_SMOKE),
 }
+BUILTIN_LOOKS = dict(LOOKS)   # LOOKS also gets the user's own looks (look_manager.py)
 
 
 CATEGORIES = [("FIRE", "Fire", "Campfires, torches, candles, big fires"), ("EXPLOSION", "Explosions", "Short bursts that expand into fireballs"),
