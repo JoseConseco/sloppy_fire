@@ -24,6 +24,7 @@ CHAPTERS = [
     ("install", "install.md", "Install"),
     ("getting-started", "getting_started.md", "Getting Started"),
     ("live", "live.md", "Live GPU Fire"),
+    ("faq", "faq.md", "FAQ"),
     ("presets", None, "Presets"),
 ]
 PAGE_TO_CHAPTER = {src: cid for cid, src, _t in CHAPTERS if src}
