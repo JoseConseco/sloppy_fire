@@ -424,23 +424,14 @@ class LiveSim:
         self.N = tuple(max(8, int(round(res * d / longest / GROUP)) * GROUP) for d in self.bsize)
         self.Nf = tuple(float(n) for n in self.N)
         vox = min(self.bsize[i] / self.N[i] for i in range(3)) * max(domain.matrix_world.to_scale())
+        self.vox = vox
         self.surf = _Surface(emitters, vox)
-        self.points_local, self.points_owner = self.surf.points.copy(), self.surf.owner.copy()
-        if s.live_emit_from == "VOLUME":                 # inside the mesh too
-            vp, vo = _volume_points(emitters, vox)
-            self.points_local = np.concatenate([self.points_local, vp])
-            self.points_owner = np.concatenate([self.points_owner, vo])
         masks = _objs(domain, "masks")                   # objects that erase the smoke inside them
         self.mask_names = [o.name for o in masks]
         if masks:
             ms = _Surface(masks, vox, seed=6)
             vp, vo = _volume_points(masks, vox, seed=8)
             self.mpoints_local, self.mpoints_owner = np.concatenate([ms.points, vp]), np.concatenate([ms.owner, vo])
-        self.solid_emit = bool(s.live_solid_emitter)
-        if self.solid_emit:                              # Solid Emitters: the inside is a wall, fuel from just outside it
-            vp, vo = _volume_points(emitters, vox, seed=4)
-            self.spoints_local = np.concatenate([self.surf.points, vp])
-            self.spoints_owner = np.concatenate([self.surf.owner, vo])
         self.attr_live = None                      # (fuel/smoke/heat/particles, velocity, colour) of the uploaded points, when emitters carry attributes
         self.spawn_rng = np.random.default_rng(5)
         self.csurf = _Surface(colliders, vox, seed=2) if colliders else None
@@ -454,7 +445,30 @@ class LiveSim:
         self.pcursor, self.pfrac = {}, {}          # per particle system: next index to spawn, fraction of a particle carried over
         self.shift = [0, 0, 0]                     # follow domain: voxels the box moved since the start
         self.follow_offset = None                  # follow domain: box position - emitters' centre, at the start
+        self._emit_points(s, emitters)
         self._alloc()
+
+    def _emit_points(self, s, emitters=None):
+        """The points the fuel comes from, for Emit From and Solid Emitters. Made again when either changes (step), so they apply
+        to the running fire without a restart"""
+        if emitters is None:
+            emitters = [bpy.data.objects.get(n) for n in self.emitter_names]
+            if None in emitters:                         # an emitter is gone: keep the points (the next restart drops it)
+                self.emit_key = (s.live_emit_from, bool(s.live_solid_emitter))
+                return
+        self.points_local, self.points_owner = self.surf.points.copy(), self.surf.owner.copy()
+        if s.live_emit_from == "VOLUME":                 # inside the mesh too
+            vp, vo = _volume_points(emitters, self.vox)
+            self.points_local = np.concatenate([self.points_local, vp])
+            self.points_owner = np.concatenate([self.points_owner, vo])
+        self.solid_emit = bool(s.live_solid_emitter)
+        if self.solid_emit:                              # Solid Emitters: the inside is a wall, fuel from just outside it
+            vp, vo = _volume_points(emitters, self.vox, seed=4)
+            self.spoints_local = np.concatenate([self.surf.points, vp])
+            self.spoints_owner = np.concatenate([self.surf.owner, vo])
+        self.emit_key = (s.live_emit_from, self.solid_emit)
+        for k in ("pts", "spts"):
+            self._uploads.pop(k, None)
 
     def nref(self, s):
         """Voxels along the length that sizes and forces are measured against: the box's longest side, or the locked Fire Size"""
@@ -851,6 +865,8 @@ class LiveSim:
     def step(self, s, dt):
         """One step of the simulation: emitters and solids, the flow, the pressure, masks, coloured smoke, particles"""
         self._follow(s)
+        if self.emit_key != (s.live_emit_from, bool(s.live_solid_emitter)):
+            self._emit_points(s)
         count, width = self._upload_points()
         self.npts, self.wpts = count, width
         g = self._active_groups(s)
@@ -4653,7 +4669,7 @@ LIVE_PROPS = dict(
                                               description="The preset the settings came from (the last one applied)"),
     live_emit_from=bpy.props.EnumProperty(name="Emit From", items=[("SURFACE", "Surface", "Fuel comes off the surface of the mesh"),
                                           ("VOLUME", "Volume", "Fuel comes from the whole inside of the mesh (needs a closed mesh)")],
-                                          default="SURFACE", description="Where the fuel comes from. Restart to apply"),
+                                          default="SURFACE", description="Where the fuel comes from"),
     live_adaptive=bpy.props.BoolProperty(name="Adaptive Height", default=True,
                                          description="Simulate only the part of the box that holds fire or smoke (from the floor up, with a margin). "
                                                      "Faster while the smoke has not reached the top; the result is nearly the same. "
@@ -4673,7 +4689,7 @@ LIVE_PROPS = dict(
     live_solid_emitter=bpy.props.BoolProperty(name="Solid Emitters", default=False,
                                               description="The emitters are solid: the air flows around them and the fuel comes from a thin layer "
                                                           "on the outside. Smoke from a hot ball then meets above it and narrows as it speeds up. "
-                                                          "Needs closed meshes. Restart to apply"),
+                                                          "Needs closed meshes"),
     live_wind=bpy.props.FloatVectorProperty(name="Wind", description="Air movement in metres per second", subtype="VELOCITY", size=3,
                                             default=(0.0, 0.0, 0.0), soft_min=-20.0, soft_max=20.0),
     live_turbulence=bpy.props.FloatProperty(name="Turbulence", description="Random gusts that break up flames and smoke", default=0.0, min=0.0, soft_max=10.0),

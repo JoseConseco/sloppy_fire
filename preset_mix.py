@@ -122,6 +122,7 @@ def preview(self=None, context=None):
     vals, ramps, look = preset_values(key)
     props = s.bl_rna.properties
     amount = {g: (getattr(m, "mix_" + g) if getattr(m, "on_" + g) else 0.0) for g, _l in GROUPS}
+    room = (s.live_width, s.live_height)
     for k, o in ORIG["vals"].items():
         if k not in props:
             continue
@@ -139,6 +140,9 @@ def preview(self=None, context=None):
         s["live_look"] = list(LOOKS).index(look)
     elif ORIG["look"] is not None:
         s["live_look"] = ORIG["look"]
+    if (s.live_width, s.live_height) != room and any(
+            (o := bpy.data.objects.get(n)) is not None and not o.get(live.LIVE_TAG + "_manual_box") for n in live.SIMS):
+        live._restart_all(s)            # the room around the emitters sizes the box: only a restart (with a new box) shows it
     live._redraw()
 
 
@@ -186,6 +190,12 @@ class TURBOFIRE_OT_preset_mix(bpy.types.Operator):
             self.report({"WARNING"}, "Pick a preset in the list first")
             return {"CANCELLED"}
         ORIG.update(snapshot(s))
+        ORIG["sims"] = {}                                # the running fires as they are now: Cancel puts them back too
+        for name, sim in live.SIMS.items():
+            try:
+                ORIG["sims"][name] = (sim, sim.save_state())
+            except Exception:                            # (no GPU state yet)
+                pass
         return context.window_manager.invoke_props_dialog(self, width=400)
 
     def execute(self, context):                          # OK: what the fire shows stays
@@ -197,7 +207,15 @@ class TURBOFIRE_OT_preset_mix(bpy.types.Operator):
         for g, _l in GROUPS:
             m["on_" + g] = False
         preview(context=context)
+        for name, (_old, state) in ORIG.get("sims", {}).items():
+            sim = live.SIMS.get(name)                    # (a new sim after a restart: the same grid, so the state fits)
+            if sim is not None:
+                try:
+                    sim.load_state(*state)
+                except ValueError:                       # the grid changed meanwhile: it goes on from its new start
+                    pass
         ORIG.clear()
+        live._redraw()
 
     def draw(self, context):
         s, m = context.scene.turbo_fire, context.window_manager.turbo_fire_mix
