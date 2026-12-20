@@ -85,6 +85,7 @@ def snapshot(s):
 
 
 ORIG = {}                # the snapshot while the dialog is open (empty: closed)
+EXCLUDED = set()         # settings unticked in the dialog: they stay the user's
 
 
 def differences(s, key):
@@ -126,11 +127,11 @@ def preview(self=None, context=None):
     for k, o in ORIG["vals"].items():
         if k not in props:
             continue
-        new = preset_manager._plain(vals[k]) if k in vals and k not in SKIP else None
+        new = preset_manager._plain(vals[k]) if k in vals and k not in SKIP and k not in EXCLUDED else None
         _set(s, k, o if new is None else _blend(o, new, amount[group_of(k)]))
     take = amount["LOOK"] >= 0.5
     for rk, _label, i in RAMPS:
-        want = [(float(p), tuple(float(c) for c in col)) for p, col in ramps[rk]] if take and ramps[rk] else (ORIG["ramps"] or [None, None])[i]
+        want = [(float(p), tuple(float(c) for c in col)) for p, col in ramps[rk]] if take and ramps[rk] and rk not in EXCLUDED else (ORIG["ramps"] or [None, None])[i]
         if want:
             live._ramps(create=True)
             r = live._ramp_nodes()[i]
@@ -184,6 +185,7 @@ class TURBOFIRE_OT_preset_mix(bpy.types.Operator):
     def invoke(self, context, event):
         s, m = context.scene.turbo_fire, context.window_manager.turbo_fire_mix
         ORIG.clear()                                     # (no preview while the dialog is set up)
+        EXCLUDED.clear()
         for g, _l in GROUPS:
             m["on_" + g] = False
         if _target(context) is None:
@@ -240,7 +242,8 @@ class TURBOFIRE_OT_preset_mix(bpy.types.Operator):
             is_open, on = getattr(m, "open_" + g), getattr(m, "on_" + g)
             head = col.row(align=True)
             head.prop(m, "open_" + g, text="", emboss=False, icon="DOWNARROW_HLT" if is_open else "RIGHTARROW")
-            head.prop(m, "on_" + g, text="%s (%d)" % (label, len(rows)))
+            off = sum(k in EXCLUDED for k, _c, _n in rows)
+            head.prop(m, "on_" + g, text="%s (%d%s)" % (label, len(rows), ", %d off" % off if off else ""))
             sub = head.row(align=True)
             sub.active = on
             sub.prop(m, "mix_" + g, text="", slider=True)
@@ -249,40 +252,36 @@ class TURBOFIRE_OT_preset_mix(bpy.types.Operator):
             box = col.box().column(align=True)
             for k, cur, new in rows:
                 r = box.row(align=True)
-                sp = r.split(factor=0.42, align=True)
+                skip = k in EXCLUDED
+                sp = r.row(align=True)
+                sp.active = not skip
+                sp = sp.split(factor=0.42, align=True)
                 sp.label(text=names.get(k) or props[k].name)
                 sp2 = sp.split(factor=0.5, align=True)
                 sp2.label(text=_fmt(s, k, cur) if cur is not None else "yours")
                 sp2.label(text=_fmt(s, k, new), icon="FORWARD")
-                r.operator(TURBOFIRE_OT_preset_mix_copy.bl_idname, text="", icon="IMPORT", emboss=False).key = k
+                r.operator(TURBOFIRE_OT_preset_mix_skip.bl_idname, text="", icon="CHECKBOX_DEHLT" if skip else "CHECKBOX_HLT",
+                           emboss=False).key = k
 
 
-class TURBOFIRE_OT_preset_mix_copy(bpy.types.Operator):
-    bl_idname = "turbofire.preset_mix_copy"
-    bl_label = "Take the Preset's Value"
-    bl_description = "Take this one setting from the preset now. It stays, whatever the group's checkbox and Cancel do"
+class TURBOFIRE_OT_preset_mix_skip(bpy.types.Operator):
+    bl_idname = "turbofire.preset_mix_skip"
+    bl_label = "Use This Setting"
+    bl_description = ("Ticked: the setting comes from the preset with its group. Unticked: yours stays, whatever the group does "
+                      "(e.g. take Motion without the preset's Buoyancy)")
     bl_options = {"INTERNAL"}
 
     key: bpy.props.StringProperty(options={"SKIP_SAVE", "HIDDEN"})
 
     def execute(self, context):
-        s, key = context.scene.turbo_fire, _target(context)
-        if key is None or not ORIG:
+        if not ORIG:
             return {"CANCELLED"}
-        vals, ramps, _look = preset_values(key)
-        if self.key in ("ramp", "smoke_ramp"):
-            i = 0 if self.key == "ramp" else 1
-            live._ramps(create=True)
-            if ORIG["ramps"] is None:
-                ORIG["ramps"] = [_stops(r) for r in live._ramp_nodes()]
-            ORIG["ramps"][i] = [(float(p), tuple(float(c) for c in col)) for p, col in ramps[self.key]]
-        elif self.key in vals:
-            ORIG["vals"][self.key] = preset_manager._plain(vals[self.key])
+        EXCLUDED.symmetric_difference_update({self.key})
         preview(context=context)
         return {"FINISHED"}
 
 
-classes = (TurboFireMix, TURBOFIRE_OT_preset_mix_copy, TURBOFIRE_OT_preset_mix)
+classes = (TurboFireMix, TURBOFIRE_OT_preset_mix_skip, TURBOFIRE_OT_preset_mix)
 
 
 def register():

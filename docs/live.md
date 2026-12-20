@@ -52,7 +52,7 @@ Pick a preset in the list (it is not applied), then click the icon right of the 
 3. The slider of a group sets how far it goes: numbers and colours blend, switches, choices and colour ramps change from 50% on. `Mix All` sets every slider.
 4. `OK` keeps what you see. `Cancel` (or `Esc`) puts all your settings back, and the fire as it was when the dialog opened. A change of `Domain Width` or `Domain Height` starts the fire again with a new box (not for a box sized by hand).
 
-The arrow at the end of a row takes that one value from the preset. It stays, also after `Cancel`.
+The checkbox at the end of a row leaves that one setting out: untick it and your own value stays, whatever its group does. For example, tick `Motion` but untick `Buoyancy` to take the preset's swirls without its strong lift. The group shows how many settings are off.
 
 To take only the look of a preset: tick `Look` and nothing else.
 
