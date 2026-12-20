@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Turbo Fire: one-click fire and smoke for Blender</title>
-<meta name="description" content="Turbo Fire is a free Blender extension: fire, smoke and explosions simulated live on your graphics card, right in the viewport. 118 presets, bake to OpenVDB.">
+<meta name="description" content="Turbo Fire is a free Blender extension: fire, smoke and explosions simulated live on your graphics card, right in the viewport. 119 presets, bake to OpenVDB.">
 <meta property="og:title" content="Turbo Fire for Blender">
 <meta property="og:description" content="Fire, smoke and explosions, live in the Blender viewport.">
 <meta property="og:image" content="https://joseconseco.github.io/turbo_fire/media/inferno_poster.jpg">
@@ -65,6 +65,7 @@
   .shots { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin-top: 2rem; }
   .shots figure { margin: 0; }
   .shots figure.wide { grid-column: 1 / -1; }
+  .shots figure.xwide { width: min(96vw, 140%); margin-left: 50%; transform: translateX(-50%); }   /* wider than the column: a screen recording */
   .shots video { width: 100%; display: block; border-radius: 8px; background: var(--dusk); }
   .shots img { width: 100%; display: block; aspect-ratio: 16 / 9; object-fit: cover; mix-blend-mode: screen;
     -webkit-mask-image: radial-gradient(closest-side, #000 72%, transparent); mask-image: radial-gradient(closest-side, #000 72%, transparent); }
@@ -145,7 +146,7 @@
         <h2>Live on your graphics card</h2>
         <p>The Live GPU Fire panel runs the fire on the GPU, right in the viewport. It burns the moment you click, and it changes while you drag a slider.</p>
         <ol>
-          <li><div><strong>Pick one of 118 presets</strong>Campfires, torches, fireballs, smoke, rocket jets, magic flames, clouds, ink, pours and lava.</div></li>
+          <li><div><strong>Pick one of 119 presets</strong>Campfires, torches, fireballs, smoke, rocket jets, magic flames, clouds, ink, pours and lava.</div></li>
           <li><div><strong>Shape it live</strong>Wind, force objects, colliders, smoke colour per emitter, looks and volume filters, up to four particle systems.</div></li>
           <li><div><strong>Bake or export</strong>Every frame is saved as OpenVDB, particles included, ready for Cycles and EEVEE. Or export sprite sheets for game engines.</div></li>
         </ol>
@@ -171,9 +172,9 @@
         <figure><video class="clip" muted loop playsinline preload="metadata" poster="media/live_clouds_poster.jpg">
           <source src="media/live_clouds.webm" type="video/webm"><source src="media/live_clouds.mp4" type="video/mp4"></video>
           <figcaption>A Cumulus cloud growing, at twice the speed.</figcaption></figure>
-        <figure class="wide"><video class="clip" muted loop playsinline preload="metadata" poster="media/live_smoke_poster.jpg">
+        <figure class="wide xwide"><video class="clip" muted loop playsinline preload="metadata" poster="media/live_smoke_poster.jpg">
           <source src="media/live_smoke.webm" type="video/webm"><source src="media/live_smoke.mp4" type="video/mp4"></video>
-          <figcaption>Wisps of smoke from a long wall, seen from the side (the Cigarette Smoke preset, tweaked).</figcaption></figure>
+          <figcaption>The Soft Wispy Smoke preset on a long wall, seen from the side.</figcaption></figure>
       </div>
     </div>
   </section>
