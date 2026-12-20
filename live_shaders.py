@@ -659,6 +659,82 @@ void main(){
   imageStore(dst, c, vec4((s - texelFetch(div, c, 0).r) / 6.0));
 }""",
     ),
+    # ---- multigrid pressure (live._mg_solve): the same equation as "jacobi" (sum of the 6 neighbours - 6 p = h2 * rhs), on the
+    # grid and on coarser copies of it (h2 = 4^level). Floor and solid cells: zero gradient; outside the box: pressure 0
+    "mg_smooth": dict(
+        samplers=[("prs", "FLOAT_3D"), ("rhs", "FLOAT_3D"), ("sol", "FLOAT_3D")],
+        images=[("dst", "R32F", "WRITE")],
+        consts=[("VEC3", "N"), ("FLOAT", "h2"), ("FLOAT", "hs"), ("FLOAT", "w"), ("FLOAT", "gd")],
+        src="""
+float Q(ivec3 c, float pc) {
+  if (c.z < 0) return pc;
+  if (outside(c, N)) return gd * pc;      // pressure 0 where the fine grid has it (half a fine voxel past the box)
+  if (hs > 0.5 && texelFetch(sol, c, 0).r > 0.5) return pc;
+  return texelFetch(prs, c, 0).r;
+}
+void main(){
+  ivec3 c = cell(); if (outside(c, N)) return;
+  float pc = texelFetch(prs, c, 0).r;
+  float s = Q(c + ivec3(1,0,0), pc) + Q(c - ivec3(1,0,0), pc) + Q(c + ivec3(0,1,0), pc)
+          + Q(c - ivec3(0,1,0), pc) + Q(c + ivec3(0,0,1), pc) + Q(c - ivec3(0,0,1), pc);
+  imageStore(dst, c, vec4(mix(pc, (s - h2 * texelFetch(rhs, c, 0).r) / 6.0, w)));
+}""",
+    ),
+    # the residual of the fine level (what its pressure still gets wrong), averaged over each 2x2x2 block: the coarse level's rhs
+    "mg_restrict": dict(
+        samplers=[("prs", "FLOAT_3D"), ("rhs", "FLOAT_3D"), ("sol", "FLOAT_3D")],
+        images=[("dst", "R32F", "WRITE")],
+        consts=[("VEC3", "N"), ("VEC3", "NC"), ("FLOAT", "h2"), ("FLOAT", "hs"), ("FLOAT", "gd")],
+        src="""
+float Q(ivec3 c, float pc) {
+  if (c.z < 0) return pc;
+  if (outside(c, N)) return gd * pc;      // pressure 0 where the fine grid has it (half a fine voxel past the box)
+  if (hs > 0.5 && texelFetch(sol, c, 0).r > 0.5) return pc;
+  return texelFetch(prs, c, 0).r;
+}
+void main(){
+  ivec3 cc = cell(); if (outside(cc, NC)) return;
+  float acc = 0.0;
+  for (int i = 0; i < 8; i++) {
+    ivec3 c = cc * 2 + ivec3(i & 1, (i >> 1) & 1, (i >> 2) & 1);
+    if (outside(c, N) || (hs > 0.5 && texelFetch(sol, c, 0).r > 0.5)) continue;
+    float pc = texelFetch(prs, c, 0).r;
+    float s = Q(c + ivec3(1,0,0), pc) + Q(c - ivec3(1,0,0), pc) + Q(c + ivec3(0,1,0), pc)
+            + Q(c - ivec3(0,1,0), pc) + Q(c + ivec3(0,0,1), pc) + Q(c - ivec3(0,0,1), pc);
+    acc += texelFetch(rhs, c, 0).r - (s - 6.0 * pc) / h2;
+  }
+  imageStore(dst, cc, vec4(acc / 8.0));
+}""",
+    ),
+    # a coarse cell is solid when all of its fine cells are
+    "mg_solid": dict(
+        samplers=[("sol", "FLOAT_3D")],
+        images=[("dst", "R32F", "WRITE")],
+        consts=[("VEC3", "N"), ("VEC3", "NC")],
+        src="""
+void main(){
+  ivec3 cc = cell(); if (outside(cc, NC)) return;
+  float all1 = 1.0; int n = 0;
+  for (int i = 0; i < 8; i++) {
+    ivec3 c = cc * 2 + ivec3(i & 1, (i >> 1) & 1, (i >> 2) & 1);
+    if (outside(c, N)) continue;
+    n++; all1 = min(all1, texelFetch(sol, c, 0).r);
+  }
+  imageStore(dst, cc, vec4(n > 0 ? all1 : 0.0));
+}""",
+    ),
+    # fine pressure += the coarse level's correction, interpolated (trilinear)
+    "mg_correct": dict(
+        samplers=[("prs", "FLOAT_3D"), ("crs", "FLOAT_3D")],
+        images=[("dst", "R32F", "WRITE")],
+        consts=[("VEC3", "N"), ("VEC3", "NT")],
+        src="""
+void main(){
+  ivec3 c = cell(); if (outside(c, N)) return;
+  float e = texture(crs, (vec3(c) + 0.5) * 0.5 / NT).r;
+  imageStore(dst, c, vec4(texelFetch(prs, c, 0).r + e));
+}""",
+    ),
     "project": dict(
         samplers=[("vel", "FLOAT_3D"), ("prs", "FLOAT_3D"), ("solid", "FLOAT_3D")],
         images=[("dst", "RGBA32F", "WRITE")],

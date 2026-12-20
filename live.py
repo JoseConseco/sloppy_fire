@@ -976,7 +976,9 @@ class LiveSim:
         a, b = "p", "p2"
         if s.live_expansion > 0.0:                          # keep part of the last pressure: all of it bounces back after a blast
             D(self._run("pscale", images=[("prs", "p")], N=N, k=0.7), *g)
-        if solid:
+        if s.live_pressure_solver == "MULTIGRID":
+            a = self._mg_solve(g, solid, s.live_pressure_cycles)
+        elif solid:
             D(self._run("nbrmask", samplers=[("solid", "solid")], images=[("dst", "nbr")], N=N), *g)
             for _ in range(s.live_pressure_iterations):
                 D(self._run("jacobi", samplers=[("prs", a), ("div", "div"), ("nbr", "nbr")], images=[("dst", b)], N=N), *g)
@@ -986,8 +988,68 @@ class LiveSim:
                 D(self._run("jacobi_open", samplers=[("prs", a), ("div", "div")], images=[("dst", b)], N=N), *g)
                 a, b = b, a
         D(self._run("project", samplers=[("vel", "vel"), ("prs", a), ("solid", "solid")], images=[("dst", "vel2")], N=N), *g)
+        if a != "p":                                        # the next step starts from this pressure
+            self.tex["p"], self.tex["p2"] = self.tex["p2"], self.tex["p"]
         self.tex["vel"], self.tex["vel2"] = self.tex["vel2"], self.tex["vel"]
         self.tex["scal"], self.tex["scal2"] = self.tex["scal2"], self.tex["scal"]
+
+    def _mg_solve(self, g, solid, cycles):
+        """Multigrid pressure: V-cycles over the grid and coarser copies of it (each half the size). Smoothing on a level removes
+        the errors of its own size, so the large ones, which Jacobi needs hundreds of iterations for, go on the small grids.
+        -> the texture with the result ("p" or "p2")"""
+        D = gpu.compute.dispatch
+        n0 = (self.N[0], self.N[1], g[2] * GROUP)             # Adaptive Height: only the active layers (above: pressure 0)
+        sizes = [n0]
+        while min(sizes[-1]) >= 8 and len(sizes) < MG["levels"]:
+            sizes.append(tuple((v + 1) // 2 for v in sizes[-1]))
+        L = len(sizes)
+        full = [self.N]
+        for _l in range(1, L):
+            full.append(tuple((v + 1) // 2 for v in full[-1]))
+        for lv in range(1, L):                                # the coarse levels' textures (made once, the size of the whole box)
+            for k in ("mgp", "mgq", "mgb", "mgs"):
+                key = f"{k}{lv}"
+                if key not in self.tex:
+                    t = gpu.types.GPUTexture(full[lv], format="R32F")
+                    t.filter_mode(True)
+                    t.clear(format="FLOAT", value=(0.0,))
+                    self.tex[key] = t
+        grp = lambda n: ((n[0] + GROUP - 1) // GROUP, (n[1] + GROUP - 1) // GROUP, (n[2] + GROUP - 1) // GROUP)  # noqa: E731
+        fl = lambda n: tuple(float(v) for v in n)                # noqa: E731
+        hs = 1.0 if solid else 0.0
+        names = [["p", "p2"]] + [[f"mgp{lv}", f"mgq{lv}"] for lv in range(1, L)]
+        rhs = ["div"] + [f"mgb{lv}" for lv in range(1, L)]
+        sol = ["solid"] + [f"mgs{lv}" for lv in range(1, L)]
+        if solid:
+            for lv in range(1, L):
+                D(self._run("mg_solid", samplers=[("sol", sol[lv - 1])], images=[("dst", sol[lv])], N=fl(sizes[lv - 1]), NC=fl(sizes[lv])),
+                  *grp(sizes[lv]))
+
+        def gd(lv):                                           # the outside value (x the cell's own): 0 half a fine voxel past the box
+            return 1.0 - 1.0 / (0.5 + 0.5 / 2 ** lv)
+
+        def smooth(lv, count):
+            a, b = names[lv]
+            for _ in range(count):
+                D(self._run("mg_smooth", samplers=[("prs", a), ("rhs", rhs[lv]), ("sol", sol[lv])], images=[("dst", b)],
+                            N=fl(sizes[lv]), h2=float(4 ** lv), hs=hs, w=MG["omega"], gd=gd(lv)), *grp(sizes[lv]))
+                a, b = b, a
+            names[lv] = [a, b]
+
+        for _cycle in range(cycles):
+            for lv in range(L - 1):                           # down: smooth, hand the rest of the error to the coarser level
+                smooth(lv, MG["pre"])
+                D(self._run("mg_restrict", samplers=[("prs", names[lv][0]), ("rhs", rhs[lv]), ("sol", sol[lv])], images=[("dst", rhs[lv + 1])],
+                            N=fl(sizes[lv]), NC=fl(sizes[lv + 1]), h2=float(4 ** lv), hs=hs, gd=gd(lv)), *grp(sizes[lv + 1]))
+                self.tex[names[lv + 1][0]].clear(format="FLOAT", value=(0.0,))
+            smooth(L - 1, MG["coarse"])
+            for lv in range(L - 2, -1, -1):                   # up: add the coarse correction, smooth what it brings in
+                a, b = names[lv]
+                D(self._run("mg_correct", samplers=[("prs", a), ("crs", names[lv + 1][0])], images=[("dst", b)],
+                            N=fl(sizes[lv]), NT=fl(full[lv + 1])), *grp(sizes[lv]))
+                names[lv] = [b, a]
+                smooth(lv, MG["post"])
+        return names[0][0]
 
     def _step_masks(self, g):
         """Masks erase what is inside them"""
@@ -1315,6 +1377,7 @@ def _dummy3d():
 
 
 MASK_MODES = ("NONE", "DENSITY", "TEMPERATURE", "FLAME")
+MG = dict(pre=2, post=2, coarse=16, omega=6.0 / 7.0, levels=6)   # multigrid pressure: smoothing per level down / up, on the coarsest level
 _UBOS = {}   # one uniform buffer per fire, kept alive: freeing it while the GPU still reads it crashes Blender
 
 
@@ -1592,7 +1655,7 @@ def _sim_hash(context):
     """A fingerprint of everything that changes the simulation (not the look): stored with the bake, compared in the panel"""
     s = context.scene.turbo_fire
     keys = (TURBOFIRE_PT_live_sim.props + TURBOFIRE_PT_live_forces.props + PARTICLE_PROPS
-            + ("live_speed", "live_substeps", "live_pressure_iterations", "live_quality", "live_edge_fade", "live_bottom_fade", "live_glow",
+            + ("live_speed", "live_substeps", "live_pressure_solver", "live_pressure_cycles", "live_pressure_iterations", "live_quality", "live_edge_fade", "live_bottom_fade", "live_glow",
                "live_glow_strength", "live_glow_radius", "live_glow_detail") + FILTER_PROPS)
     vals = [repr(getattr(s, k, None)) for k in keys]
     vals += [repr([tuple(getattr(ps, k) for k in PARTICLE_PROPS) for ps in context.scene.turbo_fire_psystems])]
@@ -4451,7 +4514,8 @@ class TURBOFIRE_PT_live_particles(_LiveSub, bpy.types.Panel):
 
 class TURBOFIRE_PT_live_advanced(_LiveSub, bpy.types.Panel):
     bl_label = "Advanced"
-    props = ("live_speed", "live_timeline_play", "live_play_timeline", "live_substeps", "live_pressure_iterations", "live_adaptive", "live_bake_step",
+    props = ("live_speed", "live_timeline_play", "live_play_timeline", "live_substeps", "live_pressure_solver", "live_pressure_cycles", "live_pressure_iterations", "live_adaptive",
+             "live_bake_step",
              "live_bake_range",
              "live_bake_start", "live_bake_end", "live_loop", "live_loop_blend", "live_show_status", "live_box_gizmo", "live_box_symmetric")
 
@@ -4459,6 +4523,8 @@ class TURBOFIRE_PT_live_advanced(_LiveSub, bpy.types.Panel):
         if p in ("live_bake_start", "live_bake_end") and not s.live_bake_range:
             layout = layout.column()
             layout.active = False
+        if (p == "live_pressure_cycles") != (s.live_pressure_solver == "MULTIGRID") and p in ("live_pressure_cycles", "live_pressure_iterations"):
+            return                                        # the setting of the other solver
         layout.prop(s, p)
 
 
@@ -4794,6 +4860,14 @@ LIVE_PROPS = dict(
                                         description="Grid resolution along the longest side of the domain"),
     live_speed=bpy.props.FloatProperty(name="Speed", description="Simulation time per step: 1 = real time at 24 fps", default=1.0, min=0.05, soft_max=3.0),
     live_substeps=bpy.props.IntProperty(name="Substeps", description="Steps per update: more is stabler and slower", default=4, min=1, max=8),
+    live_pressure_solver=bpy.props.EnumProperty(
+        name="Pressure Solver", default="MULTIGRID",
+        items=(("MULTIGRID", "Multigrid", "Solves the pressure on the grid and on smaller copies of it: accurate at any resolution, so a fire "
+                                          "looks nearly the same at Mid and Ultra. Faster than Jacobi on big grids"),
+               ("JACOBI", "Jacobi", "The solver of Turbo Fire 0.5 and older. Fewer iterations leave the flow less exact: a livelier fire that "
+                                    "gets taller and faster at high resolutions"))),
+    live_pressure_cycles=bpy.props.IntProperty(name="Pressure Cycles", default=2, min=1, max=6,
+                                               description="Multigrid cycles per step. 2 is nearly exact; 1 is faster and a little looser"),
     live_pressure_iterations=bpy.props.IntProperty(name="Pressure Iterations", description="More keeps the flow tighter, costs speed", default=30, min=4,
                                                    max=200),
 )
