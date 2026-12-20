@@ -3754,6 +3754,7 @@ class TURBOFIRE_PT_live(bpy.types.Panel):
         row.prop(s, "live_preset")
         row.operator(TURBOFIRE_OT_live_restore_preset.bl_idname, text="", icon="LOOP_BACK")
         row.popover("TURBOFIRE_PT_preset_manager", text="", icon="PRESET")   # save / update / restore presets (preset_manager.py)
+        row.operator("turbofire.preset_mix_open", text="", icon="UV_SYNC_SELECT")   # compare / mix with a preset (preset_mix.py)
         if _PREVIEWS.get("pc") is not None:
             layout.template_icon_view(s, "live_preset", show_labels=True, scale=5.0, scale_popup=4.0)
         layout.row().prop(s, "live_quality", expand=True)

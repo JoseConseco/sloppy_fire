@@ -27,6 +27,7 @@ The live mode simulates fire, smoke and sparks on your graphics card, right in t
 | --- | --- |
 | Restore Preset (the arrow next to `Preset`) | Sets every setting back to the values of the preset. |
 | Manage Presets (the icon right of the arrow) | Saves your own presets and your versions of the built-in ones. See [Your own presets](#your-own-presets). |
+| Compare / Mix (the icon right of Manage Presets) | Shows which settings differ from a preset and mixes parts of it into yours. See [Compare and mix with a preset](#compare-and-mix-with-a-preset). |
 | `Pause` / `Play` | Stops or continues the simulation. With `Play With Timeline` on (the default), it plays and stops the timeline, and the fire plays with the timeline: playing the timeline any way (`Space`, the timeline's own buttons) plays the fire, one step per frame, and stopping it pauses the fire. When the timeline jumps back to its first frame, the fire starts again. `Esc` in the 3D View pauses both. A line at the bottom left of the 3D View tells you whether it plays (turn it off with `Status Line` under `Advanced`). |
 | Step (the arrow next to `Play`) | Runs one frame of the simulation, so you can look at it frame by frame. |
 | `Restart` | Starts the fire again from the first step. It also fits the box around the emitters again. |
@@ -40,6 +41,20 @@ The live mode simulates fire, smoke and sparks on your graphics card, right in t
 The buttons always work on the scene's fire, whatever is selected. With more than one fire, the panel shows the name of the one it controls: select one of its emitters or its box to pick another.
 
 The line under the buttons shows the grid size and the step count.
+
+### Compare and mix with a preset
+
+Click the icon right of `Manage Presets` to open `Compare / Mix With Preset`. Your settings are not changed when it opens.
+
+1. Pick the preset to compare with (it starts on the scene's own preset, so you see what you changed).
+2. The list shows only the groups that differ, with the number of different settings: `Emission`, `Combustion`, `Motion`, `Shredding`, `Smoke`, `Wind and Other`, `Look`, `Filters`, `Particles`. Click the arrow of a group to see your value and the preset's value of each setting.
+3. Tick a group to take it from the preset. The fire shows the change at once. Untick it and the group is as it was.
+4. The slider of a group sets how far it goes: numbers and colours blend, switches, choices and colour ramps change from 50% on. `Mix All` sets every slider.
+5. `OK` keeps what you see. `Cancel` (or `Esc`) puts all your settings back.
+
+The arrow at the end of a row takes that one value from the preset. It stays, also after `Cancel`.
+
+To take only the look of a preset: tick `Look` and nothing else.
 
 ### Your own presets
 

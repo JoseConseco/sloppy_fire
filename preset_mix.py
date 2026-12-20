@@ -1,0 +1,295 @@
+"""Compare / Mix: what differs between the scene's settings and a preset, in groups, and a live blend of the two.
+
+A dialog (opened from the button next to the Preset list). It lists only the settings that differ, grouped like the panels
+(Emission, Combustion, Motion, ..., Look, Particles). Every group has a checkbox and its own Mix slider. Ticking a group moves it
+towards the preset AT ONCE, in the running fire: numbers and colours blend by the Mix, switches, choices and colour ramps change
+from 50% on. Untick it and the group is as it was. OK keeps what you see, Cancel puts every setting back.
+The settings as they were when the dialog opened are kept in ORIG; every change is worked out from them, never from the blend
+on screen, so the sliders can go back and forth. The arrow on a row takes that one value from the preset for good.
+"""
+import bpy
+
+from . import live, preset_manager
+from .live_presets import BASE, CATEGORIES, LOOK_BASE, LOOKS, PRESETS
+
+# (id, label, settings): the Simulation panel's groups, then what they leave out, the look and the particles
+SIM_GROUPS = [(pid[7:].upper(), label, ((head,) if head else ()) + tuple(props)) for pid, label, _c, head, props in live.TURBOFIRE_PT_live_sim.GROUPS]
+GROUPS = [(g, label) for g, label, _p in SIM_GROUPS] + [("OTHER", "Wind and Other"), ("LOOK", "Look"), ("FILTERS", "Filters"), ("PARTICLES", "Particles")]
+GROUP_OF = {k: g for g, _l, props in SIM_GROUPS for k in props}
+SKIP = {"live_resolution", "live_fire_size_lock", "live_fire_size", "live_follow", "live_follow_object", "live_fit_path"}   # the scene's, not a preset's
+LOOK_EXTRA = {"live_brightness", "live_smoke_density", "live_flame_color", "live_smoke_color"}   # in the Look panel, set by the preset itself
+RAMPS = (("ramp", "Flame Ramp", 0), ("smoke_ramp", "Smoke Ramp", 1))
+_ITEMS = {}
+
+
+def group_of(key):
+    if key in live.FILTER_PROPS:
+        return "FILTERS"
+    if key in preset_manager.LOOK_KEYS or key in LOOK_EXTRA:
+        return "LOOK"
+    if key in live.PARTICLE_PROPS:
+        return "PARTICLES"
+    return GROUP_OF.get(key, "OTHER")
+
+
+def preset_values(key):
+    """Every setting the preset would set -> (values, {"ramp": stops or None, "smoke_ramp": ...}, look)"""
+    over = PRESETS[key][3]
+    look = live._preset_look(key)
+    vals = {**BASE, **{k: v for k, v in over.items() if k not in live.PRESET_SPECIAL},
+            **LOOK_BASE, **LOOKS[look][2], **over.get("after", {})}
+    ramps = {"ramp": over.get("ramp") or LOOKS[look][3], "smoke_ramp": over.get("smoke_ramp") or LOOKS[look][4]}
+    return vals, ramps, look
+
+
+def _same(a, b):
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        return len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b))
+    if isinstance(a, bool) or isinstance(b, bool) or isinstance(a, str) or isinstance(b, str):
+        return a == b
+    return abs(a - b) <= 1e-4 * max(1.0, abs(a), abs(b))
+
+
+def _stops(ramp):
+    return [(round(e.position, 4), tuple(round(c, 4) for c in e.color)) for e in ramp.elements]
+
+
+def _fmt(s, key, v):
+    if v is None:
+        return ""
+    if isinstance(v, bool):
+        return "On" if v else "Off"
+    if isinstance(v, str):
+        p = s.bl_rna.properties[key]
+        return next((i.name for i in p.enum_items if i.identifier == v), v) if p.type == "ENUM" else v
+    if key in ("ramp", "smoke_ramp"):
+        return "%d stops" % len(v)
+    if isinstance(v, (list, tuple)):
+        return "(" + ", ".join("%.2g" % x for x in v[:4]) + ")"
+    return ("%.3g" % v) if isinstance(v, float) else str(v)
+
+
+def _blend(cur, new, f):
+    if isinstance(cur, (bool, str)) or isinstance(new, (bool, str)):
+        return new if f >= 0.5 else cur
+    if isinstance(cur, (list, tuple)):
+        return [_blend(a, b, f) for a, b in zip(cur, new)]
+    v = cur + (new - cur) * f
+    return int(round(v)) if isinstance(cur, int) and isinstance(new, int) else v
+
+
+def snapshot(s):
+    """The scene's settings now: {setting: value}, the two ramps' stops (or None), the picked look"""
+    cap = preset_manager.capture(s)
+    rn = live._ramp_nodes()
+    return dict(vals={**cap["settings"], **cap["after"]}, ramps=[_stops(r) for r in rn] if rn else None, look=s.get("live_look"))
+
+
+ORIG = {}                # the snapshot while the dialog is open (empty: closed)
+
+
+def differences(s, key):
+    """-> {group: [(setting, yours, preset's)]}, ramps as ("ramp" | "smoke_ramp", None, stops). "Yours" = as the dialog opened"""
+    vals, ramps, _look = preset_values(key)
+    base = ORIG or snapshot(s)
+    out = {}
+    for k, v in vals.items():
+        cur, v = base["vals"].get(k), preset_manager._plain(v)
+        if k in SKIP or cur is None or v is None or _same(cur, v):
+            continue
+        out.setdefault(group_of(k), []).append((k, cur, v))
+    for rk, _label, i in RAMPS:
+        stops = ramps[rk]
+        if stops and (base["ramps"] is None or not _same([list(c) + [p] for p, c in base["ramps"][i]],
+                                                         [list(c) + [float(p)] for p, c in stops])):
+            out.setdefault("LOOK", []).append((rk, None, stops))
+    return out
+
+
+def _set(s, k, v):
+    if not _same(preset_manager._plain(getattr(s, k)), v):
+        try:
+            setattr(s, k, v)
+        except (AttributeError, TypeError, ValueError):
+            pass
+
+
+def preview(self=None, context=None):
+    """Every setting = its value when the dialog opened, moved towards the preset by its group's Mix (ticked groups only)"""
+    context = context or bpy.context
+    s, m, key = context.scene.turbo_fire, context.window_manager.turbo_fire_mix, _target(context)
+    if not ORIG or key is None:
+        return
+    vals, ramps, look = preset_values(key)
+    props = s.bl_rna.properties
+    amount = {g: (getattr(m, "mix_" + g) if getattr(m, "on_" + g) else 0.0) for g, _l in GROUPS}
+    for k, o in ORIG["vals"].items():
+        if k not in props:
+            continue
+        new = preset_manager._plain(vals[k]) if k in vals and k not in SKIP else None
+        _set(s, k, o if new is None else _blend(o, new, amount[group_of(k)]))
+    take = amount["LOOK"] >= 0.5
+    for rk, _label, i in RAMPS:
+        want = [(float(p), tuple(float(c) for c in col)) for p, col in ramps[rk]] if take and ramps[rk] else (ORIG["ramps"] or [None, None])[i]
+        if want:
+            live._ramps(create=True)
+            r = live._ramp_nodes()[i]
+            if not _same([list(c) + [p] for p, c in _stops(r)], [list(c) + [p] for p, c in want]):
+                live._set_ramp(r, want)
+    if take:
+        s["live_look"] = list(LOOKS).index(look)
+    elif ORIG["look"] is not None:
+        s["live_look"] = ORIG["look"]
+    live._redraw()
+
+
+def _target(context):
+    m = context.window_manager.turbo_fire_mix
+    return m.preset if m.preset in PRESETS else None
+
+
+def _preset_items(self, context):
+    cat = self.category
+    sig = (cat, len(PRESETS))
+    if sig not in _ITEMS:
+        _ITEMS.clear()
+        _ITEMS[sig] = [(k, v[1], v[2]) for k, v in PRESETS.items() if v[0] == cat] or [("NONE", "-", "")]
+    return _ITEMS[sig]
+
+
+def _set_all(self, context):
+    for g, _l in GROUPS:
+        self["mix_" + g] = self.mix_all
+    preview(self, context)
+
+
+class TurboFireMix(bpy.types.PropertyGroup):
+    category: bpy.props.EnumProperty(name="Category", items=CATEGORIES, update=preview,
+                                     description="The category of the preset to compare with")
+    preset: bpy.props.EnumProperty(name="Preset", items=_preset_items, update=preview,
+                                   description="The preset to compare and mix with")
+    mix_all: bpy.props.FloatProperty(name="Mix All", default=1.0, min=0.0, max=1.0, subtype="FACTOR", update=_set_all,
+                                     description="Sets the Mix of every group")
+
+
+for _g, _label in GROUPS:
+    TurboFireMix.__annotations__["on_" + _g] = bpy.props.BoolProperty(
+        name=_label, default=False, update=preview,
+        description="Take this group (%s) from the preset, by its Mix. The fire shows it at once; untick to put the group back" % _label)
+    TurboFireMix.__annotations__["mix_" + _g] = bpy.props.FloatProperty(
+        name="Mix", default=1.0, min=0.0, max=1.0, subtype="FACTOR", update=preview,
+        description="How far this group goes towards the preset. Numbers and colours blend; switches, choices and "
+                    "colour ramps change from 50% on")
+    TurboFireMix.__annotations__["open_" + _g] = bpy.props.BoolProperty(name="Show", default=False, description="Show the settings that differ")
+
+
+class TURBOFIRE_OT_preset_mix(bpy.types.Operator):
+    bl_idname = "turbofire.preset_mix_open"
+    bl_label = "Compare / Mix With Preset"
+    bl_description = ("See which settings differ from a preset, in groups, and mix parts of it into your settings (only its look, "
+                      "say). The fire shows every change at once. OK keeps it, Cancel puts your settings back")
+    bl_options = {"REGISTER", "UNDO"}
+
+    def invoke(self, context, event):
+        s, m = context.scene.turbo_fire, context.window_manager.turbo_fire_mix
+        ORIG.clear()                                     # (no preview while the dialog is set up)
+        for g, _l in GROUPS:
+            m["on_" + g] = False
+        if s.live_preset in PRESETS:                     # start from the scene's own preset: "what did I change?"
+            m.category = PRESETS[s.live_preset][0]
+            m.preset = s.live_preset
+        ORIG.update(snapshot(s))
+        return context.window_manager.invoke_props_dialog(self, width=400)
+
+    def execute(self, context):                          # OK: what the fire shows stays
+        ORIG.clear()
+        return {"FINISHED"}
+
+    def cancel(self, context):                           # Esc, or a click outside: as it was
+        m = context.window_manager.turbo_fire_mix
+        for g, _l in GROUPS:
+            m["on_" + g] = False
+        preview(context=context)
+        ORIG.clear()
+
+    def draw(self, context):
+        s, m = context.scene.turbo_fire, context.window_manager.turbo_fire_mix
+        lay = self.layout
+        row = lay.row(align=True)
+        row.prop(m, "category", text="")
+        row.prop(m, "preset", text="")
+        key = _target(context)
+        if key is None:
+            return
+        diff = differences(s, key)
+        if not diff:
+            lay.label(text="Your settings are the same as this preset", icon="CHECKMARK")
+            return
+        lay.prop(m, "mix_all", slider=True)
+        props = s.bl_rna.properties
+        names = dict((rk, rl) for rk, rl, _i in RAMPS)
+        col = lay.column(align=True)
+        for g, label in GROUPS:
+            rows = diff.get(g)
+            if not rows:
+                continue
+            is_open, on = getattr(m, "open_" + g), getattr(m, "on_" + g)
+            head = col.row(align=True)
+            head.prop(m, "open_" + g, text="", emboss=False, icon="DOWNARROW_HLT" if is_open else "RIGHTARROW")
+            head.prop(m, "on_" + g, text="%s (%d)" % (label, len(rows)))
+            sub = head.row(align=True)
+            sub.active = on
+            sub.prop(m, "mix_" + g, text="", slider=True)
+            if not is_open:
+                continue
+            box = col.box().column(align=True)
+            for k, cur, new in rows:
+                r = box.row(align=True)
+                sp = r.split(factor=0.42, align=True)
+                sp.label(text=names.get(k) or props[k].name)
+                sp2 = sp.split(factor=0.5, align=True)
+                sp2.label(text=_fmt(s, k, cur) if cur is not None else "yours")
+                sp2.label(text=_fmt(s, k, new), icon="FORWARD")
+                r.operator(TURBOFIRE_OT_preset_mix_copy.bl_idname, text="", icon="IMPORT", emboss=False).key = k
+
+
+class TURBOFIRE_OT_preset_mix_copy(bpy.types.Operator):
+    bl_idname = "turbofire.preset_mix_copy"
+    bl_label = "Take the Preset's Value"
+    bl_description = "Take this one setting from the preset now. It stays, whatever the group's checkbox and Cancel do"
+    bl_options = {"INTERNAL"}
+
+    key: bpy.props.StringProperty(options={"SKIP_SAVE", "HIDDEN"})
+
+    def execute(self, context):
+        s, key = context.scene.turbo_fire, _target(context)
+        if key is None or not ORIG:
+            return {"CANCELLED"}
+        vals, ramps, _look = preset_values(key)
+        if self.key in ("ramp", "smoke_ramp"):
+            i = 0 if self.key == "ramp" else 1
+            live._ramps(create=True)
+            if ORIG["ramps"] is None:
+                ORIG["ramps"] = [_stops(r) for r in live._ramp_nodes()]
+            ORIG["ramps"][i] = [(float(p), tuple(float(c) for c in col)) for p, col in ramps[self.key]]
+        elif self.key in vals:
+            ORIG["vals"][self.key] = preset_manager._plain(vals[self.key])
+        preview(context=context)
+        return {"FINISHED"}
+
+
+classes = (TurboFireMix, TURBOFIRE_OT_preset_mix_copy, TURBOFIRE_OT_preset_mix)
+
+
+def register():
+    for c in classes:
+        bpy.utils.register_class(c)
+    bpy.types.WindowManager.turbo_fire_mix = bpy.props.PointerProperty(type=TurboFireMix)
+
+
+def unregister():
+    del bpy.types.WindowManager.turbo_fire_mix
+    for c in reversed(classes):
+        bpy.utils.unregister_class(c)
+    _ITEMS.clear()
+    ORIG.clear()
