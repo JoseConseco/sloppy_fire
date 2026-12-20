@@ -227,6 +227,14 @@ class TURBOFIRE_OT_preset_mix(bpy.types.Operator):
             return
         lay.label(text="With: " + PRESETS[key][1] + ("   (the preset in use)" if key == live.used_preset(s) else ""),
                   icon_value=live._thumb(key))
+        dom = live.find_live_domain(context)
+        if dom is not None:                              # the fire shows the mix at once: run it from here (the panel's Play closes the dialog)
+            playing = live._timeline_playing() if s.live_timeline_play else dom.name in live._PLAYING
+            row = lay.row(align=True)
+            row.operator(live.TURBOFIRE_OT_live_play.bl_idname, text="Pause" if playing else "Play Preview",
+                         icon="PAUSE" if playing else "PLAY")
+            row.operator(live.TURBOFIRE_OT_live_step.bl_idname, text="", icon="FRAME_NEXT")
+            row.operator(live.TURBOFIRE_OT_live_reset.bl_idname, icon="FILE_REFRESH")
         diff = differences(s, key)
         if not diff:
             lay.label(text="Your settings are the same as this preset", icon="CHECKMARK")

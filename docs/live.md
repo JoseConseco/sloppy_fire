@@ -47,10 +47,11 @@ The line under the buttons shows the grid size and the step count.
 
 Pick a preset in the list (it is not applied), then click the icon right of the check mark to open `Compare / Mix With Preset`. Your settings are not changed when it opens. With the preset in use picked, it shows what you changed.
 
-1. The list shows only the groups that differ, with the number of different settings: `Emission`, `Combustion`, `Motion`, `Shredding`, `Smoke`, `Wind and Other`, `Look`, `Filters`, `Particles`. Click the arrow of a group to see your value and the preset's value of each setting.
-2. Tick a group to take it from the preset. The fire shows the change at once. Untick it and the group is as it was.
-3. The slider of a group sets how far it goes: numbers and colours blend, switches, choices and colour ramps change from 50% on. `Mix All` sets every slider.
-4. `OK` keeps what you see. `Cancel` (or `Esc`) puts all your settings back, and the fire as it was when the dialog opened. A change of `Domain Width` or `Domain Height` starts the fire again with a new box (not for a box sized by hand).
+1. `Play Preview`, the step button and `Restart` at the top run the fire while the dialog stays open, so you see each change move. (The `Play` button of the panel would close the dialog.)
+2. The list shows only the groups that differ, with the number of different settings: `Emission`, `Combustion`, `Motion`, `Shredding`, `Smoke`, `Wind and Other`, `Look`, `Filters`, `Particles`. Click the arrow of a group to see your value and the preset's value of each setting.
+3. Tick a group to take it from the preset. The fire shows the change at once. Untick it and the group is as it was.
+4. The slider of a group sets how far it goes: numbers and colours blend, switches, choices and colour ramps change from 50% on. `Mix All` sets every slider.
+5. `OK` keeps what you see. `Cancel` (or `Esc`) puts all your settings back, and the fire as it was when the dialog opened. A change of `Domain Width` or `Domain Height` starts the fire again with a new box (not for a box sized by hand).
 
 The checkbox at the end of a row leaves that one setting out: untick it and your own value stays, whatever its group does. For example, tick `Motion` but untick `Buoyancy` to take the preset's swirls without its strong lift. The group shows how many settings are off.
 
