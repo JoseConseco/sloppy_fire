@@ -4,7 +4,7 @@ import shutil
 import time
 from common import rec, L, CAMPFIRE
 T = L["ch9"]
-CACHE = "/tmp/claude-1000/-home-bartosz--config-blender-scripts-addons-TurboFireMaker/105c0c04-3bcd-4064-b5eb-d64e5c18c3d5/scratchpad/yt/turbo_fire_cache"
+CACHE = "/tmp/claude-1000/-home-bartosz--config-blender-scripts-addons-TurboFireMaker/105c0c04-3bcd-4064-b5eb-d64e5c18c3d5/scratchpad/yt/sloppy_fire_cache"
 ADV_Y, SPR_Y = 505, 530            # headers after the bake, all sub-panels closed
 RANGE_Y, LOOP_Y = 689, 755         # Custom Range and Seamless Loop with Advanced open
 RENDER = ('sc.render.engine = "CYCLES"; sc.cycles.device = "GPU"; sc.cycles.preview_samples = 64; '

@@ -1,4 +1,4 @@
-"""YouTube intro video: shared recorder. Every recorded frame first moves the scene one frame on, with Turbo Fire's
+"""YouTube intro video: shared recorder. Every recorded frame first moves the scene one frame on, with Sloppy Fire's
 'timeline drives the fire' flag held on, so playing fires step once per video frame (paused ones stay as they are) and
 the fire never freezes while a line is spoken."""
 import os
@@ -17,7 +17,7 @@ CROP = (0, 26, 1920, 1032)
 
 STEP = '''
 import bpy, sys
-live = sys.modules["bl_ext.user_default.turbo_fire.live"]
+live = sys.modules["bl_ext.user_default.sloppy_fire.live"]
 sc = bpy.context.scene
 live._TL_DRIVE.update(on=True, frame=sc.frame_current)
 if live._PLAYING:
@@ -28,8 +28,8 @@ for a in bpy.context.window.screen.areas: a.tag_redraw()
 PRE = '''
 import bpy, sys, math
 from mathutils import Euler, Vector
-live = sys.modules["bl_ext.user_default.turbo_fire.live"]
-sc = bpy.context.scene; s = sc.turbo_fire
+live = sys.modules["bl_ext.user_default.sloppy_fire.live"]
+sc = bpy.context.scene; s = sc.sloppy_fire
 w = bpy.context.window_manager.windows[0]
 area = max((a for a in w.screen.areas if a.type == "VIEW_3D"), key=lambda a: a.width * a.height)
 sp = area.spaces.active; r3 = sp.region_3d
@@ -48,7 +48,7 @@ def reset(keep=("Cube", "Light", "Camera")):
     for d in doms():
         select(d.name)
         with bpy.context.temp_override(window=w, area=area):
-            bpy.ops.turbo_fire.live_remove()
+            bpy.ops.sloppy_fire.live_remove()
     for o in list(sc.objects):
         if o.name not in keep: bpy.data.objects.remove(o)
     select()
@@ -71,7 +71,7 @@ def start(cat, key, sel=(), n=0):
     s.live_preset_category = cat; s.live_preset = key
     select(*sel)
     with bpy.context.temp_override(window=w, area=area):
-        bpy.ops.turbo_fire.live_start()
+        bpy.ops.sloppy_fire.live_start()
     live._TL_DRIVE.update(on=True, frame=sc.frame_current)
     warm(n)
 '''

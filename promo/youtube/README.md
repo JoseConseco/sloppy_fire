@@ -1,19 +1,19 @@
-# YouTube: Turbo Fire intro
+# YouTube: Sloppy Fire intro
 
-Video: ~/Wideo/turbo_fire_intro.mp4 (1920 x 1080, 30 fps, 8:16, not in git). Subtitles: turbo_fire_intro.srt.
+Video: ~/Wideo/sloppy_fire_intro.mp4 (1920 x 1080, 30 fps, 8:16, not in git). Subtitles: sloppy_fire_intro.srt.
 
 ## Title
 
-Turbo Fire: real-time GPU fire, smoke and explosions for Blender (free extension)
+Sloppy Fire: real-time GPU fire, smoke and explosions for Blender (free extension)
 
 ## Description
 
-Turbo Fire is a free Blender extension that simulates fire, smoke, explosions, magic effects, clouds and liquids live on the GPU, right in the viewport. Pick one of 117 presets, change any setting while it plays, then bake it to OpenVDB and render it in Cycles or EEVEE.
+Sloppy Fire is a free Blender extension that simulates fire, smoke, explosions, magic effects, clouds and liquids live on the GPU, right in the viewport. Pick one of 117 presets, change any setting while it plays, then bake it to OpenVDB and render it in Cycles or EEVEE.
 
-Docs (with a short video for every feature): https://joseconseco.github.io/turbo_fire/
+Docs (with a short video for every feature): https://joseconseco.github.io/sloppy_fire/
 Install (Blender 5.2+): Edit > Preferences > Get Extensions > Repositories > + > Add Remote Repository, and paste
-https://joseconseco.github.io/turbo_extensions/index.json
-Source and releases: https://github.com/JoseConseco/turbo_fire
+https://joseconseco.github.io/slop_forge/index.json
+Source and releases: https://github.com/JoseConseco/sloppy_fire
 
 0:00 Intro
 0:37 Install

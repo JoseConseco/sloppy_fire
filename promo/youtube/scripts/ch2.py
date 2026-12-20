@@ -10,7 +10,7 @@ r.bl('reset(); s.live_preset_category = "FIRE"; s.live_preset = "BONFIRE"; s.liv
 r.move(700, 560, frames=1); r.hold(6)
 r.say("Let's make a first fire. Select the mesh that should burn. In my Blender, I select with a right click.")
 r.move(880, 660, frames=16); r.click('right'); r.hold(6)
-r.say("Press N to open the sidebar, and click the Turbo Fire tab.")
+r.say("Press N to open the sidebar, and click the Sloppy Fire tab.")
 r.key('n'); r.hold(6)
 r.move(1902, 557, frames=18); r.click(); r.hold(4)
 r.say("At the top is the Live GPU Fire panel. Here you pick a category, and a preset.")

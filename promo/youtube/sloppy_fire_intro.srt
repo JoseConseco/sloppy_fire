@@ -1,6 +1,6 @@
 1
-00:00:00,100 --> 00:00:03,566
-This is Turbo Fire, a free add-on for Blender.
+00:00:00,100 --> 00:00:02,660
+This is Sloppy Fire, a free add-on for Blender.
 
 2
 00:00:05,150 --> 00:00:11,703
@@ -19,8 +19,8 @@ When you like it, you bake it to OpenVDB, and render it in Cycles or EEVEE. Or y
 In this video, I'll show you how to install it, how to make your first fire, and what all the panels do.
 
 6
-00:00:38,700 --> 00:00:42,914
-To install Turbo Fire, open Edit, Preferences, and Get Extensions.
+00:00:38,700 --> 00:00:43,308
+To install Sloppy Fire, open Edit, Preferences, and Get Extensions.
 
 7
 00:00:43,414 --> 00:00:46,294
@@ -35,20 +35,20 @@ Then open the Repositories menu at the top right, click plus, and Add Remote Rep
 Paste this address, and click Create.
 
 10
-00:00:55,765 --> 00:01:01,465
-Now search for Turbo Fire, and click Install. Blender also tells you when there is an update.
+00:00:55,765 --> 00:01:01,014
+Now search for Sloppy Fire, and click Install. Blender also tells you when there is an update.
 
 11
-00:01:01,965 --> 00:01:08,991
-You can also drag the install button from the extensions page into Blender. Turbo Fire needs Blender five point two, or newer.
+00:01:01,965 --> 00:01:09,300
+You can also drag the install button from the extensions page into Blender. Sloppy Fire needs Blender five point two, or newer.
 
 12
 00:01:10,650 --> 00:01:17,438
 Let's make a first fire. Select the mesh that should burn. In my Blender, I select with a right click.
 
 13
-00:01:17,800 --> 00:01:22,009
-Press N to open the sidebar, and click the Turbo Fire tab.
+00:01:17,800 --> 00:01:21,533
+Press N to open the sidebar, and click the Sloppy Fire tab.
 
 14
 00:01:22,400 --> 00:01:27,864
@@ -195,8 +195,8 @@ Each emitter has its own settings. Unfold it to set its fuel, smoke, heat and pa
 Add Force puts a force object into the scene: a line force, eddies, a ring, or a vector field.
 
 50
-00:05:16,650 --> 00:05:22,308
-The buttons below add Blender's own force fields, like this Vortex. Turbo Fire uses them too.
+00:05:16,650 --> 00:05:22,586
+The buttons below add Blender's own force fields, like this Vortex. Sloppy Fire uses them too.
 
 51
 00:05:22,700 --> 00:05:26,701
@@ -267,8 +267,8 @@ This sample file from the documentation breaks a sphere into pieces with a simul
 The pieces fly apart, and they burn while they fly. You can download it from the docs, and look at the node tree.
 
 68
-00:07:15,917 --> 00:07:23,277
-Write attributes like tf fuel, tf heat, tf velocity or tf color on the mesh, and Turbo Fire reads them.
+00:07:15,917 --> 00:07:22,388
+Write attributes like tf fuel, tf heat, tf velocity or tf color on the mesh, and Sloppy Fire reads them.
 
 69
 00:07:25,283 --> 00:07:29,523
@@ -295,8 +295,8 @@ Custom Range bakes only some of the frames, and Seamless Loop blends the end int
 For game engines, the Sprite Export panel saves the fire as a sprite sheet, or as one image per frame.
 
 75
-00:08:04,833 --> 00:08:10,882
-That's Turbo Fire. It's free, and the documentation, with a video for every feature, is linked below.
+00:08:04,833 --> 00:08:10,589
+That's Sloppy Fire. It's free, and the documentation, with a video for every feature, is linked below.
 
 76
 00:08:11,233 --> 00:08:13,313

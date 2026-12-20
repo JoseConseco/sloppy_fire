@@ -1,9 +1,9 @@
-"""Chapter: intro - six presets, sidebar closed, the view slowly circling, while the voice says what Turbo Fire is"""
+"""Chapter: intro - six presets, sidebar closed, the view slowly circling, while the voice says what Sloppy Fire is"""
 import sys
 sys.path.insert(0, "/tmp/claude-1000/-home-bartosz--config-blender-scripts-addons-TurboFireMaker/105c0c04-3bcd-4064-b5eb-d64e5c18c3d5/scratchpad/yt")
 from lib import rec   # noqa: E402
 
-SHOTS = [("FIRE", "INFERNO", 70, 74, 1.0, "This is Turbo Fire, a free add-on for Blender."),
+SHOTS = [("FIRE", "INFERNO", 70, 74, 1.0, "This is Sloppy Fire, a free add-on for Blender."),
          ("EXPLOSION", "MUSHROOM", 0, 80, 0.95, "It simulates fire, smoke, explosions, magic and clouds on your graphics card, right in the viewport."),
          ("MAGIC", "ARCANE_VORTEX", 90, 68, 1.0, "You see the fire at once, and every change shows while it burns."),
          ("FIRE", "FIRE_TORNADO", 100, 80, 1.3, "When you like it, you bake it to OpenVDB, and render it in Cycles or EEVEE. Or you export sprite sheets for games."),

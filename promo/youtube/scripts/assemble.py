@@ -90,4 +90,4 @@ def main(final):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1] if len(sys.argv) > 1 else os.path.join(OUT, "turbo_fire_intro.mp4"))
+    main(sys.argv[1] if len(sys.argv) > 1 else os.path.join(OUT, "sloppy_fire_intro.mp4"))

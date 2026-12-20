@@ -11,18 +11,18 @@ BG, FG, DIM, ACC = (35, 35, 38), (236, 236, 236), (160, 160, 166), (255, 140, 50
 R = "/usr/share/fonts/TTF/Roboto-Regular.ttf"
 B = "/usr/share/fonts/TTF/Roboto-Bold.ttf"
 M = "/usr/share/fonts/TTF/FiraCode-SemiBold.ttf"
-URL = "https://joseconseco.github.io/turbo_extensions/index.json"
+URL = "https://joseconseco.github.io/slop_forge/index.json"
 STEPS = [("Edit", " > Preferences > Get Extensions"),
          ("Allow Online Access", "  (if Blender asks)"),
          ("Repositories", " menu, top right  >  +  >  Add Remote Repository"),
          ("Paste the URL", ", then Create"),
-         ("Search Turbo Fire", ", then Install")]
-LINES = ["To install Turbo Fire, open Edit, Preferences, and Get Extensions.",
+         ("Search Sloppy Fire", ", then Install")]
+LINES = ["To install Sloppy Fire, open Edit, Preferences, and Get Extensions.",
          "If Blender asks for online access, allow it.",
          "Then open the Repositories menu at the top right, click plus, and Add Remote Repository.",
          "Paste this address, and click Create.",
-         "Now search for Turbo Fire, and click Install. Blender also tells you when there is an update.",
-         "You can also drag the install button from the extensions page into Blender. Turbo Fire needs Blender five point two, or newer."]
+         "Now search for Sloppy Fire, and click Install. Blender also tells you when there is an update.",
+         "You can also drag the install button from the extensions page into Blender. Sloppy Fire needs Blender five point two, or newer."]
 
 
 def slide(path):
@@ -31,7 +31,7 @@ def slide(path):
     f_t, f_s, f_b, f_m, f_n = (ImageFont.truetype(B, 68), ImageFont.truetype(R, 36), ImageFont.truetype(B, 36),
                                ImageFont.truetype(M, 31), ImageFont.truetype(B, 30))
     x0, y = 150, 150
-    d.text((x0, y), "Install Turbo Fire", font=f_t, fill=FG)
+    d.text((x0, y), "Install Sloppy Fire", font=f_t, fill=FG)
     y += 140
     for i, (bold, rest) in enumerate(STEPS, 1):
         d.ellipse((x0, y - 2, x0 + 46, y + 44), fill=ACC)
@@ -46,9 +46,9 @@ def slide(path):
             d.text((x0 + 90, y + 4), URL, font=f_m, fill=FG)
             y += 92
     y += 40
-    d.text((x0, y), "Or drag the install button from joseconseco.github.io/turbo_extensions into Blender.", font=f_s, fill=DIM)
+    d.text((x0, y), "Or drag the install button from joseconseco.github.io/slop_forge into Blender.", font=f_s, fill=DIM)
     d.text((x0, y + 52), "Needs Blender 5.2 or newer.", font=f_s, fill=DIM)
-    thumb = Image.open(os.path.expanduser("~/Projekty/turbo_fire/thumbs/BONFIRE.png")).convert("RGB").resize((420, 420), Image.Resampling.LANCZOS)
+    thumb = Image.open(os.path.expanduser("~/Projekty/sloppy_fire/thumbs/BONFIRE.png")).convert("RGB").resize((420, 420), Image.Resampling.LANCZOS)
     im.paste(thumb, (W - 150 - 420, 150))
     im.save(path)
 

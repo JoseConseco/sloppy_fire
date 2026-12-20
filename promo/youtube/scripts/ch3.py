@@ -26,7 +26,7 @@ r = rec("ch3")
 r.bl('L = bpy.data.objects["Light"]; L.location, L.data.energy = (5.47, 0.4, 5.31), 1000.0; f = bpy.data.objects.get("Light.001"); f and bpy.data.objects.remove(f)')
 r.bl('reset(); s.live_preset_category = "FIRE"; s.live_preset = "BONFIRE"; s.live_quality = "MID"; '
      'view(78, 34, (0.55, -0.25, 1.85), 10.5); sp.show_region_ui = True; bpy.data.objects["Cube"].hide_set(True); '
-     'next(x for x in area.regions if x.type == "UI").active_panel_category = "Turbo Fire"')
+     'next(x for x in area.regions if x.type == "UI").active_panel_category = "Sloppy Fire"')
 r.move(900, 520, frames=1); r.hold(6)
 r.say("Now the presets. There are a hundred and seventeen of them, in seven categories.")
 r.move(1782, 122, frames=16); r.hold(2); r.click(); r.hold(40)

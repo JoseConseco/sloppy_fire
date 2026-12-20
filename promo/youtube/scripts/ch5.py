@@ -8,7 +8,7 @@ with bpy.context.temp_override(window=w, area=area):
     bpy.ops.mesh.primitive_uv_sphere_add(radius=0.42, location=(0.0, 0.0, 2.7))
     bpy.context.active_object.name = "Sphere"
     bpy.ops.object.shade_smooth()
-start("FIRE"''', 1).replace("; c.turbo_fire_dye = False; ", "; c.turbo_fire_dye = False\n", 1)
+start("FIRE"''', 1).replace("; c.sloppy_fire_dye = False; ", "; c.sloppy_fire_dye = False\n", 1)
 r = rec("ch5")
 r.bl(SCENE)
 r.move(1180, 640, frames=1); r.hold(8)
