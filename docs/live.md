@@ -27,6 +27,7 @@ The live mode simulates fire, smoke and sparks on your graphics card, right in t
 | --- | --- |
 | Apply Preset (the check mark next to `Preset`) | Sets every setting to the preset picked in the list and restarts the fire. Red while the picked preset is not the one in use. |
 | `In use` (under the picture) | The preset your settings came from, with two buttons: `Reset to Preset` (the arrow) sets every setting back to it, `Update Preset` saves your settings into it (for a built-in preset, your version of it). |
+| `Save Snapshot` | Keeps the current settings in the scene, so you can compare your later changes with them. See [Compare with a snapshot](#compare-with-a-snapshot). |
 | Manage Presets (the icon at the end of the `Preset` row) | Saves your own presets and your versions of the built-in ones. See [Your own presets](#your-own-presets). |
 | Compare / Mix (the icon right of the check mark) | Shows which settings differ from the picked preset and mixes parts of it into yours. See [Compare and mix with a preset](#compare-and-mix-with-a-preset). |
 | `Pause` / `Play` | Stops or continues the simulation. With `Play With Timeline` on (the default), it plays and stops the timeline, and the fire plays with the timeline: playing the timeline any way (`Space`, the timeline's own buttons) plays the fire, one step per frame, and stopping it pauses the fire. When the timeline jumps back to its first frame, the fire starts again. `Esc` in the 3D View pauses both. A line at the bottom left of the 3D View tells you whether it plays (turn it off with `Status Line` under `Advanced`). |
@@ -42,6 +43,16 @@ The live mode simulates fire, smoke and sparks on your graphics card, right in t
 The buttons always work on the scene's fire, whatever is selected. With more than one fire, the panel shows the name of the one it controls: select one of its emitters or its box to pick another.
 
 The line under the buttons shows the grid size and the step count.
+
+### Compare with a snapshot
+
+To check if your last changes made the fire better:
+
+1. Click `Save Snapshot` (under `In use`). It keeps all the settings of the fire, its look and its colour ramps.
+2. Go on changing the settings.
+3. Click `Showing: Yours` to switch to the snapshot. The button turns red and says `Showing: Snapshot`. Click it again to get your settings back. Click it as often as you like: the fire goes on burning, so you see the difference move.
+
+The snapshot is saved with the .blend file. `Save Snapshot` again (with your settings shown) replaces it; the `X` deletes it.
 
 ### Compare and mix with a preset
 

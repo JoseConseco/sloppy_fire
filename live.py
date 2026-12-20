@@ -3834,6 +3834,9 @@ class TURBOFIRE_PT_live(bpy.types.Panel):
             row.label(text="In use: " + PRESETS[used][1], icon_value=_thumb(used))
             row.operator(TURBOFIRE_OT_live_restore_preset.bl_idname, text="", icon="LOOP_BACK")
             row.operator("turbo_fire.preset_update", text="", icon="FILE_REFRESH")
+        if _scene_has_fire(context):
+            from . import preset_manager                    # (imports live itself: not at the top)
+            preset_manager.draw_snapshot(layout, context)   # A / B with a snapshot of the settings
         layout.row().prop(s, "live_quality", expand=True)
         if domain is None:
             col = layout.column()

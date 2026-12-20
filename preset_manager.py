@@ -537,7 +537,124 @@ class TURBOFIRE_PT_preset_manager(bpy.types.Panel):
         row.operator(TURBOFIRE_OT_preset_reload.bl_idname, text="Reload", icon="FILE_REFRESH")
 
 
-classes = (TURBOFIRE_OT_preset_picture, TURBOFIRE_OT_preset_save_new, TURBOFIRE_OT_preset_update, TURBOFIRE_OT_preset_delete,
+# ---------------------------------------------------------------- snapshot: a quick A / B of the settings, kept in the scene
+SNAP = "turbo_fire_snapshot"           # scene id-property: the other version's settings (JSON)
+SNAP_SHOWN = "turbo_fire_snapshot_shown"   # True while the snapshot is what the panels show (yours waits in SNAP)
+
+
+def _snap_data(s):
+    data = capture(s)
+    data["used"] = s.live_preset_used
+    return data
+
+
+def _snap_restore(s, data):
+    """Put captured settings back on the running fire (no restart, like moving the sliders)"""
+    props = s.bl_rna.properties
+    room = (s.live_width, s.live_height)
+    vals = {**data.get("settings", {}), **data.get("after", {})}
+    order = sorted(vals, key=lambda k: k != "live_particles")      # the particle kind first: it sets the particle settings
+    for k in order:
+        if k in props and _plain(getattr(s, k)) != vals[k]:
+            try:
+                setattr(s, k, vals[k])
+            except (AttributeError, TypeError, ValueError):
+                pass
+    if data.get("look") in LOOKS:
+        s["live_look"] = list(LOOKS).index(data["look"])           # shown as picked, its settings are already in vals
+    for i, k in enumerate(("ramp", "smoke_ramp")):
+        if data.get(k):
+            live._ramps(create=True)
+            r = live._ramp_nodes()[i]
+            live._set_ramp(r, [(float(p), tuple(float(c) for c in col)) for p, col in data[k]])
+            for a, v in (data.get(k + "_mode") or {}).items():
+                try:
+                    setattr(r, a, v)
+                except (TypeError, ValueError):
+                    pass
+    s.live_preset_used = data.get("used", "")
+    if (s.live_width, s.live_height) != room and any(
+            (o := bpy.data.objects.get(n)) is not None and not o.get(live.LIVE_TAG + "_manual_box") for n in live.SIMS):
+        live._restart_all(s)                                       # the room around the emitters sizes the box
+    live._redraw()
+
+
+class TURBOFIRE_OT_snapshot_save(bpy.types.Operator):
+    bl_idname = "turbo_fire.snapshot_save"
+    bl_label = "Save Snapshot"
+    bl_description = ("Keep the current settings as a snapshot (in this .blend), then go on changing them. Compare switches "
+                      "between your settings and the snapshot")
+    bl_options = {"REGISTER", "INTERNAL"}
+
+    @classmethod
+    def poll(cls, context):
+        if context.scene.get(SNAP_SHOWN):
+            cls.poll_message_set("The snapshot is shown now: click Compare to get your settings back first")
+            return False
+        return True
+
+    def execute(self, context):
+        context.scene[SNAP] = json.dumps(_snap_data(context.scene.turbo_fire))
+        context.scene[SNAP_SHOWN] = False
+        self.report({"INFO"}, "Snapshot saved")
+        return {"FINISHED"}
+
+
+class TURBOFIRE_OT_snapshot_swap(bpy.types.Operator):
+    bl_idname = "turbo_fire.snapshot_swap"
+    bl_label = "Compare With Snapshot"
+    bl_description = "Switch between your settings and the snapshot (click again to switch back). The fire goes on burning"
+    bl_options = {"REGISTER", "UNDO", "INTERNAL"}
+
+    @classmethod
+    def poll(cls, context):
+        return bool(context.scene.get(SNAP))
+
+    def execute(self, context):
+        sc, s = context.scene, context.scene.turbo_fire
+        try:
+            other = json.loads(sc[SNAP])
+        except (ValueError, TypeError):
+            return {"CANCELLED"}
+        sc[SNAP] = json.dumps(_snap_data(s))
+        _snap_restore(s, other)
+        sc[SNAP_SHOWN] = not sc.get(SNAP_SHOWN, False)
+        return {"FINISHED"}
+
+
+class TURBOFIRE_OT_snapshot_clear(bpy.types.Operator):
+    bl_idname = "turbo_fire.snapshot_clear"
+    bl_label = "Delete Snapshot"
+    bl_description = "Forget the snapshot. The settings shown now stay"
+    bl_options = {"REGISTER", "UNDO", "INTERNAL"}
+
+    @classmethod
+    def poll(cls, context):
+        return bool(context.scene.get(SNAP))
+
+    def execute(self, context):
+        for k in (SNAP, SNAP_SHOWN):
+            if k in context.scene:
+                del context.scene[k]
+        return {"FINISHED"}
+
+
+def draw_snapshot(layout, context):
+    """The snapshot row of the Live GPU Fire panel"""
+    sc = context.scene
+    row = layout.row(align=True)
+    if not sc.get(SNAP):
+        row.operator(TURBOFIRE_OT_snapshot_save.bl_idname, text="Save Snapshot", icon="IMAGE_REFERENCE")
+        return
+    shown = bool(sc.get(SNAP_SHOWN))
+    row.operator(TURBOFIRE_OT_snapshot_save.bl_idname, text="", icon="IMAGE_REFERENCE")
+    sub = row.row(align=True)
+    sub.alert = shown
+    sub.operator(TURBOFIRE_OT_snapshot_swap.bl_idname, text="Showing: Snapshot" if shown else "Showing: Yours", icon="ARROW_LEFTRIGHT")
+    row.operator(TURBOFIRE_OT_snapshot_clear.bl_idname, text="", icon="X")
+
+
+classes = (TURBOFIRE_OT_snapshot_save, TURBOFIRE_OT_snapshot_swap, TURBOFIRE_OT_snapshot_clear, TURBOFIRE_OT_preset_picture, TURBOFIRE_OT_preset_save_new, TURBOFIRE_OT_preset_update, TURBOFIRE_OT_preset_delete,
            TURBOFIRE_OT_preset_restore_default, TURBOFIRE_OT_preset_restore_all, TURBOFIRE_OT_preset_folder, TURBOFIRE_OT_preset_reload,
            TURBOFIRE_PT_preset_manager)
 
