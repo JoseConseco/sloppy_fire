@@ -4939,7 +4939,7 @@ LIVE_PROPS = dict(
     live_speed=bpy.props.FloatProperty(name="Speed", description="Simulation time per step: 1 = real time at 24 fps", default=1.0, min=0.05, soft_max=3.0),
     live_substeps=bpy.props.IntProperty(name="Substeps", description="Steps per update: more is stabler and slower", default=4, min=1, max=8),
     live_half_precision=bpy.props.BoolProperty(
-        name="Half Precision", default=False,
+        name="Half Precision", default=True,
         description="16 bit numbers for the in-between results of each step (not for the flow, the smoke or the pressure). "
                     "About 13% faster and a quarter less GPU memory on big grids; the fire changes by 1-2%"),
     live_pressure_solver=bpy.props.EnumProperty(
