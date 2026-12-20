@@ -1129,15 +1129,18 @@ void main(){
 }"""
 
 
-def _make_compute(name, spec):
+def _make_compute(name, spec, fmts=None):
+    """fmts: the image formats to compile for (one per image; None = as declared)"""
     info = gpu.types.GPUShaderCreateInfo()
     info.local_group_size(*spec.get("group", (GROUP, GROUP, GROUP)))
     slot = 0
     for nm, kind in spec.get("samplers", []):
         info.sampler(slot, kind, nm)
         slot += 1
-    for img in spec.get("images", []):
+    for i, img in enumerate(spec.get("images", [])):
         nm, fmt, q = img[:3]
+        if fmts is not None:
+            fmt = fmts[i]
         info.image(slot, fmt, img[3] if len(img) > 3 else "FLOAT_3D", nm, qualifiers=set(q.split("|")))
         slot += 1
     for typ, nm in spec.get("consts", []):
@@ -1150,6 +1153,18 @@ def _make_compute(name, spec):
 
 
 _SHADER_CACHE = {}
+_VARIANTS = {}
+
+
+def shader_for(name, fmts):
+    """The compute shader `name` for images of these formats (a 16 bit grid needs its own variant: the image format of a shader
+    must match the texture)"""
+    if tuple(img[1] for img in SHADERS[name].get("images", [])) == fmts:
+        return shaders()[name]
+    key = (name, fmts)
+    if key not in _VARIANTS:
+        _VARIANTS[key] = _make_compute(name, SHADERS[name], fmts)
+    return _VARIANTS[key]
 
 
 def shaders():

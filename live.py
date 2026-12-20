@@ -22,7 +22,7 @@ import numpy as np
 from gpu_extras.batch import batch_for_shader
 from mathutils import Matrix, Vector
 
-from .live_shaders import (GROUP, PCOUNT, DEPTH_ZERO_TO_ONE, SHADERS, VIEW_FIELDS, _SHADER_CACHE, shaders)  # noqa: F401 (SHADERS: for tools)
+from .live_shaders import (GROUP, PCOUNT, DEPTH_ZERO_TO_ONE, SHADERS, VIEW_FIELDS, _SHADER_CACHE, _VARIANTS, shader_for, shaders)  # noqa: F401 (SHADERS: for tools)
 from .live_presets import (QUALITY, BASE, LOOK_BASE, LOOKS, CATEGORIES, PRESETS, PARTICLE_KINDS, PARTICLE_GLOWS)
 
 LIVE_TAG = "turbo_fire_live"  # custom property on a live domain object
@@ -483,6 +483,8 @@ class LiveSim:
         for k, fmt in (("vel", "RGBA32F"), ("vel2", "RGBA32F"), ("scal", "RGBA32F"), ("scal2", "RGBA32F"), ("hat", "RGBA32F"), ("velh", "RGBA32F"),
                        ("crl", "RGBA32F"), ("mask", "R32F"), ("solid", "R32F"), ("nbr", "R32F"), ("div", "R32F"), ("p", "R32F"), ("p2", "R32F"),
                        ("light", "RGBA32F"), ("shad", "RGBA32F")):
+            if HALF and k in HALF_GRIDS:
+                fmt = fmt.replace("32F", "16F")
             t = gpu.types.GPUTexture(tuple((v + 1) // 2 for v in n) if k in ("light", "shad") else n, format=fmt)
             t.clear(format="FLOAT", value=(0.0, 0.0, 0.0, 0.0) if fmt.startswith("RGBA") else (0.0,))
             t.filter_mode(True)
@@ -539,7 +541,7 @@ class LiveSim:
         return g[0], g[1], (max(self.zact, 1) + GROUP - 1) // GROUP
 
     def _run(self, name, samplers=(), images=(), **consts):
-        sh = shaders()[name]
+        sh = shader_for(name, tuple(self.tex[tex].format for _nm, tex in images))
         for nm, tex in samplers:
             sh.uniform_sampler(nm, self.tex[tex])
         for nm, tex in images:
@@ -1377,6 +1379,11 @@ def _dummy3d():
 
 
 MASK_MODES = ("NONE", "DENSITY", "TEMPERATURE", "FLAME")
+# 16 bit floats for the grids below: in-between results, made and used up within one step (13% faster, a quarter less GPU
+# memory; 1-2% less smoke). The grids that build up over the steps stay 32 bit: in 16 bit the tiny change one substep makes
+# is rounded away (16 bit velocity: the gas 16% slower; 16 bit smoke: 4% less of it). The pressure grids stay 32 bit too
+HALF = True
+HALF_GRIDS = ("hat", "velh", "crl", "light", "shad")
 MG = dict(pre=2, post=2, coarse=16, omega=6.0 / 7.0, levels=6)   # multigrid pressure: smoothing per level down / up, on the coarsest level
 _UBOS = {}   # one uniform buffer per fire, kept alive: freeing it while the GPU still reads it crashes Blender
 
@@ -5027,6 +5034,7 @@ def unregister():
         sim.free()
     SIMS.clear()
     _SHADER_CACHE.clear()
+    _VARIANTS.clear()
     global _BOX, _PART
     _BOX = _PART = None
     for c in reversed(classes):
