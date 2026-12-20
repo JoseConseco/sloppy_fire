@@ -1,5 +1,5 @@
 #  Sloppy Fire - live GPU fire, smoke and explosions in the viewport
-#  (c) 2026 Bartosz Styperek
+#  (c) 2026 Slop Forge contributors (made with AI)
 #
 # ##### BEGIN GPL LICENSE BLOCK #####
 #  This program is free software; you can redistribute it and/or modify it under the terms of the GNU General Public

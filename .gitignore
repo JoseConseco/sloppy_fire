@@ -5,3 +5,9 @@ __pycache__/
 probes/out/
 .progress.md
 _site/
+# dev-only recording scripts and scenes: they hold local paths, kept on the maintainer's disk, not published
+promo/docs_media/scripts/
+promo/docs_media/scenes/
+promo/youtube/scripts/
+promo/rec_live.py
+promo/rec_whatsnew.py

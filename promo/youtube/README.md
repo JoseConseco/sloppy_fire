@@ -29,4 +29,4 @@ Source and releases: https://github.com/JoseConseco/sloppy_fire
 
 ## Re-making it
 
-The scripts in scripts/ record each chapter in the agent's private nested Blender session (stop motion: one input step + one screenshot per frame, voice: qwen3_tts with the 'bartosz' voice) and `assemble.py` joins them. They were written for a scratchpad folder: the paths in them need updating before a re-run.
+The scripts in scripts/ record each chapter in the agent's private nested Blender session (stop motion: one input step + one screenshot per frame, voice: qwen3_tts with the maintainer's cloned voice) and `assemble.py` joins them. They were written for a scratchpad folder: the paths in them need updating before a re-run.

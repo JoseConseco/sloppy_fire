@@ -1,7 +1,0 @@
-Select the mesh that should burn.
-In the Turbo Fire tab, click the picture to see the presets.
-Pick one. Here, a bonfire.
-Click Live GPU Fire. The fire burns at once, right in the viewport.
-You can change it while it burns. Pick another preset, for example, Inferno.
-The panels below change the fire while it plays.
-To render it, click Bake to VDB.
