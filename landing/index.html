@@ -60,7 +60,7 @@
   .steps video { width: 100%; border-radius: 8px; background: var(--dusk); }
   .caption { font-size: 0.95rem; margin-top: 0.6rem; }
 
-  .gallery { background: var(--night); border-top: 1px solid var(--dusk); border-bottom: 1px solid var(--dusk); }
+  .gallery { background: transparent; border-top: 1px solid var(--dusk); border-bottom: 1px solid var(--dusk); }
   .gallery-inner { max-width: 76rem; margin: 0 auto; }
   .shots { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin-top: 2rem; }
   .shots figure { margin: 0; }
@@ -91,6 +91,9 @@
     .url button { padding: .7rem 1.1rem; align-self: flex-start; }
   }
   .hero img.poster { display: none; }
+  /* the old fire banner, faint, behind the page: always at the bottom of the window */
+  .bgfire { position: fixed; left: 0; bottom: 0; width: 100%; height: auto; max-height: 75vh; object-fit: cover; object-position: 50% 100%;
+    opacity: .2; mix-blend-mode: screen; z-index: -1; pointer-events: none; }
   @media (prefers-reduced-motion: reduce) {
     .hero video, .pause { display: none; }
     .hero img.poster { display: block; }
@@ -101,6 +104,10 @@
 </style>
 </head>
 <body>
+<video class="bgfire" id="bg-fire" muted loop playsinline preload="none" poster="media/bg_fire_poster.jpg" aria-hidden="true">
+  <source src="media/bg_fire.webm" type="video/webm">
+  <source src="media/bg_fire.mp4" type="video/mp4">
+</video>
 <aside class="why-note"><strong>This is AI generated.</strong> See why here: <a href="https://joseconseco.github.io/turbo_extensions/#why">Why this add-on exists</a></aside>
 
 <header class="hero">
@@ -208,10 +215,13 @@
 <script>
   const vid = document.getElementById("hero-video"), pause = document.getElementById("pause");
   pause.addEventListener("click", () => {
-    if (vid.paused) { vid.play(); pause.textContent = "Pause"; } else { vid.pause(); pause.textContent = "Play"; }
+    if (vid.paused) { vid.play(); bg.play(); pause.textContent = "Pause"; } else { vid.pause(); bg.pause(); pause.textContent = "Play"; }
   });
   // the gallery clips play while they are on screen, and not at all for people who ask for less motion
   const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  // the background fire loads after the page (it only shows its still for people who ask for less motion)
+  const bg = document.getElementById("bg-fire");
+  if (!still) addEventListener("load", () => { bg.preload = "auto"; bg.play().catch(() => {}); });
   const seen = new IntersectionObserver((entries) => entries.forEach((e) => (e.isIntersecting && !still ? e.target.play() : e.target.pause())), { threshold: 0.3 });
   document.querySelectorAll("video.clip").forEach((v) => { if (still) v.controls = true; else seen.observe(v); });
   const btn = document.getElementById("copy");
