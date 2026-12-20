@@ -1,0 +1,304 @@
+1
+00:00:00,100 --> 00:00:03,566
+This is Turbo Fire, a free add-on for Blender.
+
+2
+00:00:05,150 --> 00:00:11,703
+It simulates fire, smoke, explosions, magic and clouds on your graphics card, right in the viewport.
+
+3
+00:00:12,300 --> 00:00:15,932
+You see the fire at once, and every change shows while it burns.
+
+4
+00:00:17,350 --> 00:00:25,753
+When you like it, you bake it to OpenVDB, and render it in Cycles or EEVEE. Or you export sprite sheets for games.
+
+5
+00:00:26,350 --> 00:00:32,030
+In this video, I'll show you how to install it, how to make your first fire, and what all the panels do.
+
+6
+00:00:38,700 --> 00:00:42,914
+To install Turbo Fire, open Edit, Preferences, and Get Extensions.
+
+7
+00:00:43,414 --> 00:00:46,294
+If Blender asks for online access, allow it.
+
+8
+00:00:46,794 --> 00:00:51,965
+Then open the Repositories menu at the top right, click plus, and Add Remote Repository.
+
+9
+00:00:52,465 --> 00:00:55,265
+Paste this address, and click Create.
+
+10
+00:00:55,765 --> 00:01:01,465
+Now search for Turbo Fire, and click Install. Blender also tells you when there is an update.
+
+11
+00:01:01,965 --> 00:01:08,991
+You can also drag the install button from the extensions page into Blender. Turbo Fire needs Blender five point two, or newer.
+
+12
+00:01:10,650 --> 00:01:17,438
+Let's make a first fire. Select the mesh that should burn. In my Blender, I select with a right click.
+
+13
+00:01:17,800 --> 00:01:22,009
+Press N to open the sidebar, and click the Turbo Fire tab.
+
+14
+00:01:22,400 --> 00:01:27,864
+At the top is the Live GPU Fire panel. Here you pick a category, and a preset.
+
+15
+00:01:28,250 --> 00:01:32,036
+Click the picture, and you see all the presets of the category.
+
+16
+00:01:32,400 --> 00:01:33,836
+I will take the Campfire.
+
+17
+00:01:34,200 --> 00:01:41,080
+Quality sets the size of the grid. Mid is a good start. High and Ultra look better, but they need a strong graphics card.
+
+18
+00:01:41,450 --> 00:01:43,505
+Now click Live GPU Fire.
+
+19
+00:01:43,900 --> 00:01:49,020
+And the fire burns at once, right in the viewport. There is no bake, and no waiting.
+
+20
+00:01:49,400 --> 00:01:54,195
+The box around it is the domain. The fire is simulated only inside this box.
+
+21
+00:01:54,550 --> 00:01:58,537
+Pause stops the fire. Play goes on from where it stopped.
+
+22
+00:01:58,900 --> 00:02:02,156
+Restart starts the fire again from the beginning.
+
+23
+00:02:02,550 --> 00:02:06,922
+The fire follows the mesh when it moves, and you can change most settings while it burns.
+
+24
+00:02:09,417 --> 00:02:14,740
+Now the presets. There are a hundred and seventeen of them, in seven categories.
+
+25
+00:02:15,117 --> 00:02:23,427
+This time nothing is selected. Then Live GPU Fire makes a new emitter at the 3D cursor, in a shape that suits the preset.
+
+26
+00:02:23,817 --> 00:02:28,414
+Here is the Bonfire. You can switch presets while the fire burns.
+
+27
+00:02:29,617 --> 00:02:35,003
+Explosions start with a blast. Cook-Off has seven bursts, one after another.
+
+28
+00:02:40,817 --> 00:02:47,754
+Smoke and Steam has smoke plumes, steam and dust, and this Dry Ice Fog that pours out of a bowl.
+
+29
+00:02:51,517 --> 00:02:55,012
+Jets blow the fire out of the emitter, like this Rocket Engine.
+
+30
+00:02:59,717 --> 00:03:07,077
+Magic has coloured fire, orbs, portals and vortices. Some of them bring their own force fields, like this Magic Portal.
+
+31
+00:03:10,917 --> 00:03:13,456
+Clouds grow into soft, puffy shapes.
+
+32
+00:03:21,117 --> 00:03:26,189
+And Liquids imitate ink, paint and lava, with a heavy fluid that falls and spreads.
+
+33
+00:03:31,317 --> 00:03:37,295
+A preset is only a start. The panels below change everything, and this button brings the preset back.
+
+34
+00:03:38,583 --> 00:03:44,182
+The Simulation panel holds the settings of the fire itself. They are in groups, so you only open what you need.
+
+35
+00:03:44,533 --> 00:03:51,892
+Domain is the box. Resolution sets how many voxels it has. More gives finer detail, but it is slower.
+
+36
+00:03:52,283 --> 00:03:56,812
+Emission is how the emitters give off fuel. More fuel gives a bigger fire.
+
+37
+00:03:57,283 --> 00:04:03,283
+Solid Emitters keeps the gas out of the emitter, so it flows around it, like smoke around a cigarette.
+
+38
+00:04:03,683 --> 00:04:09,921
+Timing can stop the emitters after a time, and Bursts repeat them. This is how the explosions work.
+
+39
+00:04:10,283 --> 00:04:18,028
+Combustion is how the fuel burns. Burn Rate is how fast it burns, and Flame Life is how long the flames live.
+
+40
+00:04:18,383 --> 00:04:25,226
+Expansion pushes the gas out where it burns. It gives the puffy, rolling look of explosions and clouds.
+
+41
+00:04:25,583 --> 00:04:31,186
+Motion moves the gas. Buoyancy makes hot gas rise, and Vorticity adds small curls.
+
+42
+00:04:31,583 --> 00:04:35,314
+Shredding tears the hot gas into small, fast pieces.
+
+43
+00:04:35,783 --> 00:04:39,741
+Smoke sets how much smoke there is, how heavy it is, and how fast it fades away.
+
+44
+00:04:40,133 --> 00:04:43,749
+And Detail keeps the edges sharp, without a bigger grid.
+
+45
+00:04:45,050 --> 00:04:51,514
+The next panel is Emitters, Forces and Colliders. Wind and Turbulence at the top act on the whole fire.
+
+46
+00:04:51,900 --> 00:04:56,620
+Any mesh can burn. Curves, edges, vertices and point clouds can burn too.
+
+47
+00:04:57,000 --> 00:05:01,592
+To add more emitters, select them, and click Add Selected as Emitters.
+
+48
+00:05:02,500 --> 00:05:09,729
+Each emitter has its own settings. Unfold it to set its fuel, smoke, heat and particles, and the frames when it burns.
+
+49
+00:05:10,100 --> 00:05:16,260
+Add Force puts a force object into the scene: a line force, eddies, a ring, or a vector field.
+
+50
+00:05:16,650 --> 00:05:22,308
+The buttons below add Blender's own force fields, like this Vortex. Turbo Fire uses them too.
+
+51
+00:05:22,700 --> 00:05:26,701
+Use Selected as Colliders makes the fire flow around objects.
+
+52
+00:05:30,400 --> 00:05:33,103
+And Masks erase the smoke inside meshes.
+
+53
+00:05:34,417 --> 00:05:40,416
+The Look panel changes only how the fire looks. The simulation goes on, and nothing restarts.
+
+54
+00:05:40,767 --> 00:05:46,503
+At the top are eight looks. Each one sets the light, the glow and the colours in one click.
+
+55
+00:05:55,567 --> 00:06:02,269
+Below, you pick the flame colouring. With a colour ramp, the flames are coloured by their temperature.
+
+56
+00:06:02,667 --> 00:06:07,770
+Ramp Presets has some ramps to start from, and you can save your own ones here.
+
+57
+00:06:08,467 --> 00:06:13,072
+Brightness makes the flames brighter, and White Core makes the hottest part white.
+
+58
+00:06:13,467 --> 00:06:18,559
+The smoke can have its own colour ramp, and each emitter can give its smoke its own colour.
+
+59
+00:06:18,917 --> 00:06:22,655
+Scene Lights lets the lamps of your scene light the smoke.
+
+60
+00:06:23,917 --> 00:06:28,157
+The Particles panel adds sparks, embers, ash, or debris.
+
+61
+00:06:29,067 --> 00:06:32,886
+Sparks are fast and fall down. Embers float up with the hot air.
+
+62
+00:06:35,217 --> 00:06:39,087
+Ash drifts and settles, and debris is thrown out by a blast.
+
+63
+00:06:46,517 --> 00:06:53,545
+Particles follow the flow of the fire, can hit the ground, and can throw new sparks where they land.
+
+64
+00:06:53,917 --> 00:06:57,661
+You can add up to four particle systems, each with its own settings.
+
+65
+00:06:58,967 --> 00:07:01,664
+Emitters can also be driven by Geometry Nodes.
+
+66
+00:07:02,017 --> 00:07:07,697
+This sample file from the documentation breaks a sphere into pieces with a simulation zone.
+
+67
+00:07:08,067 --> 00:07:15,533
+The pieces fly apart, and they burn while they fly. You can download it from the docs, and look at the node tree.
+
+68
+00:07:15,917 --> 00:07:23,277
+Write attributes like tf fuel, tf heat, tf velocity or tf color on the mesh, and Turbo Fire reads them.
+
+69
+00:07:25,283 --> 00:07:29,523
+The live fire is drawn only in the viewport. To render it, you bake it.
+
+70
+00:07:29,883 --> 00:07:37,563
+Click Bake to VDB. It runs the fire again from the start, and writes one VDB file per frame, next to your blend file.
+
+71
+00:07:37,933 --> 00:07:39,722
+The particles are saved too.
+
+72
+00:07:40,083 --> 00:07:46,272
+After the bake, a volume object plays the fire with the timeline. It renders in Cycles and in EEVEE.
+
+73
+00:07:48,383 --> 00:07:55,620
+Custom Range bakes only some of the frames, and Seamless Loop blends the end into the start, for looping effects.
+
+74
+00:07:55,983 --> 00:08:03,903
+For game engines, the Sprite Export panel saves the fire as a sprite sheet, or as one image per frame.
+
+75
+00:08:04,833 --> 00:08:10,882
+That's Turbo Fire. It's free, and the documentation, with a video for every feature, is linked below.
+
+76
+00:08:11,233 --> 00:08:13,313
+Have fun with it, and show me what you make!
+
