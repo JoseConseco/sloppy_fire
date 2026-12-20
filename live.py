@@ -417,7 +417,11 @@ class LiveSim:
         self.bsize = Vector((max(c.x for c in bb), max(c.y for c in bb), max(c.z for c in bb))) - self.bmin
         self.box_key = _box_key(domain)
         longest = max(self.bsize)
-        self.N = tuple(max(8, int(round(s.live_resolution * d / longest / GROUP)) * GROUP) for d in self.bsize)
+        res = s.live_resolution
+        if s.live_fire_size_lock and s.live_fire_size > 0.0:
+            # Lock Fire Size: the voxels keep their size, so a larger box gets more of them (up to GRID_MAX along the longest side)
+            res = min(GRID_MAX, res * _box_length(domain) / s.live_fire_size)
+        self.N = tuple(max(8, int(round(res * d / longest / GROUP)) * GROUP) for d in self.bsize)
         self.Nf = tuple(float(n) for n in self.N)
         vox = min(self.bsize[i] / self.N[i] for i in range(3)) * max(domain.matrix_world.to_scale())
         self.surf = _Surface(emitters, vox)
@@ -451,6 +455,14 @@ class LiveSim:
         self.shift = [0, 0, 0]                     # follow domain: voxels the box moved since the start
         self.follow_offset = None                  # follow domain: box position - emitters' centre, at the start
         self._alloc()
+
+    def nref(self, s):
+        """Voxels along the length that sizes and forces are measured against: the box's longest side, or the locked Fire Size"""
+        n = max(self.Nf)
+        dom = bpy.data.objects.get(self.domain_name)
+        if s.live_fire_size_lock and s.live_fire_size > 0.0 and dom:
+            return n * s.live_fire_size / max(_box_length(dom), 1e-6)
+        return n
 
     def _alloc(self):
         n = self.N
@@ -905,7 +917,8 @@ class LiveSim:
     def _step_flow(self, s, dt, g, attr, mk, emv, solid_emit):
         """Move the velocity and the gas with the flow, emit and burn, then the forces. -> (emission now 0..1, metres per voxel)"""
         N, D = self.Nf, gpu.compute.dispatch
-        scale = max(N) / 64.0  # forces are tuned at 64 voxels; keep the look when the resolution changes
+        nref = self.nref(s)
+        scale = nref / 64.0  # forces are tuned at 64 voxels; keep the look when the resolution (or, with Lock Fire Size, the box) changes
         vs = self.voxel_size() * max(bpy.data.objects[self.domain_name].matrix_world.to_scale())   # metres per voxel
         amb = tuple(s.live_wind[i] / vs[i] for i in range(3))
         jw = _jet(s, self.emitter_names)
@@ -924,17 +937,17 @@ class LiveSim:
                                               ("trail", "trail" if trail else "mask")],
                     images=[("dst", "scal2")], N=N, dt=dt, sharp=s.live_sharpness, trl=trl, revert=1.0 if s.live_limiter == "REVERT" else 0.0,
                     diss=s.live_dissipation, fl_life=max(s.live_flame_life, 0.01), attr=1.0 if attr else 0.0,
-                    enoise=(s.live_emit_noise, s.live_emit_noise_size, s.live_emit_noise_speed, 0.0),
+                    enoise=(s.live_emit_noise, s.live_emit_noise_size * nref / max(N), s.live_emit_noise_speed, 0.0),
                     emit=(s.live_fuel * on, on, 0.08 * s.live_smoke_amount * on, self.time),
                     burn=(s.live_burn_rate, 0.6, 0.25 * s.live_smoke_amount, s.live_cooling)), *g)
-        st = float(max(1, round(s.live_vorticity_size * max(N) / 64.0)))   # Swirl Size: the eddies keep their size in the box
+        st = float(max(1, round(s.live_vorticity_size * nref / 64.0)))   # Vorticity Size: the eddies keep their size in the box
         D(self._run("curl", samplers=[("vel", "vel2")], images=[("dst", "crl")], N=N, st=st), *g)
         D(self._run("forces", samplers=[("vel", "vel2"), ("scal", "scal2"), ("crl", "crl"), ("mask", mk), ("emv", emv if attr else "mask")],
                     images=[("dst", "vel")],
                     N=N, dt=dt, frc=(s.live_buoyancy * scale, s.live_smoke_weight * scale, s.live_vorticity * scale, s.live_flame_vorticity * scale),
-                    wind=(*amb, 0.5), turb=(s.live_turbulence * scale * 4.0, s.live_turbulence_size * max(N) / 64.0, self.time, 0.0),
+                    wind=(*amb, 0.5), turb=(s.live_turbulence * scale * 4.0, s.live_turbulence_size * nref / 64.0, self.time, 0.0),
                     jet=(*jet, 1.0 if any(s.live_jet) else 0.0), attr=1.0 if attr else 0.0, push=0.0 if solid_emit else 0.6, st=st,
-                    shred=(s.live_shredding * scale * 4.0, s.live_shred_heat, s.live_shred_width, s.live_shred_size * max(N) / 64.0)), *g)
+                    shred=(s.live_shredding * scale * 4.0, s.live_shred_heat, s.live_shred_width, s.live_shred_size * nref / 64.0)), *g)
         if self._ext_forces(s, dt):
             self.tex["vel"], self.tex["vel2"] = self.tex["vel2"], self.tex["vel"]
         return on, vs
@@ -1902,6 +1915,23 @@ def _fit_box(lo, hi, s, jet=None):
         z0 = 0.0 if lo.z >= -1e-3 else lo.z - span * s.live_height      # below the ground: room below it
         z1 = hi.z + span * (s.live_height if jet.z > 0.5 else 0.75)   # a fountain needs room above too
     return Vector((c.x - hx, c.y - hy, z0)), Vector((c.x + hx, c.y + hy, z1))
+
+
+GRID_MAX = 640          # Lock Fire Size: the most voxels along the longest side
+
+
+def _box_length(domain):
+    """The longest side of the domain box, in metres"""
+    return max(domain.dimensions) if domain else 0.0
+
+
+def _lock_fire_size(self, context):
+    """Lock Fire Size on: remember the size of the box now, so the fire keeps it when the box changes"""
+    if self.live_fire_size_lock:
+        dom = next((o for n in SIMS if (o := bpy.data.objects.get(n))), None)
+        if dom:
+            self["live_fire_size"] = _box_length(dom)
+    _restart_all(self)
 
 
 def new_sim(domain, s, refit=False):
@@ -3791,7 +3821,7 @@ class TURBOFIRE_PT_live_sim(_LiveSub, bpy.types.Panel):
 
     # (layout panel id, label, closed by default, property shown in the header or None, props): the order of the gas, from the box to the solver
     GROUPS = (
-        ("tf_sim_domain", "Domain", False, None, ("live_resolution", "live_width", "live_height", "live_follow", "live_follow_object",
+        ("tf_sim_domain", "Domain", False, None, ("live_resolution", "live_fire_size_lock", "live_fire_size", "live_width", "live_height", "live_follow", "live_follow_object",
                                                   "live_fit_path", "live_closed_sides", "live_closed_top")),
         ("tf_sim_emission", "Emission", False, None, ("live_emit_from", "live_solid_emitter", "live_fuel", "live_emit_noise",
                                                       "live_emit_noise_size", "live_emit_noise_speed")),
@@ -3828,6 +3858,8 @@ class TURBOFIRE_PT_live_sim(_LiveSub, bpy.types.Panel):
                 self.draw_prop(context, col, s, p)
 
     def draw_prop(self, context, layout, s, p):
+        if p == "live_fire_size" and not s.live_fire_size_lock:
+            return
         if p in ("live_shred_heat", "live_shred_width", "live_shred_size") and s.live_shredding <= 0.0:
             layout = layout.column()
             layout.active = False
@@ -4546,6 +4578,14 @@ LIVE_PROPS = dict(
                                                      "Not used with Follow Emitters or Closed Top"),
     live_closed_sides=bpy.props.BoolProperty(name="Closed Sides", default=False,
                                              description="The four sides of the box are walls: smoke piles up against them instead of leaving"),
+    live_fire_size_lock=bpy.props.BoolProperty(
+        name="Lock Fire Size", default=False, update=_lock_fire_size,
+        description="Off: sizes and forces are relative to the box, so scaling the box scales the fire with it. On: the fire keeps the size "
+                    "it has now. Make the box bigger and only the room around the fire grows (with more voxels: the detail stays)"),
+    live_fire_size=bpy.props.FloatProperty(
+        name="Fire Size", default=2.0, min=0.01, soft_max=100.0, unit="LENGTH", update=_restart_all,
+        description="The length that sizes and forces are measured against (the longest side of the box when Lock Fire Size was "
+                    "switched on). Larger: a bigger, faster fire in the same box"),
     live_closed_top=bpy.props.BoolProperty(name="Closed Top", default=False,
                                            description="The top of the box is a ceiling: smoke gathers under it and spreads sideways"),
     live_solid_emitter=bpy.props.BoolProperty(name="Solid Emitters", default=False,

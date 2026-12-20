@@ -72,6 +72,8 @@ The box and its walls.
 | Setting | What it does |
 | --- | --- |
 | Resolution | Voxels along the longest side of the box. More is sharper and slower. `Quality` sets it for you. |
+| Lock Fire Size | Off: sizes and forces are relative to the box, so a bigger box gives a bigger fire with the same look. On: the fire keeps the size it has now. Make the box bigger (edit it by hand) and only the room around the fire grows. The voxels keep their size, so a bigger box has more of them and is slower (at most 640 along the longest side). |
+| Fire Size | Shown with `Lock Fire Size`: the length that sizes and forces are measured against. It starts as the longest side of the box. Larger gives a bigger, faster fire in the same box. |
 | Domain Width | Room beside the emitters, in emitter sizes. |
 | Domain Height | Room above the emitters, in emitter sizes. |
 | Follow Emitters | The box moves with its emitters: a meteor, a rocket, a running torch. The smoke stays where it was made and trails behind. The bake keeps it. |
