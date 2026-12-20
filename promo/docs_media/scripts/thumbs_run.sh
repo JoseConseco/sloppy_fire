@@ -5,6 +5,6 @@ mkdir -p "$1"
 cat > $SP/thumbs_job.py <<P
 import os
 os.environ.update(TF_THUMBS_OUT="$1", TF_THUMBS_ONLY="$2", TF_THUMBS_STEPS="$3", TF_THUMBS_SUFFIX="$4", TF_THUMBS_OVER=r'''$5''')
-exec(open("/home/bartosz/Projekty/turbo_fire/promo/make_thumbs.py").read())
+exec(open("/home/bartosz/Projekty/sloppy_fire/promo/make_thumbs.py").read())
 P
 $SP/run.sh $SP/thumbs_job.py THUMB

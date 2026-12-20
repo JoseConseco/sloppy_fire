@@ -1,6 +1,6 @@
 import bpy, sys
 from bpy_extras.view3d_utils import location_3d_to_region_2d
-live = sys.modules["bl_ext.user_default.turbo_fire.live"]
+live = sys.modules["bl_ext.user_default.sloppy_fire.live"]
 w = bpy.context.window_manager.windows[0]
 print("window", w.width, w.height)
 a = max((a for a in w.screen.areas if a.type == "VIEW_3D"), key=lambda a: a.width * a.height)

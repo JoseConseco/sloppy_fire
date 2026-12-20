@@ -22,6 +22,13 @@ To see every preset of the category as a picture, click the picture under `Prese
 ![The presets of the Fire category as pictures](./img/tf_picker.jpg)
 *Click the picture under `Preset` to pick a preset from its picture.*
 
+## Sample scene: a wall of fire
+
+[smoke_wall.blend](./files/smoke_wall.blend) is a ready scene to start from: a wide wall of fire with thin, wispy smoke above it. Open it, then click `Play` in the sidebar. The fire reaches its full size after about 90 frames.
+
+![A wall of fire with wispy smoke, from the sample scene](./img/sample_whisp.jpg)
+*The sample scene after 120 frames. It uses `Fine Smoke` and a `Resolution` of 211: on a slower graphics card, lower the `Resolution`.*
+
 ## Next
 
 - `Pause` / `Play` stops and continues the fire. It plays with the timeline: playing the timeline plays the fire too.

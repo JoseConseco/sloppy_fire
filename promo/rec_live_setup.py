@@ -1,5 +1,5 @@
 """Live GPU docs video, scene setup (nested session, add-on enabled; run rec_live_setup_view.py in a SEPARATE call after it):
-a log pile at the origin, frames 1-48, Live GPU defaults (Fire / Campfire, Mid), sidebar on the Turbo Fire tab, 3/4 view."""
+a log pile at the origin, frames 1-48, Live GPU defaults (Fire / Campfire, Mid), sidebar on the Sloppy Fire tab, 3/4 view."""
 
 import math
 import sys
@@ -10,7 +10,7 @@ from mathutils import Euler
 import agent_lib as agent
 
 sc = bpy.context.scene
-live = sys.modules["bl_ext.user_default.turbo_fire.live"]
+live = sys.modules["bl_ext.user_default.sloppy_fire.live"]
 live._PLAYING.clear()
 for o in list(bpy.data.objects):
     bpy.data.objects.remove(o)
@@ -39,7 +39,7 @@ mat.diffuse_color = (0.18, 0.1, 0.05, 1.0)
 logs.data.materials.append(mat)
 sc.frame_start, sc.frame_end = 1, 48
 sc.frame_set(1)
-s = sc.turbo_fire
+s = sc.sloppy_fire
 s.live_preset_category = "FIRE"
 live.apply_preset(s, "CAMPFIRE")
 s.live_quality = "MID"
@@ -56,7 +56,7 @@ tl = next((a for a in bpy.context.window.screen.areas if a.type == "DOPESHEET_ED
 if tl:
     with bpy.context.temp_override(area=tl, region=next(r for r in tl.regions if r.type == "WINDOW")):
         bpy.ops.action.view_all()
-agent.sidebar(True, tab="Turbo Fire")
+agent.sidebar(True, tab="Sloppy Fire")
 rv = sp.region_3d
 rv.view_perspective = "PERSP"
 rv.view_rotation = Euler((math.radians(78), 0, math.radians(18))).to_quaternion()

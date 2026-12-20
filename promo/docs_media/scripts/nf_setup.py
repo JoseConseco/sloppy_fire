@@ -1,7 +1,7 @@
 import bpy, bmesh, sys, math
 from mathutils import Vector
-live = sys.modules["bl_ext.user_default.turbo_fire.live"]
-sc = bpy.context.scene; s = sc.turbo_fire
+live = sys.modules["bl_ext.user_default.sloppy_fire.live"]
+sc = bpy.context.scene; s = sc.sloppy_fire
 s.live_show_status = False
 s.live_fuel = FUEL
 cube = bpy.data.objects["Cube"]

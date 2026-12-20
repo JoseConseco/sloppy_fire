@@ -1,6 +1,6 @@
 import bpy, sys
-live = sys.modules["bl_ext.user_default.turbo_fire.live"]
-sc = bpy.context.scene; s = sc.turbo_fire
+live = sys.modules["bl_ext.user_default.sloppy_fire.live"]
+sc = bpy.context.scene; s = sc.sloppy_fire
 bpy.context.preferences.view.show_tooltips = False
 live._PLAYING.clear()
 dom = next(o for o in sc.objects if o.get(live.LIVE_TAG))

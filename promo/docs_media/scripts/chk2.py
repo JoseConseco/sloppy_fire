@@ -1,6 +1,6 @@
 import bpy, sys
-live = sys.modules["bl_ext.user_default.turbo_fire.live"]
-s = bpy.context.scene.turbo_fire
+live = sys.modules["bl_ext.user_default.sloppy_fire.live"]
+s = bpy.context.scene.sloppy_fire
 dom = bpy.data.objects["Cube_LiveFire"]
 live._PLAYING.clear()
 sim = live.new_sim(dom, s, refit=True)

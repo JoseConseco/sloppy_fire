@@ -3,8 +3,8 @@
 import bpy, sys, math, numpy as np
 from mathutils import Vector, Euler
 CFG = CFG_JSON
-live = sys.modules["bl_ext.user_default.turbo_fire.live"]
-sc = bpy.context.scene; s = sc.turbo_fire
+live = sys.modules["bl_ext.user_default.sloppy_fire.live"]
+sc = bpy.context.scene; s = sc.sloppy_fire
 s.live_show_status = CFG.get("status", False)
 live._PLAYING.clear()
 if CFG.get("preset"):

@@ -3,8 +3,8 @@ sys.path.insert(0, os.path.expanduser("~/.agents/skills/blender-headless/scripts
 from agent_exec import send
 STEP = '''
 import bpy, sys, math
-live = sys.modules["bl_ext.user_default.turbo_fire.live"]
-s = bpy.context.scene.turbo_fire
+live = sys.modules["bl_ext.user_default.sloppy_fire.live"]
+s = bpy.context.scene.sloppy_fire
 o = bpy.data.objects["Cube"]
 o.location.x = %f; o.rotation_euler.z = %f
 bpy.context.view_layer.update()

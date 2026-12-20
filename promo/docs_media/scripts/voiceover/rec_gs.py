@@ -1,5 +1,5 @@
 '''Getting Started video: select, preset gallery, Live GPU Fire, another preset, the panels, Bake.
-While the fire burns every recorded frame first runs one simulation step (turbo_fire.live_step = one frame), so the fire plays at
+While the fire burns every recorded frame first runs one simulation step (sloppy_fire.live_step = one frame), so the fire plays at
 about real speed (20 fps video, 24 fps sim) and never freezes while a line is spoken.'''
 import os
 import sys
@@ -12,7 +12,7 @@ w = bpy.context.window_manager.windows[0]
 with bpy.context.temp_override(window=w, screen=w.screen):
     if w.screen.is_animation_playing:
         bpy.ops.screen.animation_cancel(restore_frame=False)
-    bpy.ops.turbo_fire.live_step()
+    bpy.ops.sloppy_fire.live_step()
 '''
 
 
@@ -37,7 +37,7 @@ r.run(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'reset.py'))
 r.move(560, 520, frames=1); r.hold(4)
 r.say("Select the mesh that should burn.")
 r.move(690, 690, frames=14); r.click('right'); r.hold(4)
-r.say("In the Turbo Fire tab, click the picture to see the presets.")
+r.say("In the Sloppy Fire tab, click the picture to see the presets.")
 r.move(1326, 210, frames=22); r.hold(2); r.click(); r.hold(6)
 r.say("Pick one. Here, a bonfire.")
 r.move(997, 310, frames=12); r.hold(4); r.click(); r.hold(3)

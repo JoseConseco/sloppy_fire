@@ -1,5 +1,5 @@
 import bpy, math
-s = bpy.context.scene.turbo_fire
+s = bpy.context.scene.sloppy_fire
 print("DT before", s.live_smoke_density, s.live_smoke_amount, s.live_buoyancy, s.live_vorticity, s.live_look)
 s.live_smoke_density = 1.2
 for k in range(3):

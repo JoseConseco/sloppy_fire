@@ -2,9 +2,9 @@
 #            sidebar=None | True | False, overlays=True, select=None (object name), status=False)
 import bpy, sys, math, numpy as np
 from mathutils import Vector, Euler
-CFG = dict(steps=96, view=(82, 28), dist=2.3, shift=(0,0,0.25), dark=True, select='', code='bpy.context.scene.turbo_fire_psystems.clear(); s.live_particles = "DEBRIS"; s.live_particle_rate = 300.0 if "DEBRIS" != "DEBRIS" else 120.0')
-live = sys.modules["bl_ext.user_default.turbo_fire.live"]
-sc = bpy.context.scene; s = sc.turbo_fire
+CFG = dict(steps=96, view=(82, 28), dist=2.3, shift=(0,0,0.25), dark=True, select='', code='bpy.context.scene.sloppy_fire_psystems.clear(); s.live_particles = "DEBRIS"; s.live_particle_rate = 300.0 if "DEBRIS" != "DEBRIS" else 120.0')
+live = sys.modules["bl_ext.user_default.sloppy_fire.live"]
+sc = bpy.context.scene; s = sc.sloppy_fire
 s.live_show_status = CFG.get("status", False)
 live._PLAYING.clear()
 if CFG.get("preset"):

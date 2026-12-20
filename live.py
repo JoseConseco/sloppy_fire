@@ -4011,13 +4011,14 @@ class SLOPPYFIRE_PT_live(bpy.types.Panel):
         row = col.row(align=True)
         row.prop(s, "live_preset")
         used = used_preset(s)
-        sub = row.row(align=True)
-        sub.alert = s.live_preset != used                   # a preset picked but not applied yet
-        sub.operator(SLOPPYFIRE_OT_live_apply_preset.bl_idname, text="", icon="CHECKMARK")
-        row.operator("sloppyfire.preset_mix_open", text="", icon="UV_SYNC_SELECT")   # compare / mix with a preset (preset_mix.py)
         row.popover("SLOPPYFIRE_PT_preset_manager", text="", icon="PRESET")   # save / update / restore presets (preset_manager.py)
         if _PREVIEWS.get("pc") is not None:
             layout.template_icon_view(s, "live_preset", show_labels=True, scale=5.0, scale_popup=4.0)
+        row = layout.row(align=True)                        # right under the pictures: apply the one shown, or mix it in
+        sub = row.row(align=True)
+        sub.alert = s.live_preset != used                   # red: a preset picked but not applied yet
+        sub.operator(SLOPPYFIRE_OT_live_apply_preset.bl_idname, text="Apply Preset", icon="CHECKMARK")
+        row.operator("sloppyfire.preset_mix_open", text="", icon="UV_SYNC_SELECT")   # compare / mix with a preset (preset_mix.py)
         if used in PRESETS and _scene_has_fire(context):    # the preset the settings came from: reset to it, or save into it
             row = layout.row(align=True)
             row.label(text="In use: " + PRESETS[used][1], icon_value=_thumb(used))

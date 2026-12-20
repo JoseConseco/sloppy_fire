@@ -9,7 +9,7 @@ The live mode simulates fire, smoke and sparks on your graphics card, right in t
 
 1. Select the mesh that should burn. You can also select nothing: Sloppy Fire then makes a new emitter at the 3D cursor that suits the preset.
 2. Open the sidebar with `N` and click the `Sloppy Fire` tab. The `Live GPU Fire` panel is at the top.
-3. Pick a `Category` and a `Preset`. Click the picture under them to see all the presets of the category as pictures. There are 119 presets in seven categories: Fire, Explosions, Smoke & Steam, Jets, Magic, Clouds and Liquids. While the scene has no fire, the preset you pick is set at once. When it has one, picking a preset only shows it: click the check mark next to it (`Apply Preset`, red while the picked preset is not applied) to set it. So you can look through the presets without losing a fire you changed. With nothing selected, `Live GPU Fire` makes an emitter at the 3D cursor that suits the category: a bed for fire, a ball for explosions, a flat blob in the air for clouds, a small spout for liquids. These emitters get a black material (`Sloppy Fire Emitter`), so they don't shine through the fire.
+3. Pick a `Category` and a `Preset`. Click the picture under them to see all the presets of the category as pictures. There are 119 presets in seven categories: Fire, Explosions, Smoke & Steam, Jets, Magic, Clouds and Liquids. While the scene has no fire, the preset you pick is set at once. When it has one, picking a preset only shows it: click `Apply Preset` under the pictures (red while the picked preset is not applied) to set it. So you can look through the presets without losing a fire you changed. With nothing selected, `Live GPU Fire` makes an emitter at the 3D cursor that suits the category: a bed for fire, a ball for explosions, a flat blob in the air for clouds, a small spout for liquids. These emitters get a black material (`Sloppy Fire Emitter`), so they don't shine through the fire.
 4. Pick the `Quality`. `Mid` is a good start. `High` and `Ultra` need a strong graphics card.
 5. Click `Live GPU Fire`. The fire starts burning at once.
 6. Change the settings in the panels below. Most settings act while the fire burns. Settings that say "Restart to apply" start the fire again.
@@ -25,11 +25,11 @@ The live mode simulates fire, smoke and sparks on your graphics card, right in t
 
 | Button | What it does |
 | --- | --- |
-| Apply Preset (the check mark next to `Preset`) | Sets every setting to the preset picked in the list and restarts the fire. Red while the picked preset is not the one in use. |
+| Apply Preset (under the preset pictures) | Sets every setting to the preset picked in the list and restarts the fire. Red while the picked preset is not the one in use. |
 | `In use` (under the picture) | The preset your settings came from, with two buttons: `Reset to Preset` (the arrow) sets every setting back to it, `Update Preset` saves your settings into it (for a built-in preset, your version of it). |
 | `Save Snapshot` | Keeps the current settings in the scene, so you can compare your later changes with them. See [Compare with a snapshot](#compare-with-a-snapshot). |
 | Manage Presets (the icon at the end of the `Preset` row) | Saves your own presets and your versions of the built-in ones. See [Your own presets](#your-own-presets). |
-| Compare / Mix (the icon right of the check mark) | Shows which settings differ from the picked preset and mixes parts of it into yours. See [Compare and mix with a preset](#compare-and-mix-with-a-preset). |
+| Compare / Mix (the icon right of `Apply Preset`) | Shows which settings differ from the picked preset and mixes parts of it into yours. See [Compare and mix with a preset](#compare-and-mix-with-a-preset). |
 | `Pause` / `Play` | Stops or continues the simulation. With `Play With Timeline` on (the default), it plays and stops the timeline, and the fire plays with the timeline: playing the timeline any way (`Space`, the timeline's own buttons) plays the fire, one step per frame, and stopping it pauses the fire. When the timeline jumps back to its first frame, the fire starts again. `Esc` in the 3D View pauses both. A line at the bottom left of the 3D View tells you whether it plays (turn it off with `Status Line` under `Advanced`). |
 | Step (the arrow next to `Play`) | Runs one frame of the simulation, so you can look at it frame by frame. |
 | `Restart` | Starts the fire again from the first step. It also fits the box around the emitters again. |
@@ -56,7 +56,7 @@ The snapshot is saved with the .blend file. `Save Snapshot` again (with your set
 
 ### Compare and mix with a preset
 
-Pick a preset in the list (it is not applied), then click the icon right of the check mark to open `Compare / Mix With Preset`. Your settings are not changed when it opens. With the preset in use picked, it shows what you changed.
+Pick a preset in the list (it is not applied), then click the icon right of `Apply Preset` to open `Compare / Mix With Preset`. Your settings are not changed when it opens. With the preset in use picked, it shows what you changed.
 
 1. `Play Preview`, the step button and `Restart` at the top run the fire while the dialog stays open, so you see each change move. (The `Play` button of the panel would close the dialog.)
 2. The list shows only the groups that differ, with the number of different settings: `Emission`, `Combustion`, `Motion`, `Shredding`, `Smoke`, `Wind and Other`, `Look`, `Filters`, `Particles`. Click the arrow of a group to see your value and the preset's value of each setting.

@@ -9,10 +9,10 @@ W0 = 4 * math.pi / 72                      # the old speed, radians per frame
 PRE, N = 48, 120
 SETUP = '''
 import bpy, sys
-live = sys.modules["bl_ext.user_default.turbo_fire.live"]
-sc = bpy.context.scene; s = sc.turbo_fire
+live = sys.modules["bl_ext.user_default.sloppy_fire.live"]
+sc = bpy.context.scene; s = sc.sloppy_fire
 for b, c in zip(("Ball0", "Ball1", "Ball2"), [(1.0, 0.04, 0.02), (0.03, 0.18, 1.0), (1.0, 0.78, 0.0)]):
-    bpy.data.objects[b].turbo_fire_dye_color = c
+    bpy.data.objects[b].sloppy_fire_dye_color = c
 L = bpy.data.objects["Light"]; L.location = (5.47 * 1.15, 0.4 * 1.15, 5.31 * 1.15)
 live._PLAYING.clear()
 dom = bpy.data.objects["Ball0_LiveFire"]
@@ -20,8 +20,8 @@ live.SIMS[dom.name] = live.new_sim(dom, s)
 '''
 STEP = '''
 import bpy, sys
-live = sys.modules["bl_ext.user_default.turbo_fire.live"]
-s = bpy.context.scene.turbo_fire
+live = sys.modules["bl_ext.user_default.sloppy_fire.live"]
+s = bpy.context.scene.sloppy_fire
 bpy.data.objects["Pivot"].rotation_euler.z = %f
 bpy.context.view_layer.update()
 sim = live.SIMS["Ball0_LiveFire"]

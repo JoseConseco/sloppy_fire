@@ -10,9 +10,9 @@ from mathutils import Euler
 
 import agent_lib as agent
 
-L = sys.modules["bl_ext.user_default.turbo_fire.live"]
+L = sys.modules["bl_ext.user_default.sloppy_fire.live"]
 SC = bpy.context.scene
-S = SC.turbo_fire
+S = SC.sloppy_fire
 
 
 def _clear():
@@ -26,7 +26,7 @@ def _clear():
         for x in list(d):
             if x.users == 0:
                 d.remove(x)
-    SC.turbo_fire_psystems.clear()
+    SC.sloppy_fire_psystems.clear()
     S.live_follow = S.live_fit_path = False
     S.live_follow_object = None
     S.live_pixelate = 0
@@ -69,7 +69,7 @@ def _logs():
 
 def _start(objs, cat, preset, look=None):
     S.live_preset_category = cat
-    sys.modules["bl_ext.user_default.turbo_fire.live"].apply_preset(S, preset)
+    sys.modules["bl_ext.user_default.sloppy_fire.live"].apply_preset(S, preset)
     if look:
         S.live_look = look
     with agent.ctx():
@@ -77,7 +77,7 @@ def _start(objs, cat, preset, look=None):
         for o in objs:
             o.select_set(True)
         bpy.context.view_layer.objects.active = objs[0]
-        bpy.ops.turbo_fire.live_start()
+        bpy.ops.sloppy_fire.live_start()
     L._PLAYING.clear()                     # the recorder steps the fire itself, once per video frame
     dom = next(o for o in bpy.data.objects if o.get(L.LIVE_TAG))
     dom.select_set(False)
@@ -117,8 +117,8 @@ def scene_dye():
         with agent.ctx():
             bpy.ops.mesh.primitive_uv_sphere_add(radius=0.35, location=(x, 0, 0.35))
         o = bpy.context.active_object
-        o.turbo_fire_dye = True
-        o.turbo_fire_dye_color = col
+        o.sloppy_fire_dye = True
+        o.sloppy_fire_dye_color = col
         o.data.materials.append(_mat("Grey", (0.3, 0.3, 0.3)))
         objs.append(o)
     _start(objs, "SMOKE", "SMOKE")
@@ -161,10 +161,10 @@ def scene_particles():
     _start([logs], "FIRE", "BONFIRE")
     S.live_particles = "SPARKS"
     S.live_particle_rate = 260.0
-    a = SC.turbo_fire_psystems.add()
+    a = SC.sloppy_fire_psystems.add()
     a.live_particles = "EMBERS"
     a.live_particle_rate = 120.0
-    b = SC.turbo_fire_psystems.add()
+    b = SC.sloppy_fire_psystems.add()
     b.live_particles = "ASH"
     b.live_particle_rate = 160.0
     _warm(40)
@@ -180,10 +180,10 @@ def scene_eddies():
     S.live_smoke_density = 0.8
     with agent.ctx():
         SC.cursor.location = (0, 0, 3.0)
-        bpy.ops.turbo_fire.live_add_force(kind="EDDIES")
+        bpy.ops.sloppy_fire.live_add_force(kind="EDDIES")
     e = bpy.context.active_object
     e.empty_display_size = 1.6
-    f = e.turbo_fire_force
+    f = e.sloppy_fire_force
     f.strength = 40.0
     f.count = 6
     SC.cursor.location = (0, 0, 0)

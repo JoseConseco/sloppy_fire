@@ -1,7 +1,7 @@
 import bpy, math, sys
 from mathutils import Euler, Vector
-live = sys.modules["bl_ext.user_default.turbo_fire.live"]
-sc = bpy.context.scene; s = sc.turbo_fire
+live = sys.modules["bl_ext.user_default.sloppy_fire.live"]
+sc = bpy.context.scene; s = sc.sloppy_fire
 live._PLAYING.clear()
 w = bpy.context.window
 with bpy.context.temp_override(window=w, screen=w.screen):

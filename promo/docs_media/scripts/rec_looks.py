@@ -4,8 +4,8 @@ from record import Recorder, send
 
 STEP = '''
 import bpy, sys
-live = sys.modules["bl_ext.user_default.turbo_fire.live"]
-s = bpy.context.scene.turbo_fire
+live = sys.modules["bl_ext.user_default.sloppy_fire.live"]
+s = bpy.context.scene.sloppy_fire
 sim = live.SIMS["Cube_LiveFire"]
 for _ in range(s.live_substeps): sim.step(s, 1 / 24 * s.live_speed / s.live_substeps)
 for a in bpy.context.window.screen.areas: a.tag_redraw()

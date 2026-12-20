@@ -1,6 +1,7 @@
 """Render a thumbnail of every live preset into thumbs/<PRESET>.png (run inside Blender with the add-on enabled).
 Dev tool: python3 agent_exec.py --file promo/make_thumbs.py in the agent's nested Blender session.
-TF_THUMBS_ONLY=KEY1,KEY2 renders only those; TF_THUMBS_OUT=dir writes there instead of thumbs/.
+TF_THUMBS_ONLY=KEY1,KEY2 renders only those (the environment of BLENDER, not of agent_exec: else set
+bpy.app.driver_namespace["tf_thumbs_only"] = "KEY1,KEY2" first); TF_THUMBS_OUT=dir writes there instead of thumbs/.
 
 The look follows the maintainer's test scene: a log-shaped emitter, a 3/4 view slightly from above, a dark background with a faint
 floor grid, Filmic High Contrast, resolution 128 and 4 substeps."""
@@ -12,14 +13,14 @@ import bpy
 import numpy as np
 from mathutils import Matrix, Vector
 
-live = sys.modules["bl_ext.user_default.turbo_fire.live"]
-sprites = sys.modules["bl_ext.user_default.turbo_fire.sprites"]
+live = sys.modules["bl_ext.user_default.sloppy_fire.live"]
+sprites = sys.modules["bl_ext.user_default.sloppy_fire.sprites"]
 OUT = os.environ.get("TF_THUMBS_OUT") or os.path.join(os.path.dirname(live.__file__), "thumbs")
 SIZE, SS = 160, 2                  # rendered at SIZE * SS, then averaged down: clean edges
 # the viewport draws the fire's values straight to the screen (no view transform, no sRGB curve): RAW saves them the same way,
 # so a thumbnail looks like the fire in the viewport. TF_THUMBS_RAW=0: through the scene's view transform like a render instead
 RAW = os.environ.get("TF_THUMBS_RAW", "1") != "0"
-ONLY = os.environ.get("TF_THUMBS_ONLY", "")
+ONLY = os.environ.get("TF_THUMBS_ONLY", "") or bpy.app.driver_namespace.get("tf_thumbs_only", "")
 AZIM, ELEV, FOV = 248.6, 12.0, 32.0   # the camera of the test scene: in front of the log, a little to the side and above
 SMALL = ("TORCH", "BLOWTORCH", "GRINDER_SPARKS", "ROAD_FLARE")                                  # one flame, not a row along a log
 WICK = ("CANDLE", "LANTERN", "INCENSE", "SPARKLER", "FAIRY_DUST", "MATCH", "CIGARETTE")                         # a thin cylinder: one small flame or thread
@@ -28,10 +29,10 @@ LIGHT = ("BLACK_SMOKE", "FUEL_TANK", "INK_DROP", "INK_STREAM", "MUD")   # dark s
 
 
 def scene_setup(cat, shape):
-    """The emitter for this category: a log (fire, smoke, jets, magic), a short block (explosions), or Turbo Fire's own (clouds, liquids)"""
+    """The emitter for this category: a log (fire, smoke, jets, magic), a short block (explosions), or Sloppy Fire's own (clouds, liquids)"""
     for o in list(bpy.data.objects):
         bpy.data.objects.remove(o)
-    s = bpy.context.scene.turbo_fire
+    s = bpy.context.scene.sloppy_fire
     if shape == "OWN":                        # the preset makes its own emitter (a ring, a disc)
         bpy.context.scene.cursor.location = (0, 0, 0)
         em = live._new_emitter(bpy.context, s)
@@ -50,7 +51,7 @@ def scene_setup(cat, shape):
     bpy.ops.object.select_all(action="DESELECT")
     em.select_set(True)
     bpy.context.view_layer.objects.active = em
-    bpy.ops.turbo_fire.live_start()
+    bpy.ops.sloppy_fire.live_start()
     live._PLAYING.clear()
     return next(o for o in bpy.data.objects if o.get(live.LIVE_TAG))
 
@@ -169,18 +170,18 @@ def set_view(sc):
 def main():
     os.makedirs(OUT, exist_ok=True)
     sc = bpy.context.scene
-    s = sc.turbo_fire
-    sc.turbo_fire_psystems.clear()
+    s = sc.sloppy_fire
+    sc.sloppy_fire_psystems.clear()
     s.live_follow = s.live_fit_path = False
     keep = set_view(sc)
     dom, shape = None, None
     try:
         for key, (cat, _name, _desc, _over) in live.PRESETS.items():
-            if ONLY and key not in ONLY.split(","):
+            if (ONLY and key not in ONLY.split(",")) or key not in sys.modules[live.__package__ + ".live_presets"]._BUILTIN:   # never the user's own presets
                 continue
             want = cat if cat in ("CLOUD", "LIQUID", "EXPLOSION") and key != "DAM_BREAK" else "LOG"
             want = "SMALL" if key in SMALL else "WICK" if key in WICK else "DOWN" if key in DOWN else want
-            if _over.get("emitter") or (cat == "MAGIC" and key not in WICK):   # magic: the ball Turbo Fire makes for it
+            if _over.get("emitter") or (cat == "MAGIC" and key not in WICK):   # magic: the ball Sloppy Fire makes for it
                 s.live_preset_category = cat
                 live.apply_preset(s, key)             # _new_emitter reads the preset's shape
                 want, shape = "OWN", None

@@ -1,6 +1,6 @@
 """Exploding emitter: a Geometry Nodes simulation zone blows a sphere apart, each piece carries tf_fuel / tf_velocity"""
 import bpy, sys
-live = sys.modules["bl_ext.user_default.turbo_fire.live"]
+live = sys.modules["bl_ext.user_default.sloppy_fire.live"]
 for o in list(bpy.data.objects): bpy.data.objects.remove(o)
 for ng in list(bpy.data.node_groups):
     if ng.name.startswith("TF "): bpy.data.node_groups.remove(ng)
@@ -74,7 +74,7 @@ stv = node("GeometryNodeStoreNamedAttribute", 450, 100, "vel"); stv.data_type = 
 L.new(si.outputs["Geometry"], stv.inputs["Geometry"]); L.new(vnew, stv.inputs["Value"])
 sp = node("GeometryNodeSetPosition", 700, 100); L.new(stv.outputs[0], sp.inputs["Geometry"]); L.new(cxyz.outputs[0], sp.inputs["Position"])
 L.new(sp.outputs[0], so.inputs["Geometry"])
-# Turbo Fire attributes from the simulation: fuel burns out after the blast, gas leaves at the piece's speed, sparks at the blast
+# Sloppy Fire attributes from the simulation: fuel burns out after the blast, gas leaves at the piece's speed, sparks at the blast
 since = math("SUBTRACT", 1050, -250, so.outputs["Age"], gin.outputs["Delay (s)"], label="time since the blast")
 left = math("DIVIDE", 1200, -250, since, gin.outputs["Burn Time (s)"])
 fuel = math("MULTIPLY", 1350, -250, math("SUBTRACT", 1300, -350, 1.0, left), 1.5, label="fuel"); fuel.node.use_clamp = False
@@ -88,8 +88,8 @@ for i, (nm, dtp, src) in enumerate((("tf_fuel", "FLOAT", fuelc), ("tf_velocity",
 L.new(geo, gout.inputs[0])
 em.modifiers.new("Exploding Emitter", "NODES").node_group = ng
 
-s = sc.turbo_fire
-bpy.ops.turbo_fire.live_start(); live._PLAYING.clear()
+s = sc.sloppy_fire
+bpy.ops.sloppy_fire.live_start(); live._PLAYING.clear()
 s.live_preset_category = "FIRE"; s.live_preset = "BONFIRE"; live._PLAYING.clear()
 s.live_play_timeline = True
 s.live_particles = "SPARKS"; s.live_particle_rate = 60.0; s.live_particle_size = 0.004; s.live_particle_speed = 6.0
@@ -101,6 +101,6 @@ for v in me.vertices:
 me.update(); dom.scale = (1, 1, 1); dom.location = (0, 0, bz / 2 - 0.05)
 dom[live.LIVE_TAG + "_manual_box"] = True
 bpy.context.view_layer.update()
-bpy.ops.turbo_fire.live_reset()
+bpy.ops.sloppy_fire.live_reset()
 ev = em.evaluated_get(bpy.context.evaluated_depsgraph_get())
 print("BD", em.name, "faces", len(ev.data.polygons), "attrs", sorted(a.name for a in ev.data.attributes if a.name.startswith("tf_")), "box", tuple(dom.dimensions), "frame", sc.frame_current)

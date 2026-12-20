@@ -1,6 +1,6 @@
 """Narrated 'Live GPU Fire' video for the docs.
 
-Run inside a nested session prepared by rec_live_setup.py (log pile, nothing selected, sidebar on the Turbo Fire tab):
+Run inside a nested session prepared by rec_live_setup.py (log pile, nothing selected, sidebar on the Sloppy Fire tab):
     BL_AGENT_PORT=N python3 -I promo/rec_live.py OUT.mp4
 The live fire is stepped once per video frame (1/24 s of simulation per 1/20 s of video: about real time), so the
 recording does not run faster than the simulation would on screen. Coordinates: window pixels of the 1280 x 692 window.
@@ -24,9 +24,9 @@ RENDERED = (969, 37)
 AWAY = (650, 300)
 
 STEP = """import sys, bpy
-L = sys.modules["bl_ext.user_default.turbo_fire.live"]
+L = sys.modules["bl_ext.user_default.sloppy_fire.live"]
 if bpy.app.timers.is_registered(L._tick): bpy.app.timers.unregister(L._tick)
-s = bpy.context.scene.turbo_fire
+s = bpy.context.scene.sloppy_fire
 for n in list(L._PLAYING):
     if n in L.SIMS: L.SIMS[n].step(s, 1 / 24)
 L._redraw()"""
@@ -56,14 +56,14 @@ def pick_category(key):
     r.move(*AWAY, frames=8)
 
 
-r.say("This is the live mode of Turbo Fire. The fire runs on your graphics card, right in the viewport. You see it at once, with no baking.")
+r.say("This is the live mode of Sloppy Fire. The fire runs on your graphics card, right in the viewport. You see it at once, with no baking.")
 r.orbit(25, frames=14, pause=0.2)
 
 r.say("Select the object that should burn.")
 r.move(*LOGS, frames=14)
 r.click("right")  # the user's keymap: right click selects
 
-r.say("In the Turbo Fire tab, pick a category, and a preset. There are fifty of them.")
+r.say("In the Sloppy Fire tab, pick a category, and a preset. There are fifty of them.")
 r.move(*CATEGORY, frames=14)
 r.click()
 r.hold(16)

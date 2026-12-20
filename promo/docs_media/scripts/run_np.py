@@ -1,7 +1,7 @@
 import bpy, sys, math
 from mathutils import Euler, Vector
-live = sys.modules["bl_ext.user_default.turbo_fire.live"]
-sc = bpy.context.scene; s = sc.turbo_fire
+live = sys.modules["bl_ext.user_default.sloppy_fire.live"]
+sc = bpy.context.scene; s = sc.sloppy_fire
 live._PLAYING.clear()
 for d in [o for o in sc.objects if o.get(live.LIVE_TAG)]:
     live.SIMS.pop(d.name, None)
@@ -11,7 +11,7 @@ s.live_show_status = False; s.live_timeline_play = False
 s.live_preset_category = "SMOKE"; s.live_preset = "DUST_DEVIL"
 sc.cursor.location = (0, 0, 0)
 for o in bpy.context.selected_objects: o.select_set(False)
-bpy.ops.turbo_fire.live_start()
+bpy.ops.sloppy_fire.live_start()
 live._PLAYING.clear()
 w = bpy.context.window
 with bpy.context.temp_override(window=w, screen=w.screen):

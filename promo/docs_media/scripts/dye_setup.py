@@ -1,7 +1,7 @@
 import bpy, math, sys
 from mathutils import Euler, Vector
-live = sys.modules["bl_ext.user_default.turbo_fire.live"]
-sc = bpy.context.scene; s = sc.turbo_fire
+live = sys.modules["bl_ext.user_default.sloppy_fire.live"]
+sc = bpy.context.scene; s = sc.sloppy_fire
 live._PLAYING.clear()
 for o in list(sc.objects):
     if o.name not in ("Light", "Camera"): bpy.data.objects.remove(o)
@@ -17,12 +17,12 @@ for k, c in enumerate(cols):
     o = bpy.data.objects.new("Ball%d" % k, me); sc.collection.objects.link(o)
     a = 2 * math.pi * k / 3
     o.location = (math.cos(a), math.sin(a), 0.4); o.parent = piv
-    o.turbo_fire_dye = True; o.turbo_fire_dye_color = c
+    o.sloppy_fire_dye = True; o.sloppy_fire_dye_color = c
     sph.append(o)
 for o in bpy.context.selected_objects: o.select_set(False)
 for o in sph: o.select_set(True)
 bpy.context.view_layer.objects.active = sph[0]
 s.live_quality = "MID"
-bpy.ops.turbo_fire.live_start()
+bpy.ops.sloppy_fire.live_start()
 dom = next(o for o in sc.objects if o.get(live.LIVE_TAG))
 print("DS", dom.name, tuple(round(v, 2) for v in dom.location), tuple(round(v, 2) for v in dom.dimensions), s.live_timeline_play, live._PLAYING)

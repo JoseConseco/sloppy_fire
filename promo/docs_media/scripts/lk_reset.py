@@ -1,5 +1,5 @@
 import bpy
-s = bpy.context.scene.turbo_fire
+s = bpy.context.scene.sloppy_fire
 bpy.context.preferences.view.show_tooltips = False
 bpy.context.preferences.inputs.use_mouse_continuous = False
 s.live_look = "INFERNO"

@@ -12,8 +12,8 @@ bpy.data.objects["Blue Lamp"].data.color = (0.3, 0.5, 1.0)
 '''
 STEP = '''
 import bpy, sys
-live = sys.modules["bl_ext.user_default.turbo_fire.live"]
-s = bpy.context.scene.turbo_fire
+live = sys.modules["bl_ext.user_default.sloppy_fire.live"]
+s = bpy.context.scene.sloppy_fire
 bpy.data.objects["LampPivot"].rotation_euler.z = %f
 bpy.context.view_layer.update()
 sim = live.SIMS["Cube_LiveFire"]
@@ -23,7 +23,7 @@ for a in bpy.context.window.screen.areas: a.tag_redraw()
 '''
 TOGGLE = '''
 import bpy
-bpy.context.scene.turbo_fire.live_scene_lights = %s
+bpy.context.scene.sloppy_fire.live_scene_lights = %s
 for a in bpy.context.window.screen.areas: a.tag_redraw()
 '''
 SHOT = '''import bpy

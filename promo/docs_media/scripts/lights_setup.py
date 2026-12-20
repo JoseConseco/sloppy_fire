@@ -1,7 +1,7 @@
 import bpy, sys, math
 from mathutils import Euler, Vector
-live = sys.modules["bl_ext.user_default.turbo_fire.live"]
-sc = bpy.context.scene; s = sc.turbo_fire
+live = sys.modules["bl_ext.user_default.sloppy_fire.live"]
+sc = bpy.context.scene; s = sc.sloppy_fire
 live._PLAYING.clear()
 for d in [o for o in sc.objects if o.get(live.LIVE_TAG)]: live.SIMS.pop(d.name, None)
 for o in list(sc.objects):
@@ -11,7 +11,7 @@ s.live_preset_category = "SMOKE"; s.live_preset = "SMOKE"
 bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0, 0, 0.5)); cube = bpy.context.active_object; cube.name = "Cube"
 for o in bpy.context.selected_objects: o.select_set(False)
 cube.select_set(True); bpy.context.view_layer.objects.active = cube
-bpy.ops.turbo_fire.live_start(); live._PLAYING.clear()
+bpy.ops.sloppy_fire.live_start(); live._PLAYING.clear()
 piv = bpy.data.objects.new("LampPivot", None); sc.collection.objects.link(piv)
 for name, col, ang, z in (("Blue Lamp", (0.45, 0.65, 1.0), math.pi * 0.75, 1.5), ("Orange Lamp", (1.0, 0.55, 0.15), -math.pi * 0.25, 1.0)):
     ld = bpy.data.lights.new(name, "POINT"); ld.energy = 120.0; ld.color = col; ld.shadow_soft_size = 0.1

@@ -1,4 +1,4 @@
-"""Narrated 'What's new in Turbo Fire 0.3' video (about 50 s).
+"""Narrated 'What's new in Sloppy Fire 0.3' video (about 50 s).
 
 Run against the agent's nested Blender (add-on enabled, 1280 x 692 window):
     BL_AGENT_PORT=N python3 -I promo/rec_whatsnew.py OUT.mp4
@@ -10,16 +10,16 @@ import sys
 sys.path.insert(0, "/home/bartosz/.agents/skills/blender-voiceover-video/scripts")
 from voiceover import VoiceRecorder  # noqa: E402
 
-SCENES = "/home/bartosz/Projekty/turbo_fire/promo/whatsnew_scenes.py"
+SCENES = "/home/bartosz/Projekty/sloppy_fire/promo/whatsnew_scenes.py"
 PICTURE = (890, 210)          # the preset picture in the sidebar
 BONFIRE = (474, 305)          # its tile in the gallery popup
 AWAY = (640, 600)
 
 STEP = """import sys, bpy
-L = sys.modules["bl_ext.user_default.turbo_fire.live"]
+L = sys.modules["bl_ext.user_default.sloppy_fire.live"]
 if bpy.app.timers.is_registered(L._tick): bpy.app.timers.unregister(L._tick)
 L._PLAYING.clear()
-sc = bpy.context.scene; s = sc.turbo_fire
+sc = bpy.context.scene; s = sc.sloppy_fire
 if bpy.app.driver_namespace.get("tf_rec_frames"): sc.frame_set(sc.frame_current + 1)
 for n in list(L.SIMS): L.SIMS[n].step(s, 1 / 24)
 L._redraw()"""
@@ -35,7 +35,7 @@ class LiveRecorder(VoiceRecorder):
 
 
 def scene(name):
-    r.run(f"exec(open({SCENES!r}).read()); scene_{name}(); agent.sidebar(True, tab='Turbo Fire')")
+    r.run(f"exec(open({SCENES!r}).read()); scene_{name}(); agent.sidebar(True, tab='Sloppy Fire')")
 
 
 r = LiveRecorder(sys.argv[1], crop=(0, 26, 1046, 670))
@@ -45,7 +45,7 @@ scene("intro")
 r.move(*AWAY, frames=1)
 r.hold(2)
 
-r.say("Turbo Fire zero point three adds a lot to the live GPU fire. Here is a quick tour.")
+r.say("Sloppy Fire zero point three adds a lot to the live GPU fire. Here is a quick tour.")
 r.hold(40)
 r.orbit(25, frames=16, pause=0.3)
 r.hold(50)

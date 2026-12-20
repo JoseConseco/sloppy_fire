@@ -4,7 +4,7 @@ sc = bpy.context.scene
 o = bpy.data.objects["Cube"]
 for x in bpy.context.selected_objects: x.select_set(False)
 o.select_set(True); bpy.context.view_layer.objects.active = o
-r = bpy.ops.turbo_fire.make_fire()
+r = bpy.ops.sloppy_fire.make_fire()
 t = time.time()
 for f in range(1, 46): sc.frame_set(f)
 win = bpy.context.window

@@ -1,7 +1,7 @@
 import bpy, sys, numpy as np
 from mathutils import Vector
-live = sys.modules["bl_ext.user_default.turbo_fire.live"]
-sc = bpy.context.scene; s = sc.turbo_fire
+live = sys.modules["bl_ext.user_default.sloppy_fire.live"]
+sc = bpy.context.scene; s = sc.sloppy_fire
 s.live_show_status = False
 live._PLAYING.clear()
 dom = bpy.data.objects["Cube_LiveFire"]

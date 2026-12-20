@@ -13,7 +13,7 @@ import bpy
 import numpy as np
 from mathutils import Vector
 
-live = sys.modules["bl_ext.user_default.turbo_fire.live"]
+live = sys.modules["bl_ext.user_default.sloppy_fire.live"]
 OUT = os.environ.get("TF_THUMBS_OUT") or os.path.join(os.path.dirname(live.__file__), "thumbs")
 SIZE = 160
 STEPS = int(os.environ.get("TF_THUMBS_STEPS", "120"))   # 5 s: the moment the maintainer picked in the scene (frame ~120)
@@ -51,9 +51,9 @@ def prepare():
 
 def simulate(key):
     sc = bpy.context.scene
-    s = sc.turbo_fire
+    s = sc.sloppy_fire
     dom = next(o for o in bpy.data.objects if o.get(live.LIVE_TAG))
-    sc.turbo_fire_psystems.clear()
+    sc.sloppy_fire_psystems.clear()
     s.live_preset_category = "CLOUD"
     live.apply_preset(s, key)                            # applies it, reshapes the emitter, restarts
     if dom.get(live.LIVE_TAG + "_manual_box"):
