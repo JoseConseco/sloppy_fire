@@ -3,7 +3,7 @@ they move to the new name, so the fire comes back as it was. Saving the file kee
 
 What moves: properties whose name starts with "turbo_fire" (settings and custom properties) on scenes, objects and the other data (the settings, the
 particle systems, forces, emitter and colour settings, the tags of the live box and of bakes, the snapshot), and the data
-the add-on looks up by name (the ramp node group, the render sun). The user's own presets and looks are copied once from
+the add-on looks up by name (the ramp node group, the render sun), and animation keys / drivers of the settings. The user's own presets and looks are copied once from
 presets/turbo_fire to presets/sloppy_fire."""
 import os
 import shutil
@@ -31,6 +31,26 @@ def _collections():
     return (d.scenes, d.objects, d.meshes, d.volumes, d.lights, d.materials, d.node_groups, d.worlds, d.curves, d.collections)
 
 
+def _move_fcurves(idb):
+    """Animated settings (keys, drivers) point at the old name, e.g. turbo_fire.live_turbulence: point them at the new one"""
+    n = 0
+    ad = getattr(idb, "animation_data", None)
+    if ad is None:
+        return 0
+    fcs = list(ad.drivers)
+    acts = {a for a in (ad.action, *(s.action for t in ad.nla_tracks for s in t.strips)) if a is not None and a.library is None}
+    for act in acts:
+        for layer in act.layers:
+            for strip in layer.strips:
+                for bag in strip.channelbags:
+                    fcs += list(bag.fcurves)
+    for fc in fcs:
+        if fc.data_path.startswith(OLD + ".") or ('["' + OLD) in fc.data_path:
+            fc.data_path = fc.data_path.replace(OLD + ".", NEW + ".", 1).replace('["' + OLD, '["' + NEW)
+            n += 1
+    return n
+
+
 def migrate():
     """-> how many things were moved to the new name"""
     n = 0
@@ -52,6 +72,7 @@ def migrate():
                     st[NEW + key[len(OLD):]] = val           # (replaces the defaults the new name may already have)
                     del st[key]
                     n += 1
+            n += _move_fcurves(idb)
             if idb.name in NAMES and coll.get(NAMES[idb.name]) is None:
                 idb.name = NAMES[idb.name]
                 n += 1

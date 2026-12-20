@@ -3,7 +3,7 @@
 QUALITY = {"DRAFT": 64, "MID": 128, "HIGH": 192, "ULTRA": 256}
 
 # every preset starts from BASE (so no setting is left over from the previous one) and changes what makes it different
-BASE = dict(live_vorticity_size=1.0, live_filter_sharpen=0.0, live_flame_life=0.3, live_sharpness=1.0, live_fuel=1.0, live_burn_rate=1.6, live_buoyancy=20.0, live_vorticity=2.0, live_flame_vorticity=8.0,
+BASE = dict(live_vorticity_size=1.0, live_smoke_vorticity=0.0, live_smoke_vorticity_size=0.25, live_filter_sharpen=0.0, live_flame_life=0.3, live_sharpness=1.0, live_fuel=1.0, live_burn_rate=1.6, live_buoyancy=20.0, live_vorticity=2.0, live_flame_vorticity=8.0,
             live_cooling=1.2,
             live_smoke_amount=1.0, live_brightness=0.6, live_smoke_density=0.5, live_expansion=0.0, live_emit_duration=0.0,
             live_flame_color=(1.0, 0.38, 0.05), live_width=1.5, live_height=4.0, live_wind=(0.0, 0.0, 0.0), live_turbulence=0.0,
@@ -27,7 +27,8 @@ CLOUDY = dict(live_fuel=1.0, live_burn_rate=0.5, live_buoyancy=5.0, live_vortici
 # puffy clouds: a cluster of puffs with a flat base, a short emission, no weight and little lift: the puffs swell into billows
 PUFFY = dict(CLOUDY, emitter="PUFFS", live_smoke_weight=0.0, live_buoyancy=0.6, live_emit_duration=0.4, live_expansion=2.0, live_vorticity=0.1,
              live_turbulence=2.5, live_turbulence_size=2.0, live_sharpness=1.0, live_smoke_density=2.5,
-             live_width=3.0, live_height=3.0)                   # room to swell: the puffs don't reach the walls
+             live_width=3.0, live_height=3.0,                   # room to swell: the puffs don't reach the walls
+             live_smoke_vorticity=3.0, live_smoke_vorticity_size=0.5)   # Smoke Swirl: the cooled billows break up, not round and smooth
 LIQUID = dict(live_fuel=0.5, live_burn_rate=0.3, live_buoyancy=0.0, live_vorticity=1.0, live_flame_vorticity=0.0, live_cooling=6.0,
               live_smoke_amount=6.0, live_brightness=0.0, live_smoke_density=2.5, live_smoke_weight=250.0, live_width=6.0, live_height=6.0,
               live_dissipation=0.08)
@@ -493,16 +494,18 @@ PRESETS = {  # id: (category, name, description, overrides)
                           live_particle_color=(0.9, 0.95, 1.0), live_particle_color_end=(0.4, 0.6, 1.0), live_particle_size=0.006,
                           forces=[dict(kind="LINE", full_height=True, reach=0.5, strength=-6.0, flow=12.0)])),
     "CUMULUS": ("CLOUD", "Cumulus Cloud", "A puffy fair-weather cloud", dict(PUFFY, live_expansion=4.0, live_drag=1.0, live_cooling=2.0,
-                                                                         live_shredding=11.0)),   # the maintainer's tuned cloud
+                                                                         live_shredding=11.0, live_vorticity=1.0)),   # the maintainer's tuned cloud
     "CRISP_CUMULUS": ("CLOUD", "Crisp Cumulus", "Hard-edged cauliflower billows", dict(PUFFY, live_buoyancy=1.0, live_emit_duration=1.0, live_expansion=3.0,
                                                                                     live_turbulence_size=1.5, live_cooling=2.0, live_drag=0.64)),
     "ERODED_CLOUD": ("CLOUD", "Eroded Cloud", "A puff whose edges are torn into wisps", dict(PUFFY, live_dissipation=0.3, live_turbulence=4.5,
                                                                                          live_turbulence_size=1.0)),
     "CUMULONIMBUS": ("CLOUD", "Cumulonimbus", "A tall tower of cloud", dict(CLOUDY, emitter="PUFFS", live_smoke_weight=0.0, live_buoyancy=9.0,
                                                                             live_emit_duration=3.0, live_cooling=0.8, live_width=1.6,
+                                                                            live_smoke_vorticity=3.0, live_smoke_vorticity_size=0.5,
                                                                         live_height=5.0)),
     "THUNDERHEAD": ("CLOUD", "Thunderhead", "A dark storm tower", dict(CLOUDY, emitter="PUFFS", live_smoke_weight=0.0, live_smoke_color=(0.42, 0.44, 0.48),
                                                                        live_buoyancy=10.0, live_emit_duration=3.0,
+                                                                       live_smoke_vorticity=3.0, live_smoke_vorticity_size=0.5,
                                                                     live_cooling=0.8, live_smoke_density=2.0, live_width=1.8, live_height=5.0)),
     "STRATUS": ("CLOUD", "Stratus Layer", "A flat grey sheet", dict(CLOUDY, emitter="SHEET", live_smoke_color=(0.8, 0.81, 0.83), live_buoyancy=1.0,
                                                                     live_emit_duration=0.0,

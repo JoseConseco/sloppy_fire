@@ -506,7 +506,7 @@ class LiveSim:
 
     def _alloc(self):
         grids = [("vel", "RGBA32F"), ("vel2", "RGBA32F"), ("scal", "RGBA32F"), ("scal2", "RGBA32F"), ("hat", "RGBA32F"), ("velh", "RGBA32F"),
-                 ("crl", "RGBA32F"), ("mask", "R32F"), ("solid", "R32F"), ("nbr", "R32F"), ("div", "R32F"), ("p", "R32F"), ("p2", "R32F"),
+                 ("crl", "RGBA32F"), ("crl2", "RGBA32F"), ("mask", "R32F"), ("solid", "R32F"), ("nbr", "R32F"), ("div", "R32F"), ("p", "R32F"), ("p2", "R32F"),
                  ("light", "RGBA32F"), ("shad", "RGBA32F")]
         if self.h > 1:
             grids.append(("solidc", "R32F"))
@@ -1070,12 +1070,18 @@ class LiveSim:
         # / h gives it per voxel, as the velocity
         st = float(max(1, round(s.live_vorticity_size * nref / 64.0 / h)))
         D(self._run("curl", samplers=[("vel", "vel2")], images=[("dst", "crl")], N=Nc, st=st), *gc)
-        D(self._run("forces", samplers=[("vel", "vel2"), ("scal", "scal2"), ("crl", "crl"), ("mask", mk), ("emv", emv if attr else "mask")],
+        smoke_sw = s.live_smoke_vorticity > 0.0           # Smoke Swirl: a second curl at its own size, used only in cooled smoke
+        st2 = float(max(1, round(s.live_smoke_vorticity_size * nref / 64.0 / h)))
+        if smoke_sw and st2 != st:
+            D(self._run("curl", samplers=[("vel", "vel2")], images=[("dst", "crl2")], N=Nc, st=st2), *gc)
+        c2 = "crl2" if smoke_sw and st2 != st else "crl"
+        D(self._run("forces", samplers=[("vel", "vel2"), ("scal", "scal2"), ("crl", "crl"), ("crl2", c2), ("mask", mk), ("emv", emv if attr else "mask")],
                     images=[("dst", "vel")],
                     N=Nc, dt=dt, frc=(s.live_buoyancy * scale, s.live_smoke_weight * scale, s.live_vorticity * scale / h, s.live_flame_vorticity * scale / h),
                     wind=(*amb, 0.5), turb=(s.live_turbulence * scale * 4.0, s.live_turbulence_size * nref / 64.0 / h, self.time, 0.0),
                     jet=(*jet, 1.0 if any(s.live_jet) else 0.0), attr=1.0 if attr else 0.0, push=0.0 if solid_emit else 0.6, st=st,
                     shred=(s.live_shredding * scale * 4.0, s.live_shred_heat, s.live_shred_width, s.live_shred_size * nref / 64.0 / h),
+                    smk=(s.live_smoke_vorticity * scale / h if smoke_sw else 0.0, st2, 0.0, 0.0),
                     h=float(h)), *gc)
         if self._ext_forces(s, dt):
             self.tex["vel"], self.tex["vel2"] = self.tex["vel2"], self.tex["vel"]
@@ -1145,11 +1151,16 @@ class LiveSim:
         def gd(lv):                                           # the outside value (x the cell's own): 0 half a fine voxel past the box
             return 1.0 - 1.0 / (0.5 + 0.5 / 2 ** lv)
 
+        def gdh(lv):                                          # the same on the high sides: the true distance from the last cell's centre
+            # to that wall, in this level's cells (an odd size on the way down leaves the box's end inside the last coarse cell;
+            # on the coarsest levels even before its centre: then the wall is taken a quarter cell past it)
+            return tuple(1.0 - 1.0 / max((n0[a] + 0.5) / 2 ** lv - (sizes[lv][a] - 0.5), 0.25) for a in range(3))
+
         def smooth(lv, count):
             a, b = names[lv]
             for _ in range(count):
                 D(self._run("mg_smooth", samplers=[("prs", a), ("rhs", rhs[lv]), ("sol", sol[lv])], images=[("dst", b)],
-                            N=fl(sizes[lv]), h2=float(4 ** lv), hs=hs, w=MG["omega"], gd=gd(lv)), *grp(sizes[lv]))
+                            N=fl(sizes[lv]), h2=float(4 ** lv), hs=hs, w=MG["omega"], gd=gd(lv), gdh=gdh(lv)), *grp(sizes[lv]))
                 a, b = b, a
             names[lv] = [a, b]
 
@@ -1157,7 +1168,7 @@ class LiveSim:
             for lv in range(L - 1):                           # down: smooth, hand the rest of the error to the coarser level
                 smooth(lv, MG["pre"])
                 D(self._run("mg_restrict", samplers=[("prs", names[lv][0]), ("rhs", rhs[lv]), ("sol", sol[lv])], images=[("dst", rhs[lv + 1])],
-                            N=fl(sizes[lv]), NC=fl(sizes[lv + 1]), h2=float(4 ** lv), hs=hs, gd=gd(lv)), *grp(sizes[lv + 1]))
+                            N=fl(sizes[lv]), NC=fl(sizes[lv + 1]), h2=float(4 ** lv), hs=hs, gd=gd(lv), gdh=gdh(lv)), *grp(sizes[lv + 1]))
                 self.tex[names[lv + 1][0]].clear(format="FLOAT", value=(0.0,))
             smooth(L - 1, MG["coarse"])
             for lv in range(L - 2, -1, -1):                   # up: add the coarse correction, smooth what it brings in
@@ -1500,9 +1511,9 @@ MASK_MODES = ("NONE", "DENSITY", "TEMPERATURE", "FLAME")
 # 16 bit floats for the grids below: in-between results, made and used up within one step (13% faster, a quarter less GPU
 # memory; 1-2% less smoke). The grids that build up over the steps stay 32 bit: in 16 bit the tiny change one substep makes
 # is rounded away (16 bit velocity: the gas 16% slower; 16 bit smoke: 4% less of it). The pressure grids stay 32 bit too
-HALF_GRIDS = ("hat", "velh", "crl", "light", "shad")
+HALF_GRIDS = ("hat", "velh", "crl", "crl2", "light", "shad")
 FINE_FP = 3       # Fine Smoke: the emitters fill 3 x 3 x 3 voxels around each point (as much fuel as 2 x 2 x 2 flow cells give: measured)
-FLOW_GRIDS = ("vel", "vel2", "velh", "crl", "nbr", "div", "p", "p2", "solidc")   # Fine Smoke: these have the flow's (half) size
+FLOW_GRIDS = ("vel", "vel2", "velh", "crl", "crl2", "nbr", "div", "p", "p2", "solidc")   # Fine Smoke: these have the flow's (half) size
 MG = dict(pre=2, post=2, coarse=16, omega=6.0 / 7.0, levels=6)   # multigrid pressure: smoothing per level down / up, on the coarsest level
 _UBOS = {}   # one uniform buffer per fire, kept alive: freeing it while the GPU still reads it crashes Blender
 
@@ -1807,8 +1818,16 @@ def _baked_volumes(scene):
 @bpy.app.handlers.persistent
 def _load_post(_dummy):
     """A file with a bake: Baked Playback draws it without the user starting anything. Files from before Preset in Use: the preset
-    shown in the list is the one the settings came from"""
+    shown in the list is the one the settings came from. The previous file's simulations are freed: their objects are gone,
+    and a domain of the same name in the new file must not pick up the old one's state"""
     BAKED.clear()
+    for sim in SIMS.values():
+        try:
+            sim.free()
+        except Exception:
+            pass
+    SIMS.clear()
+    _PLAYING.clear()
     for sc in bpy.data.scenes:
         tf = getattr(sc, "sloppy_fire", None)
         if tf is not None and not tf.live_preset_used and tf.live_preset in PRESETS:
@@ -4063,6 +4082,27 @@ class SLOPPYFIRE_PT_live(bpy.types.Panel):
         layout.operator(SLOPPYFIRE_OT_live_remove.bl_idname, icon="TRASH")
 
 
+# a setting that does nothing while another one is off: its row is greyed out (still editable, as Blender does)
+IDLE = {
+    "live_vorticity_size": lambda s: s.live_vorticity <= 0.0 and s.live_flame_vorticity <= 0.0,
+    "live_smoke_vorticity_size": lambda s: s.live_smoke_vorticity <= 0.0,
+    "live_shred_heat": lambda s: s.live_shredding <= 0.0,
+    "live_shred_width": lambda s: s.live_shredding <= 0.0,
+    "live_shred_size": lambda s: s.live_shredding <= 0.0,
+    "live_bursts": lambda s: s.live_emit_duration <= 0.0,
+    "live_burst_gap": lambda s: s.live_emit_duration <= 0.0 or s.live_bursts < 2,
+    "live_burst_random": lambda s: s.live_emit_duration <= 0.0 or s.live_bursts < 2,
+    "live_emit_noise_size": lambda s: s.live_emit_noise <= 0.0,
+    "live_emit_noise_speed": lambda s: s.live_emit_noise <= 0.0,
+    "live_turbulence_size": lambda s: s.live_turbulence <= 0.0,
+    "live_jet_rotate": lambda s: not any(s.live_jet),
+    "live_follow_object": lambda s: not s.live_follow,
+    "live_limiter": lambda s: s.live_sharpness <= 0.0,
+    "live_smoke_weight": lambda s: s.live_smoke_amount <= 0.0,
+    "live_dissipation": lambda s: s.live_smoke_amount <= 0.0,
+}
+
+
 class _LiveSub:
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
@@ -4083,6 +4123,9 @@ class _LiveSub:
             self.draw_prop(context, col, context.scene.sloppy_fire, p)
 
     def draw_prop(self, context, layout, s, p):
+        if p in IDLE and IDLE[p](s):
+            layout = layout.column()
+            layout.active = False
         layout.prop(s, p)
 
 
@@ -4098,9 +4141,10 @@ class SLOPPYFIRE_PT_live_sim(_LiveSub, bpy.types.Panel):
                                                       "live_emit_noise_size", "live_emit_noise_speed")),
         ("tf_sim_timing", "Timing", True, "live_emit_duration", ("live_bursts", "live_burst_gap", "live_burst_random")),
         ("tf_sim_burn", "Combustion", False, None, ("live_burn_rate", "live_flame_life", "live_cooling", "live_expansion")),
-        ("tf_sim_motion", "Motion", False, None, ("live_buoyancy", "live_drag", "live_vorticity", "live_flame_vorticity", "live_vorticity_size")),
+        ("tf_sim_motion", "Motion", False, None, ("live_buoyancy", "live_drag", "live_vorticity", "live_flame_vorticity", "live_vorticity_size",
+                                                       "live_smoke_vorticity", "live_smoke_vorticity_size")),
         ("tf_sim_shred", "Shredding", True, "live_shredding", ("live_shred_heat", "live_shred_width", "live_shred_size")),
-        ("tf_sim_smoke", "Smoke", False, None, ("live_smoke_amount", "live_smoke_weight", "live_dissipation")),
+        ("tf_sim_smoke", "Smoke", False, "live_smoke_amount", ("live_smoke_weight", "live_dissipation")),
         ("tf_sim_solver", "Detail", True, None, ("live_sharpness", "live_limiter", "live_flow_detail")),
     )
 
@@ -4131,21 +4175,15 @@ class SLOPPYFIRE_PT_live_sim(_LiveSub, bpy.types.Panel):
     def draw_prop(self, context, layout, s, p):
         if p == "live_fire_size" and not s.live_fire_size_lock:
             return
-        if p in ("live_shred_heat", "live_shred_width", "live_shred_size") and s.live_shredding <= 0.0:
-            layout = layout.column()
-            layout.active = False
-        if p in ("live_burst_gap", "live_burst_random", "live_bursts") and (s.live_emit_duration <= 0.0 or (p != "live_bursts" and s.live_bursts < 2)):
-            layout = layout.column()
-            layout.active = False
         domain = find_live_domain(context)
         if p in ("live_width", "live_height", "live_fit_path") and domain is not None and domain.get(LIVE_TAG + "_manual_box"):
             layout = layout.column()
             layout.active = False
-        layout.prop(s, p)
+        super().draw_prop(context, layout, s, p)
     props = ("live_resolution", "live_fine_smoke", "live_width", "live_height", "live_follow", "live_follow_object", "live_fit_path", "live_closed_sides", "live_closed_top",
              "live_emit_from", "live_solid_emitter", "live_fuel", "live_burn_rate", "live_buoyancy", "live_smoke_weight", "live_drag", "live_dissipation",
              "live_vorticity", "live_vorticity_size",
-             "live_flame_vorticity", "live_shredding", "live_shred_heat", "live_shred_width", "live_shred_size", "live_cooling", "live_flame_life",
+             "live_flame_vorticity", "live_smoke_vorticity", "live_smoke_vorticity_size", "live_shredding", "live_shred_heat", "live_shred_width", "live_shred_size", "live_cooling", "live_flame_life",
              "live_smoke_amount", "live_expansion", "live_emit_duration", "live_bursts", "live_burst_gap", "live_burst_random", "live_emit_noise",
              "live_emit_noise_size", "live_emit_noise_speed", "live_sharpness", "live_limiter", "live_flow_detail")
 
@@ -4680,6 +4718,13 @@ LIVE_PROPS = dict(
                     "(like Shred Size and Turbulence Size). 1: the same swirls at any resolution. Higher: larger, lazier curls. "
                     "0: the smallest the grid holds (voxel-sized: grainy at a high resolution)"),
     live_flame_vorticity=bpy.props.FloatProperty(name="Flame Swirl", description="Extra swirls inside the flames", default=8.0, min=0.0, soft_max=30.0),
+    live_smoke_vorticity=bpy.props.FloatProperty(
+        name="Smoke Swirl", default=0.0, min=0.0, soft_max=30.0,
+        description="Swirls only in smoke that has cooled down, at their own size (Smoke Swirl Size). Keeps a fireball round and smooth "
+                    "(low Vorticity) while the smoke it leaves breaks up into a jagged, detailed cloud. 0: off"),
+    live_smoke_vorticity_size=bpy.props.FloatProperty(
+        name="Smoke Swirl Size", default=0.25, min=0.0, soft_max=2.0,
+        description="The size of the Smoke Swirl eddies, like Vorticity Size. Small: fine, jagged detail in the cooled smoke"),
     live_shredding=bpy.props.FloatProperty(name="Shredding", default=0.0, min=0.0, soft_max=20.0,
                                            description="Tears the hot gas into ragged tongues with fast, small gusts (0: off)"),
     live_shred_heat=bpy.props.FloatProperty(name="Shred From Heat", default=0.3, min=0.0, soft_max=2.0,

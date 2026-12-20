@@ -39,6 +39,7 @@ def prepare():
         if hasattr(ov, k):
             setattr(ov, k, False)
     ov.wireframe_opacity = 0.0                       # the domain's box wire (hiding the domain would hide its fire too)
+    ov.show_overlays = False                         # the rest (a light's guide line crossed the cloud); the live fire still draws
     for o in bpy.context.selected_objects:
         o.select_set(False)
     sp.show_gizmo = False

@@ -137,7 +137,7 @@ Closed at first. Its header shows `Emit For`, so you see at once whether the emi
 | Burst Random | Each burst comes a little earlier or later, and is stronger or weaker. The same every time you play. |
 
 <video style="width:100%;max-width:920px" autoplay muted loop playsinline preload="metadata" poster="video/tf_bursts_poster.jpg" src="video/tf_bursts.mp4"></video>
-*`Cook-Off`: `Emit For` 0.08 s with 7 `Bursts`, 0.6 s apart, with `Burst Random` 1: each burst comes a little earlier or later, stronger or weaker.*
+*A TNT blast: `Emit For` 0.15 s with 3 `Bursts`, 0.14 s apart, `Burst Random` 0.9 and `Expansion` 2. High `Vorticity` (15) at a small `Vorticity Size` (0.1) breaks the smoke into a jagged cloud.*
 
 #### Combustion
 
@@ -151,7 +151,7 @@ How the fuel burns.
 | Expansion | Burning gas pushes outwards, like a fireball. Use 0 for a normal fire. |
 
 <video style="width:100%;max-width:1260px" autoplay muted loop playsinline preload="metadata" poster="video/tf_expansion_poster.jpg" src="video/tf_expansion.mp4"></video>
-*`Cumulus Cloud`: a short burst of gas with `Expansion` 2 swells into billows and stays where it is.*
+*`Cumulus Cloud`: a 0.4 s burst of gas with `Expansion` 4 swells into billows and stays where it is. `Smoke Swirl` 3 breaks the cooled billows into fine detail.*
 
 #### Motion
 
@@ -164,6 +164,8 @@ How the gas moves.
 | Vorticity | Small swirls in the smoke. |
 | Flame Swirl | Extra swirls inside the flames. |
 | Vorticity Size | The size of the swirls that `Vorticity` and `Flame Swirl` strengthen, in 1/64 of the box's longest side (the same unit as `Shred Size` and `Turbulence Size`). At 1 the swirls are the same at any resolution. Higher values give larger, lazier curls. 0 uses the smallest swirls the grid holds: grainy at a high resolution. |
+| Smoke Swirl | Swirls only in smoke that has cooled down (no flame, little heat). An explosion's fireball stays round and smooth (keep `Vorticity` low), while the smoke it leaves breaks up into a jagged, detailed cloud. Clouds use it for their fine billows. 0 is off. |
+| Smoke Swirl Size | The size of the `Smoke Swirl` eddies, in the same unit as `Vorticity Size`. Small gives fine, jagged detail. |
 
 #### Shredding
 
@@ -176,6 +178,8 @@ Closed at first. Its header shows the `Shredding` strength.
 | Shred Size | The size of the gusts. Small gives fine, torn edges. |
 
 #### Smoke
+
+Its header shows `Smoke Amount`.
 
 | Setting | What it does |
 | --- | --- |

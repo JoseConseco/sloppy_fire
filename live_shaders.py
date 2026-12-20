@@ -77,6 +77,20 @@ float P(ivec3 c, float pc) {
 """ + PRESSURE_SOLID + """  return texelFetch(prs, c, 0).r;
 }"""
 
+# multigrid: a neighbour of cell c as (known value, coefficient of the cell's own pressure). Floor and solid cells: zero gradient
+# (1 x own). Outside the box: pressure 0 where the fine grid has it, half a fine voxel past the box: gd on the low sides, gdh per
+# axis on the high sides (a level whose fine size is odd ends half a cell inside its last cell there, so that wall is closer)
+MG_GHOST = """
+vec2 Qn(ivec3 c) {
+  if (c.z < 0) return vec2(0.0, 1.0);
+  if (c.x < 0 || c.y < 0) return vec2(0.0, gd);
+  if (c.x >= int(N.x)) return vec2(0.0, gdh.x);
+  if (c.y >= int(N.y)) return vec2(0.0, gdh.y);
+  if (c.z >= int(N.z)) return vec2(0.0, gdh.z);
+  if (hs > 0.5 && texelFetch(sol, c, 0).r > 0.5) return vec2(0.0, 1.0);
+  return vec2(texelFetch(prs, c, 0).r, 0.0);
+}"""
+
 SHADERS = {
     # mask <- 0
     "clear": dict(
@@ -583,14 +597,16 @@ void main(){
     ),
     # buoyancy (temperature up, smoke down), vorticity confinement (stronger in flames), push at the emitter
     "forces": dict(
-        samplers=[("vel", "FLOAT_3D"), ("scal", "FLOAT_3D"), ("crl", "FLOAT_3D"), ("mask", "FLOAT_3D"), ("emv", "FLOAT_3D")],
+        samplers=[("vel", "FLOAT_3D"), ("scal", "FLOAT_3D"), ("crl", "FLOAT_3D"), ("crl2", "FLOAT_3D"), ("mask", "FLOAT_3D"), ("emv", "FLOAT_3D")],
         images=[("dst", "RGBA32F", "WRITE")],
         consts=[("VEC3", "N"), ("FLOAT", "dt"), ("VEC4", "frc"), ("VEC4", "wind"), ("VEC4", "turb"), ("VEC4", "jet"), ("FLOAT", "attr"),
-                ("VEC4", "shred"), ("FLOAT", "push"), ("FLOAT", "st"), ("FLOAT", "h")],
+                ("VEC4", "shred"), ("VEC4", "smk"), ("FLOAT", "push"), ("FLOAT", "st"), ("FLOAT", "h")],
         src=FLOW_AT + """
 // frc = (buoyancy, smoke weight, vorticity, flame vorticity); shred = (strength, from heat, heat range, size in voxels)
 // wind = (wind xyz in voxels/s, pull per second); turb = (strength, size in voxels, time, unused); jet = (velocity xyz, on)
+// smk = (Smoke Swirl strength, its stencil in voxels, -, -): confinement from crl2, only in smoke that has cooled down
 float W(ivec3 c) { return texelFetch(crl, clamp(c, ivec3(0), ivec3(N) - 1), 0).w; }
+float W2(ivec3 c) { return texelFetch(crl2, clamp(c, ivec3(0), ivec3(N) - 1), 0).w; }
 void main(){
   ivec3 c = cell(); if (outside(c, N)) return;
   vec3 v = texelFetch(vel, c, 0).xyz;
@@ -603,6 +619,17 @@ void main(){
                   W(c + ivec3(0,0,k)) - W(c - ivec3(0,0,k))) * 0.5;
   vec3 conf = vec3(0.0);
   if (length(eta) > 1e-5) conf = cross(normalize(eta), w.xyz) * (frc.z + frc.w * min(s.w, 1.0));
+  if (smk.x > 0.0) {
+    float cool = (1.0 - smoothstep(0.05, 0.3, s.y)) * (1.0 - min(s.w, 1.0));   // cooled gas, no flame (heat < 0.05: full, > 0.3: none)
+    if (cool > 0.0) {
+      int k2 = int(smk.y);
+      vec4 w2 = texelFetch(crl2, c, 0);
+      vec3 eta2 = vec3(W2(c + ivec3(k2,0,0)) - W2(c - ivec3(k2,0,0)),
+                       W2(c + ivec3(0,k2,0)) - W2(c - ivec3(0,k2,0)),
+                       W2(c + ivec3(0,0,k2)) - W2(c - ivec3(0,0,k2))) * 0.5;
+      if (length(eta2) > 1e-5) conf += cross(normalize(eta2), w2.xyz) * smk.x * cool;
+    }
+  }
   float m = attr > 0.5 ? fmax(mask, c, h).a : fmax(mask, c, h).r;
   // turbulence: an animated noise force, only where there is gas to move
   vec3 tp = vec3(c) / max(turb.y, 1.0) + vec3(0.0, 0.0, -turb.z * 0.7);
@@ -696,34 +723,25 @@ void main(){
     "mg_smooth": dict(
         samplers=[("prs", "FLOAT_3D"), ("rhs", "FLOAT_3D"), ("sol", "FLOAT_3D")],
         images=[("dst", "R32F", "WRITE")],
-        consts=[("VEC3", "N"), ("FLOAT", "h2"), ("FLOAT", "hs"), ("FLOAT", "w"), ("FLOAT", "gd")],
-        src="""
-float Q(ivec3 c, float pc) {
-  if (c.z < 0) return pc;
-  if (outside(c, N)) return gd * pc;      // pressure 0 where the fine grid has it (half a fine voxel past the box)
-  if (hs > 0.5 && texelFetch(sol, c, 0).r > 0.5) return pc;
-  return texelFetch(prs, c, 0).r;
-}
+        consts=[("VEC3", "N"), ("FLOAT", "h2"), ("FLOAT", "hs"), ("FLOAT", "w"), ("FLOAT", "gd"), ("VEC3", "gdh")],
+        src=MG_GHOST + """
 void main(){
   ivec3 c = cell(); if (outside(c, N)) return;
   float pc = texelFetch(prs, c, 0).r;
-  float s = Q(c + ivec3(1,0,0), pc) + Q(c - ivec3(1,0,0), pc) + Q(c + ivec3(0,1,0), pc)
-          + Q(c - ivec3(0,1,0), pc) + Q(c + ivec3(0,0,1), pc) + Q(c - ivec3(0,0,1), pc);
-  imageStore(dst, c, vec4(mix(pc, (s - h2 * texelFetch(rhs, c, 0).r) / 6.0, w)));
+  // a neighbour outside the box or in a solid is pc x a coefficient: solved for here (implicitly), so a boundary that lies
+  // close to this cell's centre (a coefficient far below 0) can not make the smoothing diverge
+  vec2 s = Qn(c + ivec3(1,0,0)) + Qn(c - ivec3(1,0,0)) + Qn(c + ivec3(0,1,0))
+         + Qn(c - ivec3(0,1,0)) + Qn(c + ivec3(0,0,1)) + Qn(c - ivec3(0,0,1));
+  imageStore(dst, c, vec4(mix(pc, (s.x - h2 * texelFetch(rhs, c, 0).r) / (6.0 - s.y), w)));
 }""",
     ),
     # the residual of the fine level (what its pressure still gets wrong), averaged over each 2x2x2 block: the coarse level's rhs
     "mg_restrict": dict(
         samplers=[("prs", "FLOAT_3D"), ("rhs", "FLOAT_3D"), ("sol", "FLOAT_3D")],
         images=[("dst", "R32F", "WRITE")],
-        consts=[("VEC3", "N"), ("VEC3", "NC"), ("FLOAT", "h2"), ("FLOAT", "hs"), ("FLOAT", "gd")],
-        src="""
-float Q(ivec3 c, float pc) {
-  if (c.z < 0) return pc;
-  if (outside(c, N)) return gd * pc;      // pressure 0 where the fine grid has it (half a fine voxel past the box)
-  if (hs > 0.5 && texelFetch(sol, c, 0).r > 0.5) return pc;
-  return texelFetch(prs, c, 0).r;
-}
+        consts=[("VEC3", "N"), ("VEC3", "NC"), ("FLOAT", "h2"), ("FLOAT", "hs"), ("FLOAT", "gd"), ("VEC3", "gdh")],
+        src=MG_GHOST + """
+float Q(ivec3 c, float pc) { vec2 q = Qn(c); return q.x + q.y * pc; }
 void main(){
   ivec3 cc = cell(); if (outside(cc, NC)) return;
   float acc = 0.0;
