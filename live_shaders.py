@@ -942,7 +942,7 @@ vec3 lamps(vec3 p, vec4 T) {
 float edge(vec3 p) {
   float w = 1.0;
   if (U.misc.y > 0.0) w = smoothstep(0.0, U.misc.y, min(min(min(p.x, 1.0 - p.x), min(p.y, 1.0 - p.y)), 1.0 - p.z));
-  if (U.disp.z > 0.0) w *= smoothstep(0.0, U.disp.z, p.z);
+  if (U.disp.z > 0.0) { float b = smoothstep(0.0, U.disp.z, p.z); w *= b * b; }   // squared: clearer at the floor, the middle stays
   return w;
 }
 // ramp curve: c in -1..1 bends the ramp's input, 0 = straight, > 0 bows it up (like x^0.5), < 0 down (like x^2) - Schlick's bias

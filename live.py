@@ -2800,7 +2800,7 @@ def _edge_fade(n, e, b=0.0):
         d = np.minimum(np.minimum(side(x)[None, None, :], side(y)[None, :, None]), (1.0 - z)[:, None, None])
         w = w * smooth(np.clip(d / e, 0.0, 1.0))
     if b > 0.0:
-        w = w * smooth(np.clip(z / b, 0.0, 1.0))[:, None, None]
+        w = w * (smooth(np.clip(z / b, 0.0, 1.0)) ** 2)[:, None, None]      # squared: clearer at the floor, the middle stays
     return w
 
 
