@@ -364,6 +364,7 @@ The looks are plain files in `presets/turbo_fire/looks/<Name>.json` in your Blen
 | Shadow | The smoke shades itself from the light, so its billows look round. 0 means flat smoke with no shadows. |
 | Ambient | How much light there is inside the shadows. |
 | Edge Fade | The smoke and the fire fade out near the sides and the top of the box, so they never end in a straight edge. 0 is off. The bake keeps it. |
+| Bottom Fade | The smoke and the fire fade out towards the floor of the box. Use it when a wall of smoke or a fire that starts below the box would end in a straight line at the bottom. 0 is off. The bake keeps it. |
 | Ray Quality | How many samples each ray through the fire takes. Higher is smoother and slower. Lower it if the viewport is slow. |
 | Pixelate | Draws the fire in blocks of this many pixels, for a retro, pixel-art look. 0 is off. |
 | Light Direction | Where the key light comes from. It is used when no lamp of the scene lights the smoke. |

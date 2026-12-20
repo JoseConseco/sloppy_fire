@@ -894,7 +894,7 @@ struct TFLights {
                    // w: what to draw (0 all, 1 motion vectors, 2 flames only, 3 smoke only, 4 white smoke lit only: six-way maps)
   vec4 fx;         // x: density contrast, y: emission mask (0 off, 1 density, 2 temperature, 3 flame), z: mask amount, w: transmitted light
   vec4 tcol;       // transmitted light colour, w: seconds per frame (motion vectors)
-  vec4 disp;       // x: pixelate (pixels per block, 0 off), y: ray quality (steps per voxel / 1.67)
+  vec4 disp;       // x: pixelate (pixels per block, 0 off), y: ray quality (steps per voxel / 1.67), z: bottom fade (part of the box)
 };
 """
 # per-view values of the draw shader: in a uniform buffer, since Vulkan only guarantees 128 bytes of push constants (the two matrices)
@@ -938,11 +938,12 @@ vec3 lamps(vec3 p, vec4 T) {
   }
   return sum;
 }
-// edge fade: the smoke and fire thin out towards the sides and the top of the box (not the floor)
+// edge fade: the smoke and fire thin out towards the sides and the top of the box; bottom fade: towards its floor
 float edge(vec3 p) {
-  if (U.misc.y <= 0.0) return 1.0;
-  float d = min(min(min(p.x, 1.0 - p.x), min(p.y, 1.0 - p.y)), 1.0 - p.z);
-  return smoothstep(0.0, U.misc.y, d);
+  float w = 1.0;
+  if (U.misc.y > 0.0) w = smoothstep(0.0, U.misc.y, min(min(min(p.x, 1.0 - p.x), min(p.y, 1.0 - p.y)), 1.0 - p.z));
+  if (U.disp.z > 0.0) w *= smoothstep(0.0, U.disp.z, p.z);
+  return w;
 }
 // ramp curve: c in -1..1 bends the ramp's input, 0 = straight, > 0 bows it up (like x^0.5), < 0 down (like x^2) - Schlick's bias
 float rcurve(float x, float c) { float a = clamp(c * 0.5 + 0.5, 0.02, 0.98); return x / ((1.0 / a - 2.0) * (1.0 - x) + 1.0); }

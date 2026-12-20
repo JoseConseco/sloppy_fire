@@ -1316,7 +1316,7 @@ def _lights_ubo(key, box, lights, s, dye=False, mode=0.0, fdt=0.0, baked=False):
     d[68:72] = (s.live_density_contrast, float(MASK_MODES.index(s.live_emission_mask)), s.live_emission_mask_amount, s.live_transmit)
     d[72:75] = s.live_transmit_color
     d[75] = fdt
-    d[76:78] = (float(s.live_pixelate), s.live_ray_quality)
+    d[76:79] = (float(s.live_pixelate), s.live_ray_quality, 0.0 if baked else s.live_bottom_fade)
     ubo = _UBOS.get(key)
     if ubo is None:
         ubo = _UBOS[key] = gpu.types.GPUUniformBuf(d)
@@ -1576,7 +1576,7 @@ def _sim_hash(context):
     """A fingerprint of everything that changes the simulation (not the look): stored with the bake, compared in the panel"""
     s = context.scene.turbo_fire
     keys = (TURBOFIRE_PT_live_sim.props + TURBOFIRE_PT_live_forces.props + PARTICLE_PROPS
-            + ("live_speed", "live_substeps", "live_pressure_iterations", "live_quality", "live_edge_fade", "live_glow",
+            + ("live_speed", "live_substeps", "live_pressure_iterations", "live_quality", "live_edge_fade", "live_bottom_fade", "live_glow",
                "live_glow_strength", "live_glow_radius", "live_glow_detail") + FILTER_PROPS)
     vals = [repr(getattr(s, k, None)) for k in keys]
     vals += [repr([tuple(getattr(ps, k) for k in PARTICLE_PROPS) for ps in context.scene.turbo_fire_psystems])]
@@ -2771,15 +2771,21 @@ class TURBOFIRE_OT_live_remove(bpy.types.Operator):
 
 
 # ---------------------------------------------------------------- bake to OpenVDB (renders in Cycles and EEVEE)
-def _edge_fade(n, e):
-    """(nz, ny, nx) weights of the Edge Fade: 1 inside, 0 at the sides and the top of the box (as the viewport draws it)"""
-    if e <= 0.0:
+def _edge_fade(n, e, b=0.0):
+    """(nz, ny, nx) weights of the Edge Fade (sides and top) and the Bottom Fade (floor): 1 inside, 0 at the box (as the viewport
+    draws it)"""
+    if e <= 0.0 and b <= 0.0:
         return None
     x, y, z = ((np.arange(k, dtype=np.float32) + 0.5) / k for k in n)
-    side = lambda a: np.minimum(a, 1.0 - a)  # noqa: E731
-    d = np.minimum(np.minimum(side(x)[None, None, :], side(y)[None, :, None]), (1.0 - z)[:, None, None])
-    t = np.clip(d / e, 0.0, 1.0)
-    return t * t * (3.0 - 2.0 * t)
+    smooth = lambda t: t * t * (3.0 - 2.0 * t)  # noqa: E731
+    w = np.ones((len(z), len(y), len(x)), np.float32)
+    if e > 0.0:
+        side = lambda a: np.minimum(a, 1.0 - a)  # noqa: E731
+        d = np.minimum(np.minimum(side(x)[None, None, :], side(y)[None, :, None]), (1.0 - z)[:, None, None])
+        w = w * smooth(np.clip(d / e, 0.0, 1.0))
+    if b > 0.0:
+        w = w * smooth(np.clip(z / b, 0.0, 1.0))[:, None, None]
+    return w
 
 
 def _write_vdb(path, arr, voxel, fire_light=None, velocity=None, dye=None, offset=(0, 0, 0)):
@@ -2999,7 +3005,7 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
             return self._next(context)
         glow = read_fire_light(self.sim, _box(self.domain, self.sim), self.s) if self.s.live_glow else None
         arr = self.sim.read_scalars()
-        fade = _edge_fade(self.sim.N, self.s.live_edge_fade)
+        fade = _edge_fade(self.sim.N, self.s.live_edge_fade, self.s.live_bottom_fade)
         if fade is not None:
             arr = arr * fade[..., None]
             glow = glow * fade if glow is not None else None
@@ -3465,7 +3471,7 @@ def _update_preview(dom, sim, s):
         path = os.path.join(_preview_dir(), f"{bpy.path.clean_name(dom.name)}_{st['n']:06d}.vdb")   # a new name: no stale cache
         glow = read_fire_light(sim, _box(dom, sim), s) if s.live_glow else None
         arr, dye = sim.read_scalars(), sim.read_dye()
-        fade = _edge_fade(sim.N, s.live_edge_fade)
+        fade = _edge_fade(sim.N, s.live_edge_fade, s.live_bottom_fade)
         if fade is not None:
             arr = arr * fade[..., None]
             glow = glow * fade if glow is not None else None
@@ -4301,7 +4307,7 @@ class TURBOFIRE_PT_live_look(_LiveSub, bpy.types.Panel):
             sub.label(text="Not used (only 4): " + ", ".join(dropped), icon="INFO")
         if not used:
             col.operator(TURBOFIRE_OT_live_render_sun.bl_idname, icon="LIGHT_SUN")
-        for p in ("live_light_intensity", "live_shadow", "live_ambient", "live_edge_fade", "live_ray_quality", "live_pixelate"):
+        for p in ("live_light_intensity", "live_shadow", "live_ambient", "live_edge_fade", "live_bottom_fade", "live_ray_quality", "live_pixelate"):
             col.prop(s, p)
         sub = col.column()
         sub.active = not used
@@ -4605,6 +4611,10 @@ LIVE_PROPS = dict(
         name="Edge Fade", default=0.0, min=0.0, max=0.5, subtype="FACTOR",
         description="Smoke and fire fade out near the sides and the top of the domain, so they never end in a hard straight edge "
                     "(part of the box size). Kept in the bake"),
+    live_bottom_fade=bpy.props.FloatProperty(
+        name="Bottom Fade", default=0.0, min=0.0, max=0.5, subtype="FACTOR",
+        description="Smoke and fire fade out towards the floor of the domain (part of the box height), so a fire that starts below "
+                    "it or a wall of smoke has no hard edge at the bottom. Kept in the bake"),
     live_scene_lights=bpy.props.BoolProperty(
         name="Scene Lights", default=True,
         description=("The up to 4 strongest visible lamps of the scene light the smoke in the viewport: their colour, strength, "
