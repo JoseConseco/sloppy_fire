@@ -132,12 +132,12 @@ def build():
     for cid, src, _t in CHAPTERS:
         if src and src != "index.md":
             stub = src.replace(".md", ".html")
-            (d / stub).write_text(f'<!doctype html><meta charset="utf-8"><title>Turbo Fire docs</title>'
+            (d / stub).write_text(f'<!doctype html><meta charset="utf-8"><title>Sloppy Fire docs</title>'
                                   f'<meta http-equiv="refresh" content="0; url=./#{cid}"><link rel="canonical" href="./#{cid}">'
-                                  f'<a href="./#{cid}">Turbo Fire documentation</a>')
+                                  f'<a href="./#{cid}">Sloppy Fire documentation</a>')
     for old in ("panel.html", "tips.html"):           # pages of the retired Mantaflow mode
-        (d / old).write_text('<!doctype html><meta charset="utf-8"><title>Turbo Fire docs</title>'
-                             '<meta http-equiv="refresh" content="0; url=./"><link rel="canonical" href="./"><a href="./">Turbo Fire documentation</a>')
+        (d / old).write_text('<!doctype html><meta charset="utf-8"><title>Sloppy Fire docs</title>'
+                             '<meta http-equiv="refresh" content="0; url=./"><link rel="canonical" href="./"><a href="./">Sloppy Fire documentation</a>')
     print(f"docs: {d / 'index.html'} ({len(page) // 1024} KB, {len(chapters)} chapters)")
 
 

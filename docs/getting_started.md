@@ -9,8 +9,8 @@ Your first live fire takes four clicks.
 
 ## Steps
 
-1. Select the mesh that should burn. You can also select nothing: Turbo Fire then makes a new emitter at the 3D cursor.
-2. Open the sidebar with `N` and click the `Turbo Fire` tab.
+1. Select the mesh that should burn. You can also select nothing: Sloppy Fire then makes a new emitter at the 3D cursor.
+2. Open the sidebar with `N` and click the `Sloppy Fire` tab.
 3. Pick a `Category` and a `Preset`.
 4. Click `Live GPU Fire`. The fire burns at once, in the viewport.
 
@@ -29,4 +29,4 @@ To see every preset of the category as a picture, click the picture under `Prese
 - To render the fire, click `Bake to VDB`. See [Baking](live.md#baking).
 
 !!! note
-    The tab names in the sidebar are short (`TF`) because of another add-on. In a normal Blender, the tab says `Turbo Fire`.
+    The tab names in the sidebar are short (`TF`) because of another add-on. In a normal Blender, the tab says `Sloppy Fire`.

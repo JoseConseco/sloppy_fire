@@ -1,4 +1,4 @@
-"""Turbo Fire live solver: the presets, the looks and the particle kinds. Data only (no bpy): tests and the docs builder read it"""
+"""Sloppy Fire live solver: the presets, the looks and the particle kinds. Data only (no bpy): tests and the docs builder read it"""
 
 QUALITY = {"DRAFT": 64, "MID": 128, "HIGH": 192, "ULTRA": 256}
 

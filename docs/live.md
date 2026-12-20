@@ -7,9 +7,9 @@ The live mode simulates fire, smoke and sparks on your graphics card, right in t
 
 ## Steps
 
-1. Select the mesh that should burn. You can also select nothing: Turbo Fire then makes a new emitter at the 3D cursor that suits the preset.
-2. Open the sidebar with `N` and click the `Turbo Fire` tab. The `Live GPU Fire` panel is at the top.
-3. Pick a `Category` and a `Preset`. Click the picture under them to see all the presets of the category as pictures. There are 119 presets in seven categories: Fire, Explosions, Smoke & Steam, Jets, Magic, Clouds and Liquids. While the scene has no fire, the preset you pick is set at once. When it has one, picking a preset only shows it: click the check mark next to it (`Apply Preset`, red while the picked preset is not applied) to set it. So you can look through the presets without losing a fire you changed. With nothing selected, `Live GPU Fire` makes an emitter at the 3D cursor that suits the category: a bed for fire, a ball for explosions, a flat blob in the air for clouds, a small spout for liquids. These emitters get a black material (`Turbo Fire Emitter`), so they don't shine through the fire.
+1. Select the mesh that should burn. You can also select nothing: Sloppy Fire then makes a new emitter at the 3D cursor that suits the preset.
+2. Open the sidebar with `N` and click the `Sloppy Fire` tab. The `Live GPU Fire` panel is at the top.
+3. Pick a `Category` and a `Preset`. Click the picture under them to see all the presets of the category as pictures. There are 119 presets in seven categories: Fire, Explosions, Smoke & Steam, Jets, Magic, Clouds and Liquids. While the scene has no fire, the preset you pick is set at once. When it has one, picking a preset only shows it: click the check mark next to it (`Apply Preset`, red while the picked preset is not applied) to set it. So you can look through the presets without losing a fire you changed. With nothing selected, `Live GPU Fire` makes an emitter at the 3D cursor that suits the category: a bed for fire, a ball for explosions, a flat blob in the air for clouds, a small spout for liquids. These emitters get a black material (`Sloppy Fire Emitter`), so they don't shine through the fire.
 4. Pick the `Quality`. `Mid` is a good start. `High` and `Ultra` need a strong graphics card.
 5. Click `Live GPU Fire`. The fire starts burning at once.
 6. Change the settings in the panels below. Most settings act while the fire burns. Settings that say "Restart to apply" start the fire again.
@@ -86,7 +86,7 @@ After `Update` and `Save as New...` (and after `New Picture`) you drag a square 
 
 A preset holds every setting of the Simulation, Look and Particles panels and both colour ramps. It does not hold keyframes, and it keeps the emitter shape and the forces of the built-in preset it was made from.
 
-The presets are plain files in your Blender user scripts folder, `presets/turbo_fire/effects/<Category>/<Name>.json` with `<Name>.png`. They are kept when you update or reinstall Turbo Fire. Copy them to share a preset.
+The presets are plain files in your Blender user scripts folder, `presets/sloppy_fire/effects/<Category>/<Name>.json` with `<Name>.png`. They are kept when you update or reinstall Sloppy Fire. Copy them to share a preset.
 
 ### Simulation
 
@@ -192,7 +192,7 @@ Closed at first. Most fires never need it.
 | Sharpness | Keeps small details in flames and smoke. 0 is softer and a little faster. |
 | Limiter | How `Sharpness` is kept in bounds. `Clamp` gives crisp detail. `Revert` is smoother, with fewer specks. |
 
-The emitters can move and change shape. Turbo Fire follows armatures, shape keys and modifiers, and also edits you make while the fire burns.
+The emitters can move and change shape. Sloppy Fire follows armatures, shape keys and modifiers, and also edits you make while the fire burns.
 
 #### Each emitter's own settings
 
@@ -212,7 +212,7 @@ They work together with the Geometry Nodes attributes below: the two multiply. F
 
 #### Control the emitter with Geometry Nodes
 
-An emitter can tell Turbo Fire, point by point, how much fire it gives off, where the gas goes and what colour the smoke is.
+An emitter can tell Sloppy Fire, point by point, how much fire it gives off, where the gas goes and what colour the smoke is.
 
 <video style="width:100%;max-width:1046px" controls muted loop preload="metadata" src="video/gn_explode.mp4"></video>
 *A Geometry Nodes simulation zone blows a sphere apart. Each piece burns out while it flies, its gas leaves at the piece's speed and the blast gives one burst of sparks.*
@@ -220,12 +220,12 @@ An emitter can tell Turbo Fire, point by point, how much fire it gives off, wher
 **Sample file:** [exploding_sphere.blend](./files/exploding_sphere.blend) is the scene in this video. Open it and click `Play`. The `Exploding Emitter` modifier on `Burst Emitter` has inputs for `Delay (s)` (when the sphere blows apart), `Speed` and `Speed Up` (how fast the pieces fly out and up), `Gravity` and `Burn Time (s)` (how long a piece burns after the blast).
 
 ![The Exploding Emitter node tree in three frames](./img/gn_explode_nodes.jpg)
-*The node tree has three parts. The sphere splits into pieces, each with a start velocity. A simulation zone moves the pieces. The last part stores the Turbo Fire attributes.*
+*The node tree has three parts. The sphere splits into pieces, each with a start velocity. A simulation zone moves the pieces. The last part stores the Sloppy Fire attributes.*
 
 ![The nodes that store tf_fuel, tf_velocity and tf_particles](./img/gn_explode_attrs.jpg)
 *The last part. `tf_fuel` drops from 1.5 to 0 during `Burn Time` after the blast. `tf_velocity` is the piece's own velocity. `tf_particles` is 60 for the first 0.2 s after the blast, which gives one burst of sparks.*
 
-The quickest way: select the emitter and click `Add Emitter Attributes` in the `Emitters` box. It adds the `Turbo Fire Emitter` Geometry Nodes modifier, with an input for each attribute: `Fuel`, `Smoke`, `Heat`, `Particles`, `Velocity` (with `Use Velocity`), `Color` (with `Use Color`), `Particle Life` and `Particle Velocity` (with `Use Particle Velocity`). Plug fields into them: a noise texture, `Scene Time`, a simulation zone. You can also add the same group as a node in your own node tree (`Add > Group > Turbo Fire Emitter`).
+The quickest way: select the emitter and click `Add Emitter Attributes` in the `Emitters` box. It adds the `Sloppy Fire Emitter` Geometry Nodes modifier, with an input for each attribute: `Fuel`, `Smoke`, `Heat`, `Particles`, `Velocity` (with `Use Velocity`), `Color` (with `Use Color`), `Particle Life` and `Particle Velocity` (with `Use Particle Velocity`). Plug fields into them: a noise texture, `Scene Time`, a simulation zone. You can also add the same group as a node in your own node tree (`Add > Group > Sloppy Fire Emitter`).
 
 It stores these named attributes. You can also store them yourself with the `Store Named Attribute` node:
 
@@ -244,11 +244,11 @@ The attributes can be on the points, the faces or the face corners. A point with
 
 An attribute that changes over time, for example from `Scene Time` or a simulation zone, follows the timeline. The fire plays with the timeline (`Play With Timeline`), so a simulation zone runs in step with it. For example, a zone can blow the emitter apart and every piece keeps burning while it flies. `Restart` goes back to the first frame.
 
-A light emitter costs almost nothing. With a heavy one (hundreds of thousands of faces) most of the time goes into Blender evaluating its modifiers each frame. Turbo Fire itself reads only the faces its points sit on.
+A light emitter costs almost nothing. With a heavy one (hundreds of thousands of faces) most of the time goes into Blender evaluating its modifiers each frame. Sloppy Fire itself reads only the faces its points sit on.
 
 #### Size the box by hand
 
-Turbo Fire sizes the box from the emitters (`Domain Width` and `Domain Height`). To give it another size, select the box and drag one of the handles on its faces (red: X, green: Y, blue: Z). An X or Y handle moves both opposite sides, so the box grows around its centre; the top and the bottom move alone. The fire starts again in the new box when you let go. `Ctrl Z` undoes it. You can also go to Edit Mode, move its vertices and go back to Object Mode. `Box Handles` in the `Advanced` panel hides the handles. Turn off `Symmetric` there to move one side at a time.
+Sloppy Fire sizes the box from the emitters (`Domain Width` and `Domain Height`). To give it another size, select the box and drag one of the handles on its faces (red: X, green: Y, blue: Z). An X or Y handle moves both opposite sides, so the box grows around its centre; the top and the bottom move alone. The fire starts again in the new box when you let go. `Ctrl Z` undoes it. You can also go to Edit Mode, move its vertices and go back to Object Mode. `Box Handles` in the `Advanced` panel hides the handles. Turn off `Symmetric` there to move one side at a time.
 
 ![The handles on the faces of the selected fire box](./img/tf_handles.jpg)
 *Select the box to see its handles. Drag one to move that side of the box.*
@@ -279,7 +279,7 @@ An emitter can be a mesh, a curve, a text or a point cloud. A curve without a be
 <video style="width:100%;max-width:1280px" controls muted loop playsinline preload="metadata" poster="../media/live_flamethrower_poster.jpg" src="../media/live_flamethrower.mp4"></video>
 *The `Flamethrower` preset: a sideways `Jet`, with sparks.*
 
-**Force objects.** Click `Line`, `Eddies`, `Ring` or `Field` under `Add Force`. Turbo Fire adds an empty at the 3D cursor. Move, turn and scale it like any object. The panel shows the settings of the forces, and so does the `Turbo Fire Force` panel in the `Object` properties.
+**Force objects.** Click `Line`, `Eddies`, `Ring` or `Field` under `Add Force`. Sloppy Fire adds an empty at the 3D cursor. Move, turn and scale it like any object. The panel shows the settings of the forces, and so does the `Sloppy Fire Force` panel in the `Object` properties.
 
 | Force | What it does |
 | --- | --- |
@@ -305,7 +305,7 @@ Every field in the scene moves the fire. To choose which ones, put them in a col
 <video style="width:100%;max-width:1218px" autoplay muted loop playsinline preload="metadata" poster="video/tf_fields_poster.jpg" src="video/tf_fields.mp4"></video>
 *The same fire with no field, and with a `Wind`, a `Vortex` and a `Turbulence` field.*
 
-**Presets with their own forces.** Some presets bring forces with them: `Magic Portal`, `Standing Portal`, `Summoning Circle` and `Ring of Fire` a `Ring Force`, `Arcane Vortex` a strong `Ring Force` above its ring that rolls the flames outward and back over the top (a burning smoke ring), `Fire Tornado`, `Tornado` and `Dust Devil` a `Vortex` field and a `Line Force` up the middle that pulls the column together and lifts it to the top of the box. They are made at the first emitter and are parented to it, so they move with it. Another preset replaces them, and `Remove` deletes them with the fire. If Turbo Fire made the emitter itself, picking another preset also gives the emitter the shape that preset wants. Your own emitters are never changed. With nothing selected, these presets also make an emitter of the right shape (a ring for the portal and the ring of fire, an upright ring for `Standing Portal`, a ring floating in the air for `Arcane Vortex`, a floating ball for `Energy Orb`, a flat disc for the tornadoes, a cluster of balls for `TNT`, `Cook-Off`, `Pyroclastic Flow` and `Grain Dust Blast`, a group of puffs with a flat base for the puffy clouds, a small glowing tip for `Cigarette Smoke` and `Incense`, and a raised bowl for `Dry Ice Fog`).
+**Presets with their own forces.** Some presets bring forces with them: `Magic Portal`, `Standing Portal`, `Summoning Circle` and `Ring of Fire` a `Ring Force`, `Arcane Vortex` a strong `Ring Force` above its ring that rolls the flames outward and back over the top (a burning smoke ring), `Fire Tornado`, `Tornado` and `Dust Devil` a `Vortex` field and a `Line Force` up the middle that pulls the column together and lifts it to the top of the box. They are made at the first emitter and are parented to it, so they move with it. Another preset replaces them, and `Remove` deletes them with the fire. If Sloppy Fire made the emitter itself, picking another preset also gives the emitter the shape that preset wants. Your own emitters are never changed. With nothing selected, these presets also make an emitter of the right shape (a ring for the portal and the ring of fire, an upright ring for `Standing Portal`, a ring floating in the air for `Arcane Vortex`, a floating ball for `Energy Orb`, a flat disc for the tornadoes, a cluster of balls for `TNT`, `Cook-Off`, `Pyroclastic Flow` and `Grain Dust Blast`, a group of puffs with a flat base for the puffy clouds, a small glowing tip for `Cigarette Smoke` and `Incense`, and a raised bowl for `Dry Ice Fog`).
 
 <video style="width:100%;max-width:1280px" autoplay muted loop playsinline preload="metadata" poster="video/tf_preset_forces_poster.jpg" src="video/tf_preset_forces.mp4"></video>
 *`Fire Tornado` (a `Vortex` field and a `Line Force`) and `Magic Portal` (a `Ring Force`) with the forces they bring.*
@@ -351,7 +351,7 @@ Click the presets icon right of the look buttons to open `Manage Looks`. It work
 | `Restore All Defaults` | Deletes your versions of all built-in looks. Your own new looks stay. |
 | `Folder`, `Reload` | Opens the presets folder; reads the looks again after you copied look files into it. |
 
-The looks are plain files in `presets/turbo_fire/looks/<Name>.json` in your Blender user scripts folder. An effect preset that you save remembers its look, also your own. To take only the look of another effect preset, use [Compare / Mix](#compare-and-mix-with-a-preset).
+The looks are plain files in `presets/sloppy_fire/looks/<Name>.json` in your Blender user scripts folder. An effect preset that you save remembers its look, also your own. To take only the look of another effect preset, use [Compare / Mix](#compare-and-mix-with-a-preset).
 
 | Setting | What it does |
 | --- | --- |
@@ -366,7 +366,7 @@ The looks are plain files in `presets/turbo_fire/looks/<Name>.json` in your Blen
 | Density Range | The density that counts as fully dense. With `Density` it is the right end of the smoke ramp; in every mode it is the measure of 'thin' for `Density Contrast`. Fire smoke is thin (often below 0.1), clouds and thick smoke reach about 1. You do not have to guess it: run the fire until the smoke looks typical and click the eyedropper next to it. It sets the density that 98% of the smoke stays below. |
 | Ramp Curve | Under the smoke ramp: bends it. 0: straight. Above 0: thin (or cool) smoke moves along the ramp sooner, so the common thin smoke gets more of the ramp's colours and alpha. Below 0: only the densest (or hottest) smoke reaches the right end. It moves colours; for crisper smoke use `Density Contrast`. |
 | Smoke Color | The colour of the smoke (with `Flat`). |
-| Ramp Presets | Above each colour ramp. Click a built-in ramp (`Fire`, `Inferno`, `Cinematic`, `Blue Energy`, `Fairy Blue`, `Grey Smoke`, `Heat Smoke`) or one you saved to use it. `Save Current Ramp...` saves the ramp under a name, for every file (in `presets/turbo_fire/ramps` of your Blender user scripts folder); the same name replaces the saved ramp. `X` deletes a saved ramp. A saved ramp works for the flames and for the smoke. |
+| Ramp Presets | Above each colour ramp. Click a built-in ramp (`Fire`, `Inferno`, `Cinematic`, `Blue Energy`, `Fairy Blue`, `Grey Smoke`, `Heat Smoke`) or one you saved to use it. `Save Current Ramp...` saves the ramp under a name, for every file (in `presets/sloppy_fire/ramps` of your Blender user scripts folder); the same name replaces the saved ramp. `X` deletes a saved ramp. A saved ramp works for the flames and for the smoke. |
 | Smoke Density | How thick the smoke looks. |
 | Density Contrast | Thin smoke fades away and dense smoke stays: crisper smoke surfaces, in every `Smoke Coloring`. It changes the opacity, never the colour. Raise `Smoke Density` with it. 'Thin' is measured against `Density Range`: lower that for thin fire smoke, or the contrast hides all of it. |
 | Transmitted Light | Light that goes through thick smoke takes on the `Transmitted Colour`, like a sunset seen through smoke. |
@@ -397,7 +397,7 @@ The bake keeps the colours, in the grids `dye` and `dye_weight`. In Cycles, more
 
 #### Scene Lights
 
-With `Scene Lights` on (the default), the lamps of your scene light the smoke in the viewport. Turbo Fire uses the 4 lamps that light the fire most: a strong lamp far away can beat a weak lamp nearby. The panel lists the lamps it uses, and the ones it leaves out.
+With `Scene Lights` on (the default), the lamps of your scene light the smoke in the viewport. Sloppy Fire uses the 4 lamps that light the fire most: a strong lamp far away can beat a weak lamp nearby. The panel lists the lamps it uses, and the ones it leaves out.
 
 - **Point** lamps light the smoke from their position. The light gets weaker with distance, as in a render.
 - **Spot** lamps also have their cone and its blend.
@@ -424,9 +424,9 @@ The fire lights its own smoke from inside: the smoke near the flames turns warm 
 
 #### EEVEE Preview
 
-Turbo Fire's own renderer draws the running fire in every shading mode, lit by up to 4 lamps (see `Scene Lights`). It is fast, but it is not EEVEE.
+Sloppy Fire's own renderer draws the running fire in every shading mode, lit by up to 4 lamps (see `Scene Lights`). It is fast, but it is not EEVEE.
 
-To see the running fire close to how the render will look, turn on `EEVEE Preview` (it is off by default) and switch the 3D View to `Material Preview` or `Rendered` shading. Turbo Fire then copies the fire into a Volume object a few times a second. It has the same material as the bake, so EEVEE (or Cycles) lights it with all the lamps of your scene and it casts real shadows. In `Solid` shading nothing changes and it costs nothing.
+To see the running fire close to how the render will look, turn on `EEVEE Preview` (it is off by default) and switch the 3D View to `Material Preview` or `Rendered` shading. Sloppy Fire then copies the fire into a Volume object a few times a second. It has the same material as the bake, so EEVEE (or Cycles) lights it with all the lamps of your scene and it casts real shadows. In `Solid` shading nothing changes and it costs nothing.
 
 It is slower: each copy takes about 20 ms at `Mid` quality and 55 ms at `High`. Lower `Preview Rate` if the viewport gets slow.
 
@@ -568,7 +568,7 @@ Keyframes and modifiers also work on force objects (`Strength`, `Flow`) and on B
 - one OpenVDB file per frame, with the grids `density`, `temperature`, `flame` and `velocity`, and `fire_light` when `Inner Glow` is on,
 - one PLY file per frame for each particle system.
 
-The files go into the folder `turbo_fire_cache/<fire name>/vdb` next to the .blend file. If the .blend file is not saved yet, they go into the system's temporary folder. Save the file before you bake if you want to keep the bake.
+The files go into the folder `sloppy_fire_cache/<fire name>/vdb` next to the .blend file. If the .blend file is not saved yet, they go into the system's temporary folder. Save the file before you bake if you want to keep the bake.
 
 After the bake there are new objects:
 
@@ -585,7 +585,7 @@ Use it to skip the first frames, while the fire grows, or to bake a long scene i
 
 #### Stop and resume a bake
 
-Press `Esc` to stop a bake. The frames written so far stay, and the baked volume plays them. Turbo Fire also saves the state of the fire next to the VDB files (`resume.json` and `resume_….npz`).
+Press `Esc` to stop a bake. The frames written so far stay, and the baked volume plays them. Sloppy Fire also saves the state of the fire next to the VDB files (`resume.json` and `resume_….npz`).
 
 Then `Resume` shows next to `Bake to VDB`. Click it and the bake goes on from the frame where it stopped. The new frames join the old ones: you get one bake, the same as if it never stopped.
 

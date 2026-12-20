@@ -1,7 +1,7 @@
 """Look presets of the user: save the Look panel's settings (lighting, colours, both colour ramps) as a look of its own, or as their
 version of a built-in look, kept as files next to the effect presets:
 
-    <Blender user scripts>/presets/turbo_fire/looks/<Look Name>.json
+    <Blender user scripts>/presets/sloppy_fire/looks/<Look Name>.json
 
 Like the effect presets (preset_manager.py): a file whose "key" is a built-in look's key replaces it (Restore Default deletes the
 file), other files add looks after the built-in ones. The shipped looks are kept in live_presets._BUILTIN_LOOKS and LOOKS is
@@ -95,8 +95,8 @@ def _remove(key):
         pass
 
 
-class TURBOFIRE_OT_look_save_new(bpy.types.Operator):
-    bl_idname = "turbo_fire.look_save_new"
+class SLOPPYFIRE_OT_look_save_new(bpy.types.Operator):
+    bl_idname = "sloppy_fire.look_save_new"
     bl_label = "Save Look as New"
     bl_description = "Save the Look panel's settings (lighting, colours and both colour ramps) as a new look"
     bl_options = {"REGISTER", "INTERNAL"}
@@ -104,13 +104,13 @@ class TURBOFIRE_OT_look_save_new(bpy.types.Operator):
     description: bpy.props.StringProperty(name="Tooltip", default="")
 
     def invoke(self, context, event):
-        s = context.scene.turbo_fire
+        s = context.scene.sloppy_fire
         if self.name == "My Look" and s.live_look in LOOKS:
             self.name = LOOKS[s.live_look][0] + " 2"
         return context.window_manager.invoke_props_dialog(self, title="Save Look as New", confirm_text="Save", width=320)
 
     def execute(self, context):
-        s = context.scene.turbo_fire
+        s = context.scene.sloppy_fire
         name = self.name.strip() or "My Look"
         same = next((k for k, (_p, d) in USER.items() if k not in BUILTIN and d.get("name", "").lower() == name.lower()), None)
         try:
@@ -126,8 +126,8 @@ class TURBOFIRE_OT_look_save_new(bpy.types.Operator):
         return {"FINISHED"}
 
 
-class TURBOFIRE_OT_look_update(bpy.types.Operator):
-    bl_idname = "turbo_fire.look_update"
+class SLOPPYFIRE_OT_look_update(bpy.types.Operator):
+    bl_idname = "sloppy_fire.look_update"
     bl_label = "Update Look"
     bl_description = ("Save the Look panel's settings into the picked look. For a built-in look this saves your version of it "
                       "(Restore Default brings the original back)")
@@ -135,15 +135,15 @@ class TURBOFIRE_OT_look_update(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return context.scene.turbo_fire.live_look in LOOKS
+        return context.scene.sloppy_fire.live_look in LOOKS
 
     def invoke(self, context, event):
-        name = LOOKS[context.scene.turbo_fire.live_look][0]
+        name = LOOKS[context.scene.sloppy_fire.live_look][0]
         return context.window_manager.invoke_confirm(self, event, title=f"Update the look '{name}'?",
                                                      message="With the Look panel's settings as they are now", confirm_text="Update")
 
     def execute(self, context):
-        s = context.scene.turbo_fire
+        s = context.scene.sloppy_fire
         key = s.live_look
         name, desc = LOOKS[key][0], (USER[key][1].get("description", "") if key in USER else LOOKS[key][1])
         try:
@@ -157,40 +157,40 @@ class TURBOFIRE_OT_look_update(bpy.types.Operator):
         return {"FINISHED"}
 
 
-class TURBOFIRE_OT_look_delete(bpy.types.Operator):
-    bl_idname = "turbo_fire.look_delete"
+class SLOPPYFIRE_OT_look_delete(bpy.types.Operator):
+    bl_idname = "sloppy_fire.look_delete"
     bl_label = "Delete Look"
     bl_description = "Delete your own look (the settings stay as they are)"
     bl_options = {"REGISTER", "INTERNAL"}
 
     @classmethod
     def poll(cls, context):
-        return kind(context.scene.turbo_fire.live_look) == "own"
+        return kind(context.scene.sloppy_fire.live_look) == "own"
 
     def invoke(self, context, event):
-        name = LOOKS[context.scene.turbo_fire.live_look][0]
+        name = LOOKS[context.scene.sloppy_fire.live_look][0]
         return context.window_manager.invoke_confirm(self, event, title=f"Delete the look '{name}'?", confirm_text="Delete")
 
     def execute(self, context):
-        s = context.scene.turbo_fire
+        s = context.scene.sloppy_fire
         _remove(s.live_look)
         reload()
         _show(s, "DEFAULT")
         return {"FINISHED"}
 
 
-class TURBOFIRE_OT_look_restore_default(bpy.types.Operator):
-    bl_idname = "turbo_fire.look_restore_default"
+class SLOPPYFIRE_OT_look_restore_default(bpy.types.Operator):
+    bl_idname = "sloppy_fire.look_restore_default"
     bl_label = "Restore Default"
     bl_description = "Delete your version of this built-in look and use the original"
     bl_options = {"REGISTER", "UNDO", "INTERNAL"}
 
     @classmethod
     def poll(cls, context):
-        return kind(context.scene.turbo_fire.live_look) == "changed"
+        return kind(context.scene.sloppy_fire.live_look) == "changed"
 
     def execute(self, context):
-        s = context.scene.turbo_fire
+        s = context.scene.sloppy_fire
         key = s.live_look
         _remove(key)
         reload()
@@ -199,8 +199,8 @@ class TURBOFIRE_OT_look_restore_default(bpy.types.Operator):
         return {"FINISHED"}
 
 
-class TURBOFIRE_OT_look_restore_all(bpy.types.Operator):
-    bl_idname = "turbo_fire.look_restore_all"
+class SLOPPYFIRE_OT_look_restore_all(bpy.types.Operator):
+    bl_idname = "sloppy_fire.look_restore_all"
     bl_label = "Restore All Default Looks"
     bl_description = "Delete your versions of all built-in looks (your own new looks stay)"
     bl_options = {"REGISTER", "UNDO", "INTERNAL"}
@@ -215,7 +215,7 @@ class TURBOFIRE_OT_look_restore_all(bpy.types.Operator):
                                                      message="Your versions of them are deleted. Your own looks stay", confirm_text="Restore All")
 
     def execute(self, context):
-        s = context.scene.turbo_fire
+        s = context.scene.sloppy_fire
         cur = s.live_look
         changed = cur in USER and cur in BUILTIN
         for k in [k for k in USER if k in BUILTIN]:
@@ -227,13 +227,13 @@ class TURBOFIRE_OT_look_restore_all(bpy.types.Operator):
         return {"FINISHED"}
 
 
-class TURBOFIRE_PT_look_manager(bpy.types.Panel):
+class SLOPPYFIRE_PT_look_manager(bpy.types.Panel):
     bl_space_type = "VIEW_3D"
     bl_region_type = "HEADER"          # only shown as a popover (next to the Look buttons)
     bl_label = "Manage Looks"
 
     def draw(self, context):
-        s = context.scene.turbo_fire
+        s = context.scene.sloppy_fire
         key = s.live_look
         lay = self.layout
         lay.ui_units_x = 12
@@ -244,23 +244,23 @@ class TURBOFIRE_PT_look_manager(bpy.types.Panel):
         col.label(text={"builtin": "Built-in look", "changed": "Your version of a built-in look", "own": "Your own look"}[k])
         lay.separator()
         col = lay.column(align=True)
-        col.operator(TURBOFIRE_OT_look_update.bl_idname, text=f'Update "{name}"', icon="FILE_REFRESH")
-        col.operator(TURBOFIRE_OT_look_save_new.bl_idname, text="Save as New...", icon="ADD")
+        col.operator(SLOPPYFIRE_OT_look_update.bl_idname, text=f'Update "{name}"', icon="FILE_REFRESH")
+        col.operator(SLOPPYFIRE_OT_look_save_new.bl_idname, text="Save as New...", icon="ADD")
         if k == "changed":
-            col.operator(TURBOFIRE_OT_look_restore_default.bl_idname, icon="LOOP_BACK")
+            col.operator(SLOPPYFIRE_OT_look_restore_default.bl_idname, icon="LOOP_BACK")
         elif k == "own":
-            col.operator(TURBOFIRE_OT_look_delete.bl_idname, text="Delete", icon="TRASH")
+            col.operator(SLOPPYFIRE_OT_look_delete.bl_idname, text="Delete", icon="TRASH")
         lay.separator()
         col = lay.column(align=True)
         n = sum(k in BUILTIN for k in USER)
-        col.operator(TURBOFIRE_OT_look_restore_all.bl_idname, text=f"Restore All Defaults ({n})", icon="LOOP_BACK")
+        col.operator(SLOPPYFIRE_OT_look_restore_all.bl_idname, text=f"Restore All Defaults ({n})", icon="LOOP_BACK")
         row = col.row(align=True)
-        row.operator("turbo_fire.preset_folder", text="Folder", icon="FILE_FOLDER")
-        row.operator(TURBOFIRE_OT_look_reload.bl_idname, text="Reload", icon="FILE_REFRESH")
+        row.operator("sloppy_fire.preset_folder", text="Folder", icon="FILE_FOLDER")
+        row.operator(SLOPPYFIRE_OT_look_reload.bl_idname, text="Reload", icon="FILE_REFRESH")
 
 
-class TURBOFIRE_OT_look_reload(bpy.types.Operator):
-    bl_idname = "turbo_fire.look_reload"
+class SLOPPYFIRE_OT_look_reload(bpy.types.Operator):
+    bl_idname = "sloppy_fire.look_reload"
     bl_label = "Reload Looks"
     bl_description = "Read the looks folder again (after copying look files into it)"
     bl_options = {"REGISTER", "INTERNAL"}
@@ -270,8 +270,8 @@ class TURBOFIRE_OT_look_reload(bpy.types.Operator):
         return {"FINISHED"}
 
 
-classes = (TURBOFIRE_OT_look_save_new, TURBOFIRE_OT_look_update, TURBOFIRE_OT_look_delete, TURBOFIRE_OT_look_restore_default,
-           TURBOFIRE_OT_look_restore_all, TURBOFIRE_OT_look_reload, TURBOFIRE_PT_look_manager)
+classes = (SLOPPYFIRE_OT_look_save_new, SLOPPYFIRE_OT_look_update, SLOPPYFIRE_OT_look_delete, SLOPPYFIRE_OT_look_restore_default,
+           SLOPPYFIRE_OT_look_restore_all, SLOPPYFIRE_OT_look_reload, SLOPPYFIRE_PT_look_manager)
 
 
 def register():

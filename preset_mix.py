@@ -13,7 +13,7 @@ from . import live, preset_manager
 from .live_presets import BASE, LOOK_BASE, LOOKS, PRESETS
 
 # (id, label, settings): the Simulation panel's groups, then what they leave out, the look and the particles
-SIM_GROUPS = [(pid[7:].upper(), label, ((head,) if head else ()) + tuple(props)) for pid, label, _c, head, props in live.TURBOFIRE_PT_live_sim.GROUPS]
+SIM_GROUPS = [(pid[7:].upper(), label, ((head,) if head else ()) + tuple(props)) for pid, label, _c, head, props in live.SLOPPYFIRE_PT_live_sim.GROUPS]
 GROUPS = [(g, label) for g, label, _p in SIM_GROUPS] + [("OTHER", "Wind and Other"), ("LOOK", "Look"), ("FILTERS", "Filters"), ("PARTICLES", "Particles")]
 GROUP_OF = {k: g for g, _l, props in SIM_GROUPS for k in props}
 SKIP = {"live_resolution", "live_fine_smoke", "live_fire_size_lock", "live_fire_size", "live_follow", "live_follow_object", "live_fit_path"}   # the scene's, not a preset's
@@ -117,7 +117,7 @@ def _set(s, k, v):
 def preview(self=None, context=None):
     """Every setting = its value when the dialog opened, moved towards the preset by its group's Mix (ticked groups only)"""
     context = context or bpy.context
-    s, m, key = context.scene.turbo_fire, context.window_manager.turbo_fire_mix, _target(context)
+    s, m, key = context.scene.sloppy_fire, context.window_manager.sloppy_fire_mix, _target(context)
     if not ORIG or key is None:
         return
     vals, ramps, look = preset_values(key)
@@ -149,7 +149,7 @@ def preview(self=None, context=None):
 
 def _target(context):
     """The preset picked in the panel's list (picking it does not apply it)"""
-    key = context.scene.turbo_fire.live_preset
+    key = context.scene.sloppy_fire.live_preset
     return key if key in PRESETS else None
 
 
@@ -159,31 +159,31 @@ def _set_all(self, context):
     preview(self, context)
 
 
-class TurboFireMix(bpy.types.PropertyGroup):
+class SloppyFireMix(bpy.types.PropertyGroup):
     mix_all: bpy.props.FloatProperty(name="Mix All", default=1.0, min=0.0, max=1.0, subtype="FACTOR", update=_set_all,
                                      description="Sets the Mix of every group")
 
 
 for _g, _label in GROUPS:
-    TurboFireMix.__annotations__["on_" + _g] = bpy.props.BoolProperty(
+    SloppyFireMix.__annotations__["on_" + _g] = bpy.props.BoolProperty(
         name=_label, default=False, update=preview,
         description="Take this group (%s) from the preset, by its Mix. The fire shows it at once; untick to put the group back" % _label)
-    TurboFireMix.__annotations__["mix_" + _g] = bpy.props.FloatProperty(
+    SloppyFireMix.__annotations__["mix_" + _g] = bpy.props.FloatProperty(
         name="Mix", default=1.0, min=0.0, max=1.0, subtype="FACTOR", update=preview,
         description="How far this group goes towards the preset. Numbers and colours blend; switches, choices and "
                     "colour ramps change from 50% on")
-    TurboFireMix.__annotations__["open_" + _g] = bpy.props.BoolProperty(name="Show", default=False, description="Show the settings that differ")
+    SloppyFireMix.__annotations__["open_" + _g] = bpy.props.BoolProperty(name="Show", default=False, description="Show the settings that differ")
 
 
-class TURBOFIRE_OT_preset_mix(bpy.types.Operator):
-    bl_idname = "turbofire.preset_mix_open"
+class SLOPPYFIRE_OT_preset_mix(bpy.types.Operator):
+    bl_idname = "sloppyfire.preset_mix_open"
     bl_label = "Compare / Mix With Preset"
     bl_description = ("See which settings differ from the preset picked in the list, in groups, and mix parts of it into your "
                       "settings (only its look, say). The fire shows every change at once. OK keeps it, Cancel puts your settings back")
     bl_options = {"REGISTER", "UNDO"}
 
     def invoke(self, context, event):
-        s, m = context.scene.turbo_fire, context.window_manager.turbo_fire_mix
+        s, m = context.scene.sloppy_fire, context.window_manager.sloppy_fire_mix
         ORIG.clear()                                     # (no preview while the dialog is set up)
         EXCLUDED.clear()
         for g, _l in GROUPS:
@@ -205,7 +205,7 @@ class TURBOFIRE_OT_preset_mix(bpy.types.Operator):
         return {"FINISHED"}
 
     def cancel(self, context):                           # Esc, or a click outside: as it was
-        m = context.window_manager.turbo_fire_mix
+        m = context.window_manager.sloppy_fire_mix
         for g, _l in GROUPS:
             m["on_" + g] = False
         preview(context=context)
@@ -220,7 +220,7 @@ class TURBOFIRE_OT_preset_mix(bpy.types.Operator):
         live._redraw()
 
     def draw(self, context):
-        s, m = context.scene.turbo_fire, context.window_manager.turbo_fire_mix
+        s, m = context.scene.sloppy_fire, context.window_manager.sloppy_fire_mix
         lay = self.layout
         key = _target(context)
         if key is None:
@@ -231,10 +231,10 @@ class TURBOFIRE_OT_preset_mix(bpy.types.Operator):
         if dom is not None:                              # the fire shows the mix at once: run it from here (the panel's Play closes the dialog)
             playing = live._timeline_playing() if s.live_timeline_play else dom.name in live._PLAYING
             row = lay.row(align=True)
-            row.operator(live.TURBOFIRE_OT_live_play.bl_idname, text="Pause" if playing else "Play Preview",
+            row.operator(live.SLOPPYFIRE_OT_live_play.bl_idname, text="Pause" if playing else "Play Preview",
                          icon="PAUSE" if playing else "PLAY")
-            row.operator(live.TURBOFIRE_OT_live_step.bl_idname, text="", icon="FRAME_NEXT")
-            row.operator(live.TURBOFIRE_OT_live_reset.bl_idname, icon="FILE_REFRESH")
+            row.operator(live.SLOPPYFIRE_OT_live_step.bl_idname, text="", icon="FRAME_NEXT")
+            row.operator(live.SLOPPYFIRE_OT_live_reset.bl_idname, icon="FILE_REFRESH")
         diff = differences(s, key)
         if not diff:
             lay.label(text="Your settings are the same as this preset", icon="CHECKMARK")
@@ -268,12 +268,12 @@ class TURBOFIRE_OT_preset_mix(bpy.types.Operator):
                 sp2 = sp.split(factor=0.5, align=True)
                 sp2.label(text=_fmt(s, k, cur) if cur is not None else "yours")
                 sp2.label(text=_fmt(s, k, new), icon="FORWARD")
-                r.operator(TURBOFIRE_OT_preset_mix_skip.bl_idname, text="", icon="CHECKBOX_DEHLT" if skip else "CHECKBOX_HLT",
+                r.operator(SLOPPYFIRE_OT_preset_mix_skip.bl_idname, text="", icon="CHECKBOX_DEHLT" if skip else "CHECKBOX_HLT",
                            emboss=False).key = k
 
 
-class TURBOFIRE_OT_preset_mix_skip(bpy.types.Operator):
-    bl_idname = "turbofire.preset_mix_skip"
+class SLOPPYFIRE_OT_preset_mix_skip(bpy.types.Operator):
+    bl_idname = "sloppyfire.preset_mix_skip"
     bl_label = "Use This Setting"
     bl_description = ("Ticked: the setting comes from the preset with its group. Unticked: yours stays, whatever the group does "
                       "(e.g. take Motion without the preset's Buoyancy)")
@@ -289,17 +289,17 @@ class TURBOFIRE_OT_preset_mix_skip(bpy.types.Operator):
         return {"FINISHED"}
 
 
-classes = (TurboFireMix, TURBOFIRE_OT_preset_mix_skip, TURBOFIRE_OT_preset_mix)
+classes = (SloppyFireMix, SLOPPYFIRE_OT_preset_mix_skip, SLOPPYFIRE_OT_preset_mix)
 
 
 def register():
     for c in classes:
         bpy.utils.register_class(c)
-    bpy.types.WindowManager.turbo_fire_mix = bpy.props.PointerProperty(type=TurboFireMix)
+    bpy.types.WindowManager.sloppy_fire_mix = bpy.props.PointerProperty(type=SloppyFireMix)
 
 
 def unregister():
-    del bpy.types.WindowManager.turbo_fire_mix
+    del bpy.types.WindowManager.sloppy_fire_mix
     for c in reversed(classes):
         bpy.utils.unregister_class(c)
     ORIG.clear()

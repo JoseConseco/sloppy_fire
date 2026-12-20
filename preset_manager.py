@@ -1,6 +1,6 @@
 """Preset manager: the user's own effect presets and their changed built-ins, kept as files that survive add-on updates.
 
-    <Blender user scripts>/presets/turbo_fire/
+    <Blender user scripts>/presets/sloppy_fire/
         effects/<Category>/<Preset Name>.json   the settings (+ <Preset Name>.png, the picture in the preset gallery)
         ramps/<Ramp Name>.json                  colour ramp presets (live.py)
 
@@ -62,7 +62,7 @@ def _ramp_data(r):
 
 
 def capture(s):
-    """The scene's current Turbo Fire settings as a preset file's content (without name / category / key)"""
+    """The scene's current Sloppy Fire settings as a preset file's content (without name / category / key)"""
     props = s.bl_rna.properties
     sim, look = {}, {}
     for k in preset_keys():
@@ -168,7 +168,7 @@ def _remove_files(path):
 # ---------------------------------------------------------------- the picture: drag a square over the viewport
 def _shot(path, win, rect):
     """Screenshot of the window, cropped to rect (x0, y0, side: window pixels from the bottom left), saved as a THUMB px PNG"""
-    tmp = os.path.join(bpy.app.tempdir or "/tmp", "turbo_fire_thumb.png")
+    tmp = os.path.join(bpy.app.tempdir or "/tmp", "sloppy_fire_thumb.png")
     with bpy.context.temp_override(window=win, screen=win.screen):
         bpy.ops.screen.screenshot(filepath=tmp, check_existing=False)
     img = bpy.data.images.load(tmp, check_existing=False)
@@ -182,7 +182,7 @@ def _shot(path, win, rect):
         side = max(8, min(int(side), w - x0, h - y0))
         crop = np.ascontiguousarray(px[y0:y0 + side, x0:x0 + side])
         crop[..., 3] = 1.0
-        out = bpy.data.images.new("turbo_fire_thumb", side, side)
+        out = bpy.data.images.new("sloppy_fire_thumb", side, side)
         try:
             out.pixels.foreach_set(crop.ravel())
             if side != THUMB:
@@ -200,8 +200,8 @@ def _shot(path, win, rect):
             pass
 
 
-class TURBOFIRE_OT_preset_picture(bpy.types.Operator):
-    bl_idname = "turbo_fire.preset_picture"
+class SLOPPYFIRE_OT_preset_picture(bpy.types.Operator):
+    bl_idname = "sloppy_fire.preset_picture"
     bl_label = "Take Preset Picture"
     bl_description = ("Drag a square over the viewport: that part of the screen becomes the preset's picture in the gallery. "
                       "Esc or right click: keep the old picture")
@@ -215,11 +215,11 @@ class TURBOFIRE_OT_preset_picture(bpy.types.Operator):
         return context.window is not None
 
     def execute(self, context):                          # the dialog's OK: now the square
-        bpy.ops.turbo_fire.preset_picture("INVOKE_DEFAULT", key=self.key)
+        bpy.ops.sloppy_fire.preset_picture("INVOKE_DEFAULT", key=self.key)
         return {"FINISHED"}
 
     def invoke(self, context, event):
-        key = self.key or context.scene.turbo_fire.live_preset
+        key = self.key or context.scene.sloppy_fire.live_preset
         if key not in USER:
             self.report({"WARNING"}, "Only your own presets (and your versions of built-ins) can get a new picture: save it first")
             return {"CANCELLED"}
@@ -306,7 +306,7 @@ class TURBOFIRE_OT_preset_picture(bpy.types.Operator):
                     live._PRESET_ITEMS.clear()
                     live._redraw()
                 except Exception as e:                     # noqa: BLE001 - never leave a timer raising
-                    print("Turbo Fire: preset picture failed:", e)
+                    print("Sloppy Fire: preset picture failed:", e)
                 return None
             bpy.app.timers.register(later, first_interval=0.25)
             return {"FINISHED"}
@@ -319,14 +319,14 @@ class TURBOFIRE_OT_preset_picture(bpy.types.Operator):
 def _picture(context, key):
     """Start the picture step after a save (the user may skip it with Esc)"""
     try:
-        bpy.ops.turbo_fire.preset_picture("INVOKE_DEFAULT", key=key)
+        bpy.ops.sloppy_fire.preset_picture("INVOKE_DEFAULT", key=key)
     except RuntimeError:
         pass
 
 
 # ---------------------------------------------------------------- operators
-class TURBOFIRE_OT_preset_save_new(bpy.types.Operator):
-    bl_idname = "turbo_fire.preset_save_new"
+class SLOPPYFIRE_OT_preset_save_new(bpy.types.Operator):
+    bl_idname = "sloppy_fire.preset_save_new"
     bl_label = "Save as New Preset"
     bl_description = ("Save the current settings as a new preset, for every file (in your Blender user folder, kept across updates). "
                       "Then drag a square over the viewport for its picture. The name of a built-in preset of that category saves "
@@ -339,14 +339,14 @@ class TURBOFIRE_OT_preset_save_new(bpy.types.Operator):
                                     description="After saving, drag a square over the viewport for the preset's picture")
 
     def invoke(self, context, event):
-        s = context.scene.turbo_fire
+        s = context.scene.sloppy_fire
         self.category = s.live_preset_category
         if self.name == "My Preset" and s.live_preset in PRESETS:
             self.name = PRESETS[s.live_preset][1] + " 2"
         return context.window_manager.invoke_props_dialog(self, confirm_text="Save", width=320)
 
     def execute(self, context):
-        s = context.scene.turbo_fire
+        s = context.scene.sloppy_fire
         name = self.name.strip()
         if not name:
             return {"CANCELLED"}
@@ -365,8 +365,8 @@ class TURBOFIRE_OT_preset_save_new(bpy.types.Operator):
         return {"FINISHED"}
 
 
-class TURBOFIRE_OT_preset_update(bpy.types.Operator):
-    bl_idname = "turbo_fire.preset_update"
+class SLOPPYFIRE_OT_preset_update(bpy.types.Operator):
+    bl_idname = "sloppy_fire.preset_update"
     bl_label = "Update Preset"
     bl_description = ("Save the current settings into the current preset, for every file. For a built-in preset this saves your "
                       "version of it (Restore Default brings the original back). Then drag a square for its picture")
@@ -376,15 +376,15 @@ class TURBOFIRE_OT_preset_update(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return live.used_preset(context.scene.turbo_fire) in PRESETS
+        return live.used_preset(context.scene.sloppy_fire) in PRESETS
 
     def invoke(self, context, event):
-        name = PRESETS[live.used_preset(context.scene.turbo_fire)][1]
+        name = PRESETS[live.used_preset(context.scene.sloppy_fire)][1]
         return context.window_manager.invoke_props_dialog(self, title=f"Update '{name}' with the current settings?",
                                                           confirm_text="Update", width=340)
 
     def execute(self, context):
-        s = context.scene.turbo_fire
+        s = context.scene.sloppy_fire
         key = live.used_preset(s)                          # the preset the settings came from, not only the one browsed
         cat, name, desc, _o = PRESETS[key]
         if key in USER:
@@ -401,22 +401,22 @@ class TURBOFIRE_OT_preset_update(bpy.types.Operator):
         return {"FINISHED"}
 
 
-class TURBOFIRE_OT_preset_delete(bpy.types.Operator):
-    bl_idname = "turbo_fire.preset_delete"
+class SLOPPYFIRE_OT_preset_delete(bpy.types.Operator):
+    bl_idname = "sloppy_fire.preset_delete"
     bl_label = "Delete Preset"
     bl_description = "Delete your own preset and its picture (for every file). The current settings stay as they are"
     bl_options = {"REGISTER", "INTERNAL"}
 
     @classmethod
     def poll(cls, context):
-        return kind(context.scene.turbo_fire.live_preset) == "own"
+        return kind(context.scene.sloppy_fire.live_preset) == "own"
 
     def invoke(self, context, event):
-        name = PRESETS[context.scene.turbo_fire.live_preset][1]
+        name = PRESETS[context.scene.sloppy_fire.live_preset][1]
         return context.window_manager.invoke_confirm(self, event, title=f"Delete preset '{name}'?", confirm_text="Delete")
 
     def execute(self, context):
-        s = context.scene.turbo_fire
+        s = context.scene.sloppy_fire
         key, cat = s.live_preset, PRESETS[s.live_preset][0]
         _remove_files(USER[key][0])
         reload()
@@ -424,23 +424,23 @@ class TURBOFIRE_OT_preset_delete(bpy.types.Operator):
         return {"FINISHED"}
 
 
-class TURBOFIRE_OT_preset_restore_default(bpy.types.Operator):
-    bl_idname = "turbo_fire.preset_restore_default"
+class SLOPPYFIRE_OT_preset_restore_default(bpy.types.Operator):
+    bl_idname = "sloppy_fire.preset_restore_default"
     bl_label = "Restore Default"
     bl_description = "Delete your version of this built-in preset (and its picture) and load the original settings"
     bl_options = {"REGISTER", "UNDO", "INTERNAL"}
 
     @classmethod
     def poll(cls, context):
-        return kind(context.scene.turbo_fire.live_preset) == "changed"
+        return kind(context.scene.sloppy_fire.live_preset) == "changed"
 
     def invoke(self, context, event):
-        name = PRESETS[context.scene.turbo_fire.live_preset][1]
+        name = PRESETS[context.scene.sloppy_fire.live_preset][1]
         return context.window_manager.invoke_confirm(self, event, title=f"Restore the original '{name}'?",
                                                      message="Your version of it is deleted", confirm_text="Restore")
 
     def execute(self, context):
-        s = context.scene.turbo_fire
+        s = context.scene.sloppy_fire
         key = s.live_preset
         _remove_files(USER[key][0])
         reload()
@@ -449,8 +449,8 @@ class TURBOFIRE_OT_preset_restore_default(bpy.types.Operator):
         return {"FINISHED"}
 
 
-class TURBOFIRE_OT_preset_restore_all(bpy.types.Operator):
-    bl_idname = "turbo_fire.preset_restore_all"
+class SLOPPYFIRE_OT_preset_restore_all(bpy.types.Operator):
+    bl_idname = "sloppy_fire.preset_restore_all"
     bl_label = "Restore All Defaults"
     bl_description = "Delete your versions of all built-in presets (your own new presets stay)"
     bl_options = {"REGISTER", "UNDO", "INTERNAL"}
@@ -466,7 +466,7 @@ class TURBOFIRE_OT_preset_restore_all(bpy.types.Operator):
                                                      confirm_text="Restore All")
 
     def execute(self, context):
-        s = context.scene.turbo_fire
+        s = context.scene.sloppy_fire
         cur = s.live_preset
         changed = cur in USER and cur in BUILTIN
         for k in [k for k in USER if k in BUILTIN]:
@@ -477,8 +477,8 @@ class TURBOFIRE_OT_preset_restore_all(bpy.types.Operator):
         return {"FINISHED"}
 
 
-class TURBOFIRE_OT_preset_folder(bpy.types.Operator):
-    bl_idname = "turbo_fire.preset_folder"
+class SLOPPYFIRE_OT_preset_folder(bpy.types.Operator):
+    bl_idname = "sloppy_fire.preset_folder"
     bl_label = "Open Presets Folder"
     bl_description = "Open the folder with your presets (copy files from here to share them; Reload after adding some)"
     bl_options = {"REGISTER", "INTERNAL"}
@@ -488,8 +488,8 @@ class TURBOFIRE_OT_preset_folder(bpy.types.Operator):
         return {"FINISHED"}
 
 
-class TURBOFIRE_OT_preset_reload(bpy.types.Operator):
-    bl_idname = "turbo_fire.preset_reload"
+class SLOPPYFIRE_OT_preset_reload(bpy.types.Operator):
+    bl_idname = "sloppy_fire.preset_reload"
     bl_label = "Reload Presets"
     bl_description = "Read the presets folder again (after copying preset files into it)"
     bl_options = {"REGISTER", "INTERNAL"}
@@ -500,13 +500,13 @@ class TURBOFIRE_OT_preset_reload(bpy.types.Operator):
         return {"FINISHED"}
 
 
-class TURBOFIRE_PT_preset_manager(bpy.types.Panel):
+class SLOPPYFIRE_PT_preset_manager(bpy.types.Panel):
     bl_space_type = "VIEW_3D"
     bl_region_type = "HEADER"          # only shown as a popover (next to the Preset list)
     bl_label = "Manage Presets"
 
     def draw(self, context):
-        s = context.scene.turbo_fire
+        s = context.scene.sloppy_fire
         key = live.used_preset(s)
         lay = self.layout
         lay.ui_units_x = 13
@@ -518,28 +518,28 @@ class TURBOFIRE_PT_preset_manager(bpy.types.Panel):
                         "own": "Your own preset"}[k], icon={"builtin": "BLANK1", "changed": "MODIFIER", "own": "USER"}[k])
         lay.separator()
         col = lay.column(align=True)
-        col.operator(TURBOFIRE_OT_preset_update.bl_idname, text=f'Update "{name}"', icon="FILE_REFRESH")
-        col.operator(TURBOFIRE_OT_preset_save_new.bl_idname, text="Save as New...", icon="ADD")
+        col.operator(SLOPPYFIRE_OT_preset_update.bl_idname, text=f'Update "{name}"', icon="FILE_REFRESH")
+        col.operator(SLOPPYFIRE_OT_preset_save_new.bl_idname, text="Save as New...", icon="ADD")
         row = col.row(align=True)
         row.enabled = k != "builtin"
-        op = row.operator(TURBOFIRE_OT_preset_picture.bl_idname, text="New Picture", icon="IMAGE_DATA")
+        op = row.operator(SLOPPYFIRE_OT_preset_picture.bl_idname, text="New Picture", icon="IMAGE_DATA")
         op.key, op.ask = key, True
         if k == "changed":
-            col.operator(TURBOFIRE_OT_preset_restore_default.bl_idname, icon="LOOP_BACK")
+            col.operator(SLOPPYFIRE_OT_preset_restore_default.bl_idname, icon="LOOP_BACK")
         elif k == "own":
-            col.operator(TURBOFIRE_OT_preset_delete.bl_idname, text="Delete", icon="TRASH")
+            col.operator(SLOPPYFIRE_OT_preset_delete.bl_idname, text="Delete", icon="TRASH")
         lay.separator()
         col = lay.column(align=True)
         n = sum(k in BUILTIN for k in USER)
-        col.operator(TURBOFIRE_OT_preset_restore_all.bl_idname, text=f"Restore All Defaults ({n})", icon="LOOP_BACK")
+        col.operator(SLOPPYFIRE_OT_preset_restore_all.bl_idname, text=f"Restore All Defaults ({n})", icon="LOOP_BACK")
         row = col.row(align=True)
-        row.operator(TURBOFIRE_OT_preset_folder.bl_idname, text="Folder", icon="FILE_FOLDER")
-        row.operator(TURBOFIRE_OT_preset_reload.bl_idname, text="Reload", icon="FILE_REFRESH")
+        row.operator(SLOPPYFIRE_OT_preset_folder.bl_idname, text="Folder", icon="FILE_FOLDER")
+        row.operator(SLOPPYFIRE_OT_preset_reload.bl_idname, text="Reload", icon="FILE_REFRESH")
 
 
 # ---------------------------------------------------------------- snapshot: a quick A / B of the settings, kept in the scene
-SNAP = "turbo_fire_snapshot"           # scene id-property: the other version's settings (JSON)
-SNAP_SHOWN = "turbo_fire_snapshot_shown"   # True while the snapshot is what the panels show (yours waits in SNAP)
+SNAP = "sloppy_fire_snapshot"           # scene id-property: the other version's settings (JSON)
+SNAP_SHOWN = "sloppy_fire_snapshot_shown"   # True while the snapshot is what the panels show (yours waits in SNAP)
 
 
 def _snap_data(s):
@@ -579,8 +579,8 @@ def _snap_restore(s, data):
     live._redraw()
 
 
-class TURBOFIRE_OT_snapshot_save(bpy.types.Operator):
-    bl_idname = "turbo_fire.snapshot_save"
+class SLOPPYFIRE_OT_snapshot_save(bpy.types.Operator):
+    bl_idname = "sloppy_fire.snapshot_save"
     bl_label = "Save Snapshot"
     bl_description = ("Keep the current settings as a snapshot (in this .blend), then go on changing them. Compare switches "
                       "between your settings and the snapshot")
@@ -594,14 +594,14 @@ class TURBOFIRE_OT_snapshot_save(bpy.types.Operator):
         return True
 
     def execute(self, context):
-        context.scene[SNAP] = json.dumps(_snap_data(context.scene.turbo_fire))
+        context.scene[SNAP] = json.dumps(_snap_data(context.scene.sloppy_fire))
         context.scene[SNAP_SHOWN] = False
         self.report({"INFO"}, "Snapshot saved")
         return {"FINISHED"}
 
 
-class TURBOFIRE_OT_snapshot_swap(bpy.types.Operator):
-    bl_idname = "turbo_fire.snapshot_swap"
+class SLOPPYFIRE_OT_snapshot_swap(bpy.types.Operator):
+    bl_idname = "sloppy_fire.snapshot_swap"
     bl_label = "Compare With Snapshot"
     bl_description = "Switch between your settings and the snapshot (click again to switch back). The fire goes on burning"
     bl_options = {"REGISTER", "UNDO", "INTERNAL"}
@@ -611,7 +611,7 @@ class TURBOFIRE_OT_snapshot_swap(bpy.types.Operator):
         return bool(context.scene.get(SNAP))
 
     def execute(self, context):
-        sc, s = context.scene, context.scene.turbo_fire
+        sc, s = context.scene, context.scene.sloppy_fire
         try:
             other = json.loads(sc[SNAP])
         except (ValueError, TypeError):
@@ -622,8 +622,8 @@ class TURBOFIRE_OT_snapshot_swap(bpy.types.Operator):
         return {"FINISHED"}
 
 
-class TURBOFIRE_OT_snapshot_clear(bpy.types.Operator):
-    bl_idname = "turbo_fire.snapshot_clear"
+class SLOPPYFIRE_OT_snapshot_clear(bpy.types.Operator):
+    bl_idname = "sloppy_fire.snapshot_clear"
     bl_label = "Delete Snapshot"
     bl_description = "Forget the snapshot. The settings shown now stay"
     bl_options = {"REGISTER", "UNDO", "INTERNAL"}
@@ -644,19 +644,19 @@ def draw_snapshot(layout, context):
     sc = context.scene
     row = layout.row(align=True)
     if not sc.get(SNAP):
-        row.operator(TURBOFIRE_OT_snapshot_save.bl_idname, text="Save Snapshot", icon="IMAGE_REFERENCE")
+        row.operator(SLOPPYFIRE_OT_snapshot_save.bl_idname, text="Save Snapshot", icon="IMAGE_REFERENCE")
         return
     shown = bool(sc.get(SNAP_SHOWN))
-    row.operator(TURBOFIRE_OT_snapshot_save.bl_idname, text="", icon="IMAGE_REFERENCE")
+    row.operator(SLOPPYFIRE_OT_snapshot_save.bl_idname, text="", icon="IMAGE_REFERENCE")
     sub = row.row(align=True)
     sub.alert = shown
-    sub.operator(TURBOFIRE_OT_snapshot_swap.bl_idname, text="Showing: Snapshot" if shown else "Showing: Yours", icon="ARROW_LEFTRIGHT")
-    row.operator(TURBOFIRE_OT_snapshot_clear.bl_idname, text="", icon="X")
+    sub.operator(SLOPPYFIRE_OT_snapshot_swap.bl_idname, text="Showing: Snapshot" if shown else "Showing: Yours", icon="ARROW_LEFTRIGHT")
+    row.operator(SLOPPYFIRE_OT_snapshot_clear.bl_idname, text="", icon="X")
 
 
-classes = (TURBOFIRE_OT_snapshot_save, TURBOFIRE_OT_snapshot_swap, TURBOFIRE_OT_snapshot_clear, TURBOFIRE_OT_preset_picture, TURBOFIRE_OT_preset_save_new, TURBOFIRE_OT_preset_update, TURBOFIRE_OT_preset_delete,
-           TURBOFIRE_OT_preset_restore_default, TURBOFIRE_OT_preset_restore_all, TURBOFIRE_OT_preset_folder, TURBOFIRE_OT_preset_reload,
-           TURBOFIRE_PT_preset_manager)
+classes = (SLOPPYFIRE_OT_snapshot_save, SLOPPYFIRE_OT_snapshot_swap, SLOPPYFIRE_OT_snapshot_clear, SLOPPYFIRE_OT_preset_picture, SLOPPYFIRE_OT_preset_save_new, SLOPPYFIRE_OT_preset_update, SLOPPYFIRE_OT_preset_delete,
+           SLOPPYFIRE_OT_preset_restore_default, SLOPPYFIRE_OT_preset_restore_all, SLOPPYFIRE_OT_preset_folder, SLOPPYFIRE_OT_preset_reload,
+           SLOPPYFIRE_PT_preset_manager)
 
 
 def register():

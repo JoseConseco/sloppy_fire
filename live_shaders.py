@@ -1,4 +1,4 @@
-"""Turbo Fire live solver: the GLSL sources (compute passes, viewport drawing, particles) and how they are compiled"""
+"""Sloppy Fire live solver: the GLSL sources (compute passes, viewport drawing, particles) and how they are compiled"""
 
 import re
 

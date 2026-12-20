@@ -1,4 +1,4 @@
-#  Turbo Fire - sprite sheet / flipbook export of the live GPU fire, for game engines
+#  Sloppy Fire - sprite sheet / flipbook export of the live GPU fire, for game engines
 #  (c) 2026 Bartosz Styperek
 #
 # ##### BEGIN GPL LICENSE BLOCK #####
@@ -254,8 +254,8 @@ def _save(path, px, fmt, colour, scene):
         bpy.data.images.remove(img)
 
 
-class TURBOFIRE_OT_sprite_export(bpy.types.Operator):
-    bl_idname = "turbo_fire.sprite_export"
+class SLOPPYFIRE_OT_sprite_export(bpy.types.Operator):
+    bl_idname = "sloppy_fire.sprite_export"
     bl_label = "Export Sprites"
     bl_description = ("Run the live fire again from the start and save its frames as a sprite sheet (or an image sequence) "
                       "for game engines, with the chosen passes")
@@ -267,7 +267,7 @@ class TURBOFIRE_OT_sprite_export(bpy.types.Operator):
 
     def execute(self, context):
         scene = context.scene
-        s = scene.turbo_fire
+        s = scene.sloppy_fire
         dom = live.find_live_domain(context)
         live._PLAYING.discard(dom.name)
         vol = None
@@ -481,13 +481,13 @@ class TURBOFIRE_OT_sprite_export(bpy.types.Operator):
         return {"FINISHED"}
 
 
-class TURBOFIRE_OT_sprite_folder(bpy.types.Operator):
-    bl_idname = "turbo_fire.sprite_folder"
+class SLOPPYFIRE_OT_sprite_folder(bpy.types.Operator):
+    bl_idname = "sloppy_fire.sprite_folder"
     bl_label = "Open Folder"
     bl_description = "Open the folder with the exported sprites"
 
     def execute(self, context):
-        folder = context.scene.turbo_fire.get("sprite_last_folder") or bpy.path.abspath(context.scene.turbo_fire.sprite_folder)
+        folder = context.scene.sloppy_fire.get("sprite_last_folder") or bpy.path.abspath(context.scene.sloppy_fire.sprite_folder)
         if not folder or not os.path.isdir(folder):
             self.report({"ERROR"}, "Nothing exported yet")
             return {"CANCELLED"}
@@ -495,14 +495,14 @@ class TURBOFIRE_OT_sprite_folder(bpy.types.Operator):
         return {"FINISHED"}
 
 
-class TURBOFIRE_OT_sprite_plane(bpy.types.Operator):
-    bl_idname = "turbo_fire.sprite_plane"
+class SLOPPYFIRE_OT_sprite_plane(bpy.types.Operator):
+    bl_idname = "sloppy_fire.sprite_plane"
     bl_label = "Flipbook Plane"
     bl_description = "Add a plane at the 3D cursor that plays the last exported sheet (Full Image) with the timeline"
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
-        s = context.scene.turbo_fire
+        s = context.scene.sloppy_fire
         path = s.get("sprite_last_sheet", "")
         if not path or not os.path.isfile(path):
             self.report({"ERROR"}, "Export a sheet with the Full Image pass first")
@@ -516,11 +516,11 @@ class TURBOFIRE_OT_sprite_plane(bpy.types.Operator):
         return {"FINISHED"}
 
 
-class TURBOFIRE_PT_live_sprites(live._LiveSub, bpy.types.Panel):
+class SLOPPYFIRE_PT_live_sprites(live._LiveSub, bpy.types.Panel):
     bl_label = "Sprite Export"
 
     def draw(self, context):
-        s = context.scene.turbo_fire
+        s = context.scene.sloppy_fire
         layout = self.layout
         layout.use_property_split = True
         layout.use_property_decorate = False
@@ -552,12 +552,12 @@ class TURBOFIRE_PT_live_sprites(live._LiveSub, bpy.types.Panel):
         col.label(text=f"{n} frames, sheet {s.sprite_columns * s.sprite_cell} x {s.sprite_rows * s.sprite_cell} px"
                   if s.sprite_layout == "SHEET" else f"{n} images of {s.sprite_cell} px", icon="INFO")
         row = layout.row(align=True)
-        row.operator(TURBOFIRE_OT_sprite_export.bl_idname, icon="RENDER_ANIMATION")
-        row.operator(TURBOFIRE_OT_sprite_folder.bl_idname, text="", icon="FILE_FOLDER")
-        row.operator(TURBOFIRE_OT_sprite_plane.bl_idname, text="", icon="MESH_PLANE")
+        row.operator(SLOPPYFIRE_OT_sprite_export.bl_idname, icon="RENDER_ANIMATION")
+        row.operator(SLOPPYFIRE_OT_sprite_folder.bl_idname, text="", icon="FILE_FOLDER")
+        row.operator(SLOPPYFIRE_OT_sprite_plane.bl_idname, text="", icon="MESH_PLANE")
 
 
-classes = (TURBOFIRE_OT_sprite_export, TURBOFIRE_OT_sprite_folder, TURBOFIRE_OT_sprite_plane, TURBOFIRE_PT_live_sprites)
+classes = (SLOPPYFIRE_OT_sprite_export, SLOPPYFIRE_OT_sprite_folder, SLOPPYFIRE_OT_sprite_plane, SLOPPYFIRE_PT_live_sprites)
 
 
 def register():

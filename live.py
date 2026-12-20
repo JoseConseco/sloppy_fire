@@ -25,7 +25,7 @@ from mathutils import Matrix, Vector
 from .live_shaders import (GROUP, PCOUNT, DEPTH_ZERO_TO_ONE, SHADERS, VIEW_FIELDS, _SHADER_CACHE, _VARIANTS, shader_for, shaders)  # noqa: F401 (SHADERS: for tools)
 from .live_presets import (QUALITY, BASE, LOOK_BASE, LOOKS, CATEGORIES, PRESETS, PARTICLE_KINDS, PARTICLE_GLOWS)
 
-LIVE_TAG = "turbo_fire_live"  # custom property on a live domain object
+LIVE_TAG = "sloppy_fire_live"  # custom property on a live domain object
 
 SIMS = {}  # domain object name -> LiveSim
 _DRAW_HANDLE = None
@@ -323,7 +323,7 @@ def _box_check():
     if time.monotonic() - _BOX_EDIT_T[0] < 0.25:                 # still dragging: wait (a new grid on every mouse move is slow)
         return 0.1
     try:
-        s = bpy.context.scene.turbo_fire
+        s = bpy.context.scene.sloppy_fire
         for name, sim in list(SIMS.items()):
             dom = bpy.data.objects.get(name)
             if dom is None or dom.mode == "EDIT" or isinstance(sim, _BakedView):
@@ -340,7 +340,7 @@ def _box_check():
                 with bpy.context.temp_override(window=win):
                     bpy.ops.ed.undo_push(message="Move Fire Box Side")
     except Exception as e:                                       # never let a timer raise
-        print("Turbo Fire box check:", e)
+        print("Sloppy Fire box check:", e)
     return None
 
 
@@ -383,7 +383,7 @@ def _emit_mods(names, frame):
     frames), or None while every emitter is at the defaults: then the plain emitter path is used, as before"""
     rows, plain = [], True
     for n in names:
-        e = getattr(bpy.data.objects.get(n), "turbo_fire_emitter", None)
+        e = getattr(bpy.data.objects.get(n), "sloppy_fire_emitter", None)
         if e is None:
             rows.append(_EMIT_DEFAULT)
             continue
@@ -661,7 +661,7 @@ class LiveSim:
 
     def _ext_forces(self, s, dt):
         """Force objects of the scene (Line Force, Eddies, Vector Field) -> one pass: vel -> vel2. False: none"""
-        objs = [o for o in bpy.context.scene.objects if o.type == "EMPTY" and o.turbo_fire_force.kind != "NONE" and o.visible_get()]
+        objs = [o for o in bpy.context.scene.objects if o.type == "EMPTY" and o.sloppy_fire_force.kind != "NONE" and o.visible_get()]
         bfields = [o for o in _field_objects(bpy.context.scene) if o.visible_get()][:8]
         if not objs and not bfields:
             return False
@@ -677,7 +677,7 @@ class LiveSim:
         rings = []
         field = None
         for o in objs:
-            f = o.turbo_fire_force
+            f = o.sloppy_fire_force
             m = o.matrix_world
             if f.kind == "LINE" and nl < 8:
                 half = m.to_3x3() @ Vector((0.0, 0.0, o.empty_display_size))
@@ -807,8 +807,8 @@ class LiveSim:
         out, any_dye = [], False
         for name in self.emitter_names:
             o = bpy.data.objects.get(name)
-            if o is not None and o.turbo_fire_dye:
-                out.append((*o.turbo_fire_dye_color, 2.0))
+            if o is not None and o.sloppy_fire_dye:
+                out.append((*o.sloppy_fire_dye_color, 2.0))
                 any_dye = True
             else:
                 out.append((0.0, 0.0, 0.0, 1.0))
@@ -1345,7 +1345,7 @@ def _box_batch(sh):
     return _BOX
 
 
-RAMP_GROUP = "TurboFire Ramps"
+RAMP_GROUP = "SloppyFire Ramps"
 FLAME_RAMP = [(0.0, (0.0, 0.0, 0.0, 0.0)), (0.25, (0.5, 0.04, 0.0, 1.0)), (0.55, (1.0, 0.3, 0.02, 1.0)),
               (0.85, (1.0, 0.65, 0.15, 1.0)), (1.0, (1.0, 0.92, 0.7, 1.0))]
 SMOKE_RAMP = [(0.0, (0.42, 0.41, 0.4, 1.0)), (1.0, (0.14, 0.13, 0.12, 1.0))]
@@ -1474,7 +1474,7 @@ def _field_texture(f):
         try:
             a = _read_fga(path, f.z_fastest)
         except (OSError, ValueError) as e:
-            print("Turbo Fire: vector field %s skipped: %s" % (path, e))
+            print("Sloppy Fire: vector field %s skipped: %s" % (path, e))
             _FIELDS[key] = None
             return None
         nz, ny, nx = a.shape[:3]
@@ -1570,7 +1570,7 @@ def read_fire_light(sim, box, s):
 
 def draw():
     sc = bpy.context.scene
-    vols = _baked_volumes(sc) if sc.turbo_fire.live_show_bake else []
+    vols = _baked_volumes(sc) if sc.sloppy_fire.live_show_bake else []
     if not SIMS and not vols:
         return
     rv3d = bpy.context.region_data
@@ -1583,7 +1583,7 @@ def draw():
     # scene depth, read back once per redraw: only the part of the screen the boxes cover (the read-back is the cost).
     # Sparks fly out of the box and baked volumes have no box mesh: the whole viewport then
     x0, y0, x1, y1 = 0, 0, vp[2], vp[3]
-    if not vols and not any(particle_systems(sc.turbo_fire)) and live:
+    if not vols and not any(particle_systems(sc.sloppy_fire)) and live:
         P = rv3d.perspective_matrix
         cs = [P @ (dom.matrix_world @ Vector(c)).to_4d() for _n, _s, dom in live for c in dom.bound_box]
         if all(c.w > 1e-4 for c in cs):                       # (a corner behind the eye: no simple rectangle)
@@ -1598,7 +1598,7 @@ def draw():
     dorg = (float(x0), float(y0))
     for name, sim, dom in live:
         cam_world = view_inv.translation if rv3d.is_perspective else view_inv.translation + view_inv.to_3x3() @ Vector((0, 0, 1e4))
-        _draw_sim(name, sim, dom, bpy.context.scene.turbo_fire, rv3d.perspective_matrix, cam_world, vp, dtex, dorg=dorg)
+        _draw_sim(name, sim, dom, bpy.context.scene.sloppy_fire, rv3d.perspective_matrix, cam_world, vp, dtex, dorg=dorg)
     for vol in vols:                    # baked playback
         if vol.hide_viewport or vol.data.get(LIVE_TAG + "_none"):
             continue
@@ -1606,12 +1606,12 @@ def draw():
         if bv is None or bv.N != tuple(vol[LIVE_TAG + "_grid"]):
             bv = BAKED[vol.name] = _BakedView(vol)
         try:
-            bv.load(vol, sc.frame_current, sc.turbo_fire)
+            bv.load(vol, sc.frame_current, sc.sloppy_fire)
         except Exception as e:          # a missing / broken file: draw nothing rather than break the viewport
-            print("Turbo Fire: baked playback", e)
+            print("Sloppy Fire: baked playback", e)
             continue
         cam_world = view_inv.translation if rv3d.is_perspective else view_inv.translation + view_inv.to_3x3() @ Vector((0, 0, 1e4))
-        _draw_sim(vol.name, bv, vol, sc.turbo_fire, rv3d.perspective_matrix, cam_world, vp, dtex, particles=False)
+        _draw_sim(vol.name, bv, vol, sc.sloppy_fire, rv3d.perspective_matrix, cam_world, vp, dtex, particles=False)
 
 
 def _draw_sim(name, sim, dom, s, persp, cam_world, vp, dtex, mode=0.0, fdt=0.0, particles=True, dorg=(0.0, 0.0)):
@@ -1779,18 +1779,18 @@ class _BakedView(LiveSim):
 
 def _sim_hash(context):
     """A fingerprint of everything that changes the simulation (not the look): stored with the bake, compared in the panel"""
-    s = context.scene.turbo_fire
-    keys = (TURBOFIRE_PT_live_sim.props + TURBOFIRE_PT_live_forces.props + PARTICLE_PROPS
+    s = context.scene.sloppy_fire
+    keys = (SLOPPYFIRE_PT_live_sim.props + SLOPPYFIRE_PT_live_forces.props + PARTICLE_PROPS
             + ("live_speed", "live_substeps", "live_pressure_solver", "live_pressure_cycles", "live_pressure_iterations", "live_half_precision", "live_fine_smoke", "live_quality", "live_edge_fade", "live_bottom_fade", "live_glow",
                "live_glow_strength", "live_glow_radius", "live_glow_detail") + FILTER_PROPS)
     vals = [repr(getattr(s, k, None)) for k in keys]
-    vals += [repr([tuple(getattr(ps, k) for k in PARTICLE_PROPS) for ps in context.scene.turbo_fire_psystems])]
+    vals += [repr([tuple(getattr(ps, k) for k in PARTICLE_PROPS) for ps in context.scene.sloppy_fire_psystems])]
     for o in context.scene.objects:
-        f = getattr(o, "turbo_fire_force", None)
+        f = getattr(o, "sloppy_fire_force", None)
         if f is not None and getattr(f, "kind", "NONE") != "NONE":
             vals.append(repr((o.name, tuple(getattr(f, k) for k in f.bl_rna.properties.keys() if k not in ("rna_type", "name")))))
-        if o.get(LIVE_TAG + "_emitter") or getattr(o, "turbo_fire_dye", False):
-            vals.append(repr((o.name, getattr(o, "turbo_fire_dye", False), tuple(getattr(o, "turbo_fire_dye_color", ())))))
+        if o.get(LIVE_TAG + "_emitter") or getattr(o, "sloppy_fire_dye", False):
+            vals.append(repr((o.name, getattr(o, "sloppy_fire_dye", False), tuple(getattr(o, "sloppy_fire_dye_color", ())))))
     for o in _field_objects(context.scene):                # Blender force fields
         fd = o.field
         vals.append(repr((o.name, fd.type, fd.strength, fd.flow, fd.size, fd.seed, fd.falloff_power, fd.use_max_distance, fd.distance_max,
@@ -1810,12 +1810,12 @@ def _load_post(_dummy):
     shown in the list is the one the settings came from"""
     BAKED.clear()
     for sc in bpy.data.scenes:
-        tf = getattr(sc, "turbo_fire", None)
+        tf = getattr(sc, "sloppy_fire", None)
         if tf is not None and not tf.live_preset_used and tf.live_preset in PRESETS:
             tf.live_preset_used = tf.live_preset
     try:
         scene = bpy.context.scene
-        if scene is not None and scene.turbo_fire.live_show_bake and _baked_volumes(scene):
+        if scene is not None and scene.sloppy_fire.live_show_bake and _baked_volumes(scene):
             _ensure_draw_handler()
             _redraw()
     except (AttributeError, RuntimeError):
@@ -1881,7 +1881,7 @@ def _timeline_playing():
 @bpy.app.handlers.persistent
 def _playback_pre(scene, *_args):
     """The timeline starts playing: with Play With Timeline, the scene's live fires play with it, one step per frame"""
-    s = scene.turbo_fire
+    s = scene.sloppy_fire
     if not s.live_timeline_play:
         return
     baked = {v.get(LIVE_TAG + "_baked") for v in _baked_volumes(scene)} if s.live_show_bake else set()
@@ -1908,12 +1908,12 @@ def _playback_post(scene, *_args):
         _redraw()
 
 
-_OWN_FRAME = [False]     # True while Turbo Fire moves the timeline itself (Move Timeline, the bake): no restart then
+_OWN_FRAME = [False]     # True while Sloppy Fire moves the timeline itself (Move Timeline, the bake): no restart then
 _LAST_FRAME = [None]
 
 
 def _own_frame_set(scene, f):
-    """Set the frame for Turbo Fire's own needs: going to the first frame does not restart the fires"""
+    """Set the frame for Sloppy Fire's own needs: going to the first frame does not restart the fires"""
     keep = _OWN_FRAME[0]
     _OWN_FRAME[0] = True
     try:
@@ -1930,12 +1930,12 @@ def _frame_change(scene, *_args):
         if (not _OWN_FRAME[0] and scene.frame_current == scene.frame_start and last is not None and last != scene.frame_start):
             for o in scene.objects:
                 if o.get(LIVE_TAG) and isinstance(SIMS.get(o.name), LiveSim):
-                    new_sim(o, scene.turbo_fire)
+                    new_sim(o, scene.sloppy_fire)
             _redraw()
         return
     f = scene.frame_current
     n, _TL_DRIVE["frame"] = f - _TL_DRIVE["frame"], f
-    s = scene.turbo_fire
+    s = scene.sloppy_fire
     for name in list(_PLAYING):
         sim = SIMS.get(name)
         if not isinstance(sim, LiveSim) or name not in bpy.data.objects:
@@ -1957,7 +1957,7 @@ def _tick():
     if not _PLAYING:
         return None
     scene = bpy.context.scene
-    s = scene.turbo_fire
+    s = scene.sloppy_fire
     if _TL_DRIVE["on"]:                                    # the timeline steps the fire (_frame_change)
         return 1.0 / 30.0
     dt = 1.0 / 24.0 * s.live_speed
@@ -1984,7 +1984,7 @@ def _draw_status():
     """Bottom left of each 3D View: is the live fire playing, its step and speed, and that Esc pauses it"""
     ctx = bpy.context
     scene = ctx.scene
-    s = getattr(scene, "turbo_fire", None)
+    s = getattr(scene, "sloppy_fire", None)
     if s is None or not s.live_show_status or not SIMS:
         return
     names = [n for n in SIMS if n in scene.objects and not isinstance(SIMS[n], _BakedView)]
@@ -1999,9 +1999,9 @@ def _draw_status():
             x += r.width
     if playing:
         ms = max((_STEP_MS.get(n, 0.0) for n in playing), default=0.0)
-        text, col = f"Turbo Fire: playing, step {sim.frame}, {ms:.1f} ms  (Esc pauses)", (1.0, 0.62, 0.25, 1.0)
+        text, col = f"Sloppy Fire: playing, step {sim.frame}, {ms:.1f} ms  (Esc pauses)", (1.0, 0.62, 0.25, 1.0)
     else:
-        text, col = f"Turbo Fire: paused, step {sim.frame}  (Play in the sidebar)", (0.75, 0.78, 0.82, 1.0)
+        text, col = f"Sloppy Fire: paused, step {sim.frame}  (Play in the sidebar)", (0.75, 0.78, 0.82, 1.0)
     if len(names) > 1:
         text += f"  [{len(playing)} of {len(names)} fires playing]"
     font = 0
@@ -2024,8 +2024,8 @@ def _draw_status():
     blf.draw(font, text)
 
 
-class TURBOFIRE_OT_live_pause_all(bpy.types.Operator):
-    bl_idname = "turbo_fire.live_pause_all"
+class SLOPPYFIRE_OT_live_pause_all(bpy.types.Operator):
+    bl_idname = "sloppy_fire.live_pause_all"
     bl_label = "Pause Live Fire"
     bl_description = "Pause every playing live fire (Esc while one plays)"
 
@@ -2085,9 +2085,9 @@ def _world_bounds(objs):
 
 
 def _cache_dir(name):
-    """turbo_fire_cache/<name> next to the .blend file (the system's temporary folder for an unsaved file)"""
+    """sloppy_fire_cache/<name> next to the .blend file (the system's temporary folder for an unsaved file)"""
     base = bpy.path.abspath("//") if bpy.data.filepath else tempfile.gettempdir()
-    return os.path.join(base, "turbo_fire_cache", bpy.path.clean_name(name))
+    return os.path.join(base, "sloppy_fire_cache", bpy.path.clean_name(name))
 
 
 def _jet(s, names):
@@ -2183,12 +2183,12 @@ def _fresh_selection(context):
 def _sim_for(domain, context):
     sim = SIMS.get(domain.name)
     if sim is None:  # e.g. after reloading the file: rebuild from the stored emitter list
-        sim = new_sim(domain, context.scene.turbo_fire)
+        sim = new_sim(domain, context.scene.sloppy_fire)
     return sim
 
 
-class TURBOFIRE_OT_live_start(bpy.types.Operator):
-    bl_idname = "turbo_fire.live_start"
+class SLOPPYFIRE_OT_live_start(bpy.types.Operator):
+    bl_idname = "sloppy_fire.live_start"
     bl_label = "Live GPU Fire"
     bl_description = ("Set the selected meshes on fire with the GPU solver: it runs live in the viewport, no bake. "
                       "With nothing selected: a new emitter that suits the preset, at the 3D cursor")
@@ -2199,12 +2199,12 @@ class TURBOFIRE_OT_live_start(bpy.types.Operator):
         return context.mode == "OBJECT"
 
     def execute(self, context):
-        s = context.scene.turbo_fire
+        s = context.scene.sloppy_fire
         emitters = [o for o in context.selected_objects if o.type in EMITTER_TYPES and not o.get(LIVE_TAG)]
         if not emitters:
             emitters = [_new_emitter(context, s)]
             emitters[0][AUTO_EMITTER] = _emitter_shape(s)       # made by us: a preset may reshape it
-        domain = bpy.data.objects.new(f"{emitters[0].name}_LiveFire", bpy.data.meshes.new("TurboFireLive"))
+        domain = bpy.data.objects.new(f"{emitters[0].name}_LiveFire", bpy.data.meshes.new("SloppyFireLive"))
         context.collection.objects.link(domain)
         domain[LIVE_TAG] = True
         domain["emitters"] = [o.name for o in emitters]
@@ -2225,7 +2225,7 @@ class TURBOFIRE_OT_live_start(bpy.types.Operator):
         return {"FINISHED"}
 
 
-AUTO_EMITTER = LIVE_TAG + "_auto_emitter"   # on emitters Turbo Fire made itself: the shape they have
+AUTO_EMITTER = LIVE_TAG + "_auto_emitter"   # on emitters Sloppy Fire made itself: the shape they have
 
 
 def _emitter_shape(s):
@@ -2234,7 +2234,7 @@ def _emitter_shape(s):
 
 
 def _reshape_auto_emitter(context, s, domain):
-    """A fire whose only emitter Turbo Fire made: give it the shape the new preset wants (a ring for the portal ..).
+    """A fire whose only emitter Sloppy Fire made: give it the shape the new preset wants (a ring for the portal ..).
     The user's own emitters are never changed"""
     names = [n for n in domain.get("emitters", []) if n in bpy.data.objects]
     if len(names) != 1:
@@ -2262,10 +2262,10 @@ def _reshape_auto_emitter(context, s, domain):
 
 
 def _emitter_material():
-    """One black material for the emitters Turbo Fire makes: they don't shine through the fire"""
-    mat = bpy.data.materials.get("Turbo Fire Emitter")
+    """One black material for the emitters Sloppy Fire makes: they don't shine through the fire"""
+    mat = bpy.data.materials.get("Sloppy Fire Emitter")
     if mat is None:
-        mat = bpy.data.materials.new("Turbo Fire Emitter")
+        mat = bpy.data.materials.new("Sloppy Fire Emitter")
         mat.diffuse_color = (0.02, 0.02, 0.02, 1.0)          # Solid shading
         mat.roughness = 0.8
         mat.use_nodes = True
@@ -2394,7 +2394,7 @@ PRESET_FORCE_TAG = LIVE_TAG + "_preset_force"   # on force objects a preset made
 def _preset_forces(context, s, domain):
     """Remove the forces the last preset made for this fire, make the ones the current preset lists ("forces": [dict(kind=..)]).
     They sit at the first emitter (sizes and offsets in multiples of its radius) and are parented to it, so they move with it.
-    kind: RING / LINE / EDDIES (Turbo Fire forces) or a Blender field type (VORTEX, FORCE, TURBULENCE, WIND)"""
+    kind: RING / LINE / EDDIES (Sloppy Fire forces) or a Blender field type (VORTEX, FORCE, TURBULENCE, WIND)"""
     for o in [o for o in bpy.data.objects if o.get(PRESET_FORCE_TAG) == domain.name]:
         bpy.data.objects.remove(o)
     specs = PRESETS.get(used_preset(s), (0, 0, 0, {}))[3].get("forces", [])
@@ -2424,7 +2424,7 @@ def _preset_forces(context, s, domain):
             ob.empty_display_size = half
         if kind in ("RING", "LINE", "EDDIES"):
             ob.empty_display_type = {"LINE": "SINGLE_ARROW", "RING": "CIRCLE"}.get(kind, "CUBE")
-            f = ob.turbo_fire_force
+            f = ob.sloppy_fire_force
             f.kind = kind
             f.strength, f.flow = sp.get("strength", 4.0), sp.get("flow", 0.0)
             f.radius = sp.get("reach", 0.5) * rad
@@ -2448,8 +2448,8 @@ def _preset_forces(context, s, domain):
         ob.matrix_parent_inverse = em.matrix_world.inverted()
 
 
-class TURBOFIRE_OT_live_play(bpy.types.Operator):
-    bl_idname = "turbo_fire.live_play"
+class SLOPPYFIRE_OT_live_play(bpy.types.Operator):
+    bl_idname = "sloppy_fire.live_play"
     bl_label = "Play / Pause"
     bl_description = "Run or pause the live GPU simulation"
 
@@ -2462,7 +2462,7 @@ class TURBOFIRE_OT_live_play(bpy.types.Operator):
         if _sim_for(domain, context) is None:
             return {"CANCELLED"}
         _ensure_draw_handler()
-        if context.scene.turbo_fire.live_timeline_play:      # the timeline plays the fire: play / stop the timeline
+        if context.scene.sloppy_fire.live_timeline_play:      # the timeline plays the fire: play / stop the timeline
             if _timeline_playing():
                 bpy.ops.screen.animation_cancel(restore_frame=False)
             else:
@@ -2477,7 +2477,7 @@ class TURBOFIRE_OT_live_play(bpy.types.Operator):
         return {"FINISHED"}
 
 
-class TurboFireForce(bpy.types.PropertyGroup):
+class SloppyFireForce(bpy.types.PropertyGroup):
     kind: bpy.props.EnumProperty(name="Force", items=[("NONE", "None", ""), ("LINE", "Line Force",
                                                                              "Pushes the flow away from a line (negative: pulls it in), Flow carries it along"),
                                                        ("EDDIES", "Eddies", "Short-lived swirls that drift around inside the box"),
@@ -2500,7 +2500,7 @@ class TurboFireForce(bpy.types.PropertyGroup):
     z_fastest: bpy.props.BoolProperty(name="Z Fastest", default=False, description="The file lists Z first: try this if the field looks scrambled")
 
 
-class TurboFireEmitter(bpy.types.PropertyGroup):
+class SloppyFireEmitter(bpy.types.PropertyGroup):
     """One emitter's own settings. They multiply the fire's settings (and the tf_ Geometry Nodes attributes)"""
     show_expanded: bpy.props.BoolProperty(name="Show Settings", default=False, options=set(), description="Show this emitter's own settings")
     fuel: bpy.props.FloatProperty(name="Fuel", default=1.0, min=0.0, soft_max=4.0,
@@ -2517,7 +2517,7 @@ class TurboFireEmitter(bpy.types.PropertyGroup):
 
 def _draw_emitter_settings(layout, o):
     """The expandable row of one emitter's own settings in the Emitters box"""
-    e = o.turbo_fire_emitter
+    e = o.sloppy_fire_emitter
     col = layout.column(align=True)
     for p in ("fuel", "smoke", "heat", "particles"):
         col.prop(e, p)
@@ -2528,8 +2528,8 @@ def _draw_emitter_settings(layout, o):
     row.prop(e, "frame_end")
 
 
-class TURBOFIRE_OT_live_add_force(bpy.types.Operator):
-    bl_idname = "turbo_fire.live_add_force"
+class SLOPPYFIRE_OT_live_add_force(bpy.types.Operator):
+    bl_idname = "sloppy_fire.live_add_force"
     bl_label = "Add Force"
     bl_description = "Add a force object for the live fire at the 3D cursor"
     bl_options = {"REGISTER", "UNDO"}
@@ -2542,7 +2542,7 @@ class TURBOFIRE_OT_live_add_force(bpy.types.Operator):
         ob.empty_display_size = 1.0
         ob.location = context.scene.cursor.location
         context.collection.objects.link(ob)
-        f = ob.turbo_fire_force
+        f = ob.sloppy_fire_force
         f.kind = self.kind
         if self.kind == "EDDIES":
             f.strength, f.radius = 6.0, 0.5
@@ -2557,15 +2557,15 @@ class TURBOFIRE_OT_live_add_force(bpy.types.Operator):
         return {"FINISHED"}
 
 
-class TURBOFIRE_PT_force(bpy.types.Panel):
-    bl_label = "Turbo Fire Force"
+class SLOPPYFIRE_PT_force(bpy.types.Panel):
+    bl_label = "Sloppy Fire Force"
     bl_space_type = "PROPERTIES"
     bl_region_type = "WINDOW"
     bl_context = "object"
 
     @classmethod
     def poll(cls, context):
-        return context.object is not None and context.object.type == "EMPTY" and context.object.turbo_fire_force.kind != "NONE"
+        return context.object is not None and context.object.type == "EMPTY" and context.object.sloppy_fire_force.kind != "NONE"
 
     def draw(self, context):
         _draw_force(self.layout, context.object)
@@ -2582,7 +2582,7 @@ def _blender_field(o):
 
 def _field_objects(scene):
     """The force fields the live fire follows: those in Field Collection, or every one in the scene"""
-    coll = scene.turbo_fire.live_field_collection
+    coll = scene.sloppy_fire.live_field_collection
     return [o for o in (coll.all_objects if coll else scene.objects) if _blender_field(o)]
 
 
@@ -2609,7 +2609,7 @@ def _draw_blender_field(layout, ob):
 
 
 def _draw_force(layout, ob):
-    f = ob.turbo_fire_force
+    f = ob.sloppy_fire_force
     col = layout.column()
     col.use_property_split = True
     col.use_property_decorate = False
@@ -2633,17 +2633,17 @@ def _draw_force(layout, ob):
             col.label(text="The file can't be read (see the console)", icon="ERROR")
 
 
-EMITTER_GROUP = "Turbo Fire Emitter"
+EMITTER_GROUP = "Sloppy Fire Emitter"
 
 
 def emitter_group():
-    """The 'Turbo Fire Emitter' Geometry Nodes group: one node that stores every tf_ attribute from its inputs
+    """The 'Sloppy Fire Emitter' Geometry Nodes group: one node that stores every tf_ attribute from its inputs
     (fields: plug noise, Scene Time, a simulation zone... into them). Made once per file"""
     ng = bpy.data.node_groups.get(EMITTER_GROUP)
     if ng is not None and ng.bl_idname == "GeometryNodeTree":
         return ng
     ng = bpy.data.node_groups.new(EMITTER_GROUP, "GeometryNodeTree")
-    ng.description = "Stores the attributes Turbo Fire reads from an emitter: how much fuel, smoke, heat and sparks each point gives off, its gas velocity and smoke colour"
+    ng.description = "Stores the attributes Sloppy Fire reads from an emitter: how much fuel, smoke, heat and sparks each point gives off, its gas velocity and smoke colour"
     ng.is_modifier = True
     io = ng.interface
     io.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
@@ -2696,10 +2696,10 @@ def emitter_group():
     return ng
 
 
-class TURBOFIRE_OT_live_emitter_nodes(bpy.types.Operator):
-    bl_idname = "turbo_fire.live_emitter_nodes"
+class SLOPPYFIRE_OT_live_emitter_nodes(bpy.types.Operator):
+    bl_idname = "sloppy_fire.live_emitter_nodes"
     bl_label = "Add Emitter Attributes"
-    bl_description = ("Add the 'Turbo Fire Emitter' Geometry Nodes modifier to the selected emitters: fuel, smoke, heat, sparks, velocity "
+    bl_description = ("Add the 'Sloppy Fire Emitter' Geometry Nodes modifier to the selected emitters: fuel, smoke, heat, sparks, velocity "
                       "and colour per point. Plug fields into it, or use it as a node in your own node tree (Add > Group)")
     bl_options = {"REGISTER", "UNDO"}
 
@@ -2721,8 +2721,8 @@ class TURBOFIRE_OT_live_emitter_nodes(bpy.types.Operator):
         return {"FINISHED"}
 
 
-class TURBOFIRE_OT_live_add_field(bpy.types.Operator):
-    bl_idname = "turbo_fire.live_add_field"
+class SLOPPYFIRE_OT_live_add_field(bpy.types.Operator):
+    bl_idname = "sloppy_fire.live_add_field"
     bl_label = "Add Force Field"
     bl_description = "Add one of Blender's force fields in the middle of the fire's box. The live fire follows Wind, Vortex, Force, Turbulence and Drag fields"
     bl_options = {"REGISTER", "UNDO"}
@@ -2747,8 +2747,8 @@ class TURBOFIRE_OT_live_add_field(bpy.types.Operator):
         return {"FINISHED"}
 
 
-class TURBOFIRE_OT_live_step(bpy.types.Operator):
-    bl_idname = "turbo_fire.live_step"
+class SLOPPYFIRE_OT_live_step(bpy.types.Operator):
+    bl_idname = "sloppy_fire.live_step"
     bl_label = "Step"
     bl_description = "Pause and advance the live simulation by one frame, to look at it closely"
 
@@ -2763,7 +2763,7 @@ class TURBOFIRE_OT_live_step(bpy.types.Operator):
             return {"CANCELLED"}
         _PLAYING.discard(domain.name)
         _ensure_draw_handler()
-        s = context.scene.turbo_fire
+        s = context.scene.sloppy_fire
         _advance_timeline(context.scene, s, 1.0 / 24.0 * s.live_speed)
         for _ in range(s.live_substeps):
             sim.step(s, 1.0 / 24.0 * s.live_speed / s.live_substeps)
@@ -2771,18 +2771,18 @@ class TURBOFIRE_OT_live_step(bpy.types.Operator):
         return {"FINISHED"}
 
 
-class TURBOFIRE_OT_live_render_sun(bpy.types.Operator):
-    bl_idname = "turbo_fire.live_render_sun"
+class SLOPPYFIRE_OT_live_render_sun(bpy.types.Operator):
+    bl_idname = "sloppy_fire.live_render_sun"
     bl_label = "Add Render Sun"
     bl_description = ("Add a Sun lamp along the viewport key light (Light Direction), as strong as the viewport shows it: "
                       "renders of the bake are then lit like the viewport. Click again after changing the key light")
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
-        s = context.scene.turbo_fire
-        ob = bpy.data.objects.get("TurboFire Sun")
+        s = context.scene.sloppy_fire
+        ob = bpy.data.objects.get("SloppyFire Sun")
         if ob is None or ob.type != "LIGHT":
-            ob = bpy.data.objects.new("TurboFire Sun", bpy.data.lights.new("TurboFire Sun", "SUN"))
+            ob = bpy.data.objects.new("SloppyFire Sun", bpy.data.lights.new("SloppyFire Sun", "SUN"))
             context.scene.collection.objects.link(ob)
         d = Vector(s.live_light_dir).normalized()
         ob.rotation_euler = d.to_track_quat("Z", "Y").to_euler()        # a Sun shines along its -Z: +Z points at the light
@@ -2799,10 +2799,10 @@ class TURBOFIRE_OT_live_render_sun(bpy.types.Operator):
 _BOX_GIZMO_COLORS = ((1.0, 0.2, 0.1), (1.0, 0.2, 0.1), (0.2, 1.0, 0.1), (0.2, 1.0, 0.1), (0.2, 0.1, 1.0), (0.2, 0.1, 1.0))
 
 
-class TURBOFIRE_GGT_domain_box(bpy.types.GizmoGroup):
+class SLOPPYFIRE_GGT_domain_box(bpy.types.GizmoGroup):
     """Six handles on the faces of the selected live domain's box: drag one to move that side"""
-    bl_idname = "TURBOFIRE_GGT_domain_box"
-    bl_label = "Turbo Fire Domain Box"
+    bl_idname = "SLOPPYFIRE_GGT_domain_box"
+    bl_label = "Sloppy Fire Domain Box"
     bl_space_type = "VIEW_3D"
     bl_region_type = "WINDOW"
     bl_options = {"3D", "PERSISTENT", "SCALE"}
@@ -2811,7 +2811,7 @@ class TURBOFIRE_GGT_domain_box(bpy.types.GizmoGroup):
     def poll(cls, context):
         ob = context.active_object
         return (ob is not None and ob.get(LIVE_TAG) and ob.type == "MESH" and ob.mode == "OBJECT" and ob.select_get()
-                and context.scene.turbo_fire.live_box_gizmo and len(ob.data.vertices) > 0)
+                and context.scene.sloppy_fire.live_box_gizmo and len(ob.data.vertices) > 0)
 
     def setup(self, context):
         self.handles = []
@@ -2843,7 +2843,7 @@ class TURBOFIRE_GGT_domain_box(bpy.types.GizmoGroup):
         span = max(hi - lo, 1e-6)
         d = value / max(ob.matrix_world.to_scale()[axis], 1e-6)       # world -> the mesh's units
         low, high = co[:, axis] < lo + span * 1e-3, co[:, axis] > hi - span * 1e-3
-        if axis < 2 and bpy.context.scene.turbo_fire.live_box_symmetric:   # X, Y: both sides move, the centre stays
+        if axis < 2 and bpy.context.scene.sloppy_fire.live_box_symmetric:   # X, Y: both sides move, the centre stays
             d = max(d, -span * 0.475)                               # keep at least a sliver of the box
             co[low, axis], co[high, axis] = lo - d, hi + d
         elif sign < 0:
@@ -2877,8 +2877,8 @@ class TURBOFIRE_GGT_domain_box(bpy.types.GizmoGroup):
             gz.matrix_basis = m
 
 
-class TURBOFIRE_OT_live_fit_box(bpy.types.Operator):
-    bl_idname = "turbo_fire.live_fit_box"
+class SLOPPYFIRE_OT_live_fit_box(bpy.types.Operator):
+    bl_idname = "sloppy_fire.live_fit_box"
     bl_label = "Fit Box To Emitters"
     bl_description = "Size the box from the emitters again (Domain Width / Height) and restart. Edit the box in Edit Mode to size it by hand"
     bl_options = {"REGISTER", "UNDO"}
@@ -2890,14 +2890,14 @@ class TURBOFIRE_OT_live_fit_box(bpy.types.Operator):
     def execute(self, context):
         domain = find_live_domain(context)
         domain.pop(LIVE_TAG + "_manual_box", None)
-        new_sim(domain, context.scene.turbo_fire, refit=True)
+        new_sim(domain, context.scene.sloppy_fire, refit=True)
         _ensure_draw_handler()
         _redraw()
         return {"FINISHED"}
 
 
-class TURBOFIRE_OT_live_measure_density(bpy.types.Operator):
-    bl_idname = "turbo_fire.live_measure_density"
+class SLOPPYFIRE_OT_live_measure_density(bpy.types.Operator):
+    bl_idname = "sloppy_fire.live_measure_density"
     bl_label = "Measure Density Range"
     bl_description = ("Set Density Range from the smoke as it is now: the density that 98% of the smoke stays below. "
                       "Run the fire until the smoke looks typical, then click")
@@ -2917,14 +2917,14 @@ class TURBOFIRE_OT_live_measure_density(bpy.types.Operator):
             self.report({"WARNING"}, "No smoke yet: play the fire for a moment, then measure")
             return {"CANCELLED"}
         v = round(min(max(float(np.percentile(smoke, 98)), 0.005), 4.0), 3)
-        context.scene.turbo_fire.live_smoke_ramp_end = v
+        context.scene.sloppy_fire.live_smoke_ramp_end = v
         self.report({"INFO"}, f"Density Range {v} (densest smoke: {top:.3f})")
         _redraw()
         return {"FINISHED"}
 
 
-class TURBOFIRE_OT_live_reset(bpy.types.Operator):
-    bl_idname = "turbo_fire.live_reset"
+class SLOPPYFIRE_OT_live_reset(bpy.types.Operator):
+    bl_idname = "sloppy_fire.live_reset"
     bl_label = "Restart"
     bl_description = "Clear the live simulation and start from nothing (also applies a new resolution, domain size and colliders)"
 
@@ -2934,17 +2934,17 @@ class TURBOFIRE_OT_live_reset(bpy.types.Operator):
 
     def execute(self, context):
         domain = find_live_domain(context)
-        if context.scene.turbo_fire.live_play_timeline:    # simulation zones start again with the fire
+        if context.scene.sloppy_fire.live_play_timeline:    # simulation zones start again with the fire
             _TIMELINE_T[0] = 0.0
             _own_frame_set(context.scene, context.scene.frame_start)
-        new_sim(domain, context.scene.turbo_fire, refit=True)
+        new_sim(domain, context.scene.sloppy_fire, refit=True)
         _ensure_draw_handler()
         _redraw()
         return {"FINISHED"}
 
 
-class TURBOFIRE_OT_live_remove(bpy.types.Operator):
-    bl_idname = "turbo_fire.live_remove"
+class SLOPPYFIRE_OT_live_remove(bpy.types.Operator):
+    bl_idname = "sloppy_fire.live_remove"
     bl_label = "Remove Live Fire"
     bl_description = "Stop the live simulation and delete its domain"
     bl_options = {"REGISTER", "UNDO"}
@@ -3033,7 +3033,7 @@ def _write_vdb(path, arr, voxel, fire_light=None, velocity=None, dye=None, offse
 def _bake_range(scene):
     """(first, last) frame the bake writes: the scene's frame range, or Custom Range (never before the scene's first frame,
     where the fire starts)"""
-    s = scene.turbo_fire
+    s = scene.sloppy_fire
     if not s.live_bake_range:
         return scene.frame_start, scene.frame_end
     r0 = max(s.live_bake_start, scene.frame_start)
@@ -3071,7 +3071,7 @@ def _resume_info(context, domain):
         except (OSError, ValueError):
             return None
     info = hit[1]
-    s = context.scene.turbo_fire
+    s = context.scene.sloppy_fire
     if (info.get("hash") != _sim_hash(context) or info.get("f0") != context.scene.frame_start or info.get("box") != list(_box_key(domain))
             or info.get("follow") != bool(s.live_follow) or not os.path.exists(os.path.join(folder, info.get("file", ""))) or
             (not s.live_follow and info.get("matrix0") != _mkey(domain.matrix_world))):   # (Follow Emitters: the bake fits the box again)
@@ -3079,8 +3079,8 @@ def _resume_info(context, domain):
     return info
 
 
-class TURBOFIRE_OT_live_bake(bpy.types.Operator):
-    bl_idname = "turbo_fire.live_bake"
+class SLOPPYFIRE_OT_live_bake(bpy.types.Operator):
+    bl_idname = "sloppy_fire.live_bake"
     bl_label = "Bake to VDB"
     bl_description = ("Simulate the scene frame range on the GPU and save it as OpenVDB files next to the .blend: "
                       "a Volume object that renders in Cycles and EEVEE. Esc cancels, and Resume can go on from there later")
@@ -3103,7 +3103,7 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
     def invoke(self, context, event):
 
         scene = context.scene
-        self.s = scene.turbo_fire
+        self.s = scene.sloppy_fire
         self.domain = find_live_domain(context)
         info = _resume_info(context, self.domain) if self.resume else None
         if self.resume and info is None:
@@ -3252,7 +3252,7 @@ class TURBOFIRE_OT_live_bake(bpy.types.Operator):
             txt = f"baking frame {self.frame} / {self.r1}"
         else:
             txt = f"blending the loop {self.frame - self.r1} / {self.loop}"
-        context.area.header_text_set(f"Turbo Fire: {txt}   (Esc cancels)") if context.area else None
+        context.area.header_text_set(f"Sloppy Fire: {txt}   (Esc cancels)") if context.area else None
         _redraw()
         self.frame += 1
         if self.frame > self.r1 + self.loop:
@@ -3370,7 +3370,7 @@ def _sparks_object(domain, folder, s, tag, slot=0):
     na.location = (520, -200)
     for i, n in enumerate((t, num, fmt, imp, pts, st, sm, out)):
         n.location = (i * 220 - 800, 0)
-    mod = ob.modifiers.get("Turbo Fire Sparks") or ob.modifiers.new("Turbo Fire Sparks", "NODES")
+    mod = ob.modifiers.get("Sloppy Fire Sparks") or ob.modifiers.new("Sloppy Fire Sparks", "NODES")
     old = mod.node_group
     mod.node_group = ng
     if old and old.users == 0:
@@ -3605,7 +3605,7 @@ _PREVIEW = {}   # domain name -> state of its preview volume
 
 
 def _preview_dir():
-    d = os.path.join(bpy.app.tempdir or tempfile.gettempdir(), "turbo_fire_preview")
+    d = os.path.join(bpy.app.tempdir or tempfile.gettempdir(), "sloppy_fire_preview")
     os.makedirs(d, exist_ok=True)
     return d
 
@@ -3700,7 +3700,7 @@ def _update_preview(dom, sim, s):
 def _preview_tick():
     try:
         scene = bpy.context.scene
-        s = scene.turbo_fire if scene else None
+        s = scene.sloppy_fire if scene else None
         if s is None:
             return 0.25
         for name in list(_PREVIEW):                              # fires that are gone
@@ -3720,13 +3720,13 @@ def _preview_tick():
                 if dom is not None and dom.visible_get():
                     _update_preview(dom, sim, s)
     except Exception as e:                                       # a timer that raises is dropped by Blender: keep it alive
-        print("Turbo Fire preview:", e)
+        print("Sloppy Fire preview:", e)
     return 0.03
 
 
 # ---------------------------------------------------------------- colliders
-class TURBOFIRE_OT_live_emitters(bpy.types.Operator):
-    bl_idname = "turbo_fire.live_emitters"
+class SLOPPYFIRE_OT_live_emitters(bpy.types.Operator):
+    bl_idname = "sloppy_fire.live_emitters"
     bl_label = "Add Selected as Emitters"
     bl_description = "The selected meshes burn too, in this fire. With several fires, select the fire's box last. Restart refits the box"
     bl_options = {"REGISTER", "UNDO"}
@@ -3757,13 +3757,13 @@ class TURBOFIRE_OT_live_emitters(bpy.types.Operator):
                 o[LIVE_TAG + "_emitter"] = domain.name
             names += [o.name for o in new]
         domain["emitters"] = names
-        new_sim(domain, context.scene.turbo_fire, refit=True)
+        new_sim(domain, context.scene.sloppy_fire, refit=True)
         _redraw()
         return {"FINISHED"}
 
 
-class TURBOFIRE_OT_live_colliders(bpy.types.Operator):
-    bl_idname = "turbo_fire.live_colliders"
+class SLOPPYFIRE_OT_live_colliders(bpy.types.Operator):
+    bl_idname = "sloppy_fire.live_colliders"
     bl_label = "Use Selected as Colliders"
     bl_description = "Fire and smoke flow around the selected meshes (they can move). With several fires, select the fire's box last"
     bl_options = {"REGISTER", "UNDO"}
@@ -3793,7 +3793,7 @@ class TURBOFIRE_OT_live_colliders(bpy.types.Operator):
                 self.report({"WARNING"}, "Select the meshes (not the burning ones), then the fire domain")
                 return {"CANCELLED"}
             domain[key] = sorted(set(domain.get(key, [])) | set(new))
-        new_sim(domain, context.scene.turbo_fire)
+        new_sim(domain, context.scene.sloppy_fire)
         _redraw()
         return {"FINISHED"}
 
@@ -3859,7 +3859,7 @@ def _pkeys(slot):
 def particle_systems(s):
     """[(slot, settings)] of the particle systems in use: slot 0 = the main settings, 1-3 = the extra systems of the scene"""
     out = [(0, s)] if s.live_particles != "NONE" else []
-    extra = getattr(bpy.context.scene, "turbo_fire_psystems", ())
+    extra = getattr(bpy.context.scene, "sloppy_fire_psystems", ())
     for i, ps in enumerate(extra[:3]):
         if ps.live_particles != "NONE":
             out.append((i + 1, ps))
@@ -3993,18 +3993,18 @@ def _set_quality(self, context):
     _restart_all(self)
 
 
-class TURBOFIRE_PT_live(bpy.types.Panel):
+class SLOPPYFIRE_PT_live(bpy.types.Panel):
     bl_label = "Live GPU Fire"
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
-    bl_category = "Turbo Fire"
+    bl_category = "Sloppy Fire"
     bl_order = 0
 
     def draw(self, context):
         layout = self.layout
         layout.use_property_split = True
         layout.use_property_decorate = False
-        s = context.scene.turbo_fire
+        s = context.scene.sloppy_fire
         domain = find_live_domain(context)
         col = layout.column()
         col.prop(s, "live_preset_category")
@@ -4013,16 +4013,16 @@ class TURBOFIRE_PT_live(bpy.types.Panel):
         used = used_preset(s)
         sub = row.row(align=True)
         sub.alert = s.live_preset != used                   # a preset picked but not applied yet
-        sub.operator(TURBOFIRE_OT_live_apply_preset.bl_idname, text="", icon="CHECKMARK")
-        row.operator("turbofire.preset_mix_open", text="", icon="UV_SYNC_SELECT")   # compare / mix with a preset (preset_mix.py)
-        row.popover("TURBOFIRE_PT_preset_manager", text="", icon="PRESET")   # save / update / restore presets (preset_manager.py)
+        sub.operator(SLOPPYFIRE_OT_live_apply_preset.bl_idname, text="", icon="CHECKMARK")
+        row.operator("sloppyfire.preset_mix_open", text="", icon="UV_SYNC_SELECT")   # compare / mix with a preset (preset_mix.py)
+        row.popover("SLOPPYFIRE_PT_preset_manager", text="", icon="PRESET")   # save / update / restore presets (preset_manager.py)
         if _PREVIEWS.get("pc") is not None:
             layout.template_icon_view(s, "live_preset", show_labels=True, scale=5.0, scale_popup=4.0)
         if used in PRESETS and _scene_has_fire(context):    # the preset the settings came from: reset to it, or save into it
             row = layout.row(align=True)
             row.label(text="In use: " + PRESETS[used][1], icon_value=_thumb(used))
-            row.operator(TURBOFIRE_OT_live_restore_preset.bl_idname, text="", icon="LOOP_BACK")
-            row.operator("turbo_fire.preset_update", text="", icon="FILE_REFRESH")
+            row.operator(SLOPPYFIRE_OT_live_restore_preset.bl_idname, text="", icon="LOOP_BACK")
+            row.operator("sloppy_fire.preset_update", text="", icon="FILE_REFRESH")
         if _scene_has_fire(context):
             from . import preset_manager                    # (imports live itself: not at the top)
             preset_manager.draw_snapshot(layout, context)   # A / B with a snapshot of the settings
@@ -4031,42 +4031,42 @@ class TURBOFIRE_PT_live(bpy.types.Panel):
             col = layout.column()
             col.prop(s, "live_width")
             col.prop(s, "live_height")
-            layout.operator(TURBOFIRE_OT_live_start.bl_idname, icon="PLAY")
+            layout.operator(SLOPPYFIRE_OT_live_start.bl_idname, icon="PLAY")
             return
         sim = SIMS.get(domain.name)
         playing = domain.name in _PLAYING
         if _fresh_selection(context) and context.active_object in _fresh_selection(context):
-            layout.operator(TURBOFIRE_OT_live_start.bl_idname, text="New Live Fire from Selected", icon="ADD")
+            layout.operator(SLOPPYFIRE_OT_live_start.bl_idname, text="New Live Fire from Selected", icon="ADD")
         if len([o for o in sc_objs(context) if o.get(LIVE_TAG)]) > 1:
             layout.label(text=domain.name, icon="OUTLINER_OB_VOLUME")
         row = layout.row(align=True)
-        row.operator(TURBOFIRE_OT_live_play.bl_idname, text="Pause" if playing else "Play", icon="PAUSE" if playing else "PLAY")
-        row.operator(TURBOFIRE_OT_live_step.bl_idname, text="", icon="FRAME_NEXT")
-        row.operator(TURBOFIRE_OT_live_reset.bl_idname, icon="FILE_REFRESH")
-        row.operator(TURBOFIRE_OT_live_frame.bl_idname, text="", icon="ZOOM_SELECTED")
+        row.operator(SLOPPYFIRE_OT_live_play.bl_idname, text="Pause" if playing else "Play", icon="PAUSE" if playing else "PLAY")
+        row.operator(SLOPPYFIRE_OT_live_step.bl_idname, text="", icon="FRAME_NEXT")
+        row.operator(SLOPPYFIRE_OT_live_reset.bl_idname, icon="FILE_REFRESH")
+        row.operator(SLOPPYFIRE_OT_live_frame.bl_idname, text="", icon="ZOOM_SELECTED")
         if sim:
             layout.label(text=f"Grid {sim.N[0]} x {sim.N[1]} x {sim.N[2]}, step {sim.frame}")
         sc = context.scene
         r0, r1 = _bake_range(sc)
         row = layout.row(align=True)
-        row.operator(TURBOFIRE_OT_live_bake.bl_idname, icon="FILE_VOLUME", text=f"Bake to VDB (frames {r0}-{r1})")
+        row.operator(SLOPPYFIRE_OT_live_bake.bl_idname, icon="FILE_VOLUME", text=f"Bake to VDB (frames {r0}-{r1})")
         info = _resume_info(context, domain)
         if info is not None:                                  # a cancelled bake that can go on
             at = f"frame {info['frame']}" if info["frame"] <= info["r1"] else "loop"
-            row.operator(TURBOFIRE_OT_live_bake.bl_idname, icon="PLAY", text=f"Resume ({at})").resume = True
+            row.operator(SLOPPYFIRE_OT_live_bake.bl_idname, icon="PLAY", text=f"Resume ({at})").resume = True
         vols = [v for v in _baked_volumes(sc) if v.get(LIVE_TAG + "_baked") == domain.name]
         if vols:
             layout.prop(s, "live_show_bake", toggle=True, icon="PLAY" if s.live_show_bake else "HIDE_OFF")
             if vols[0].get(LIVE_TAG + "_hash") not in (None, _sim_hash(context)):
                 layout.label(text="Settings changed since the bake: bake again", icon="ERROR")
-        layout.operator(TURBOFIRE_OT_live_remove.bl_idname, icon="TRASH")
+        layout.operator(SLOPPYFIRE_OT_live_remove.bl_idname, icon="TRASH")
 
 
 class _LiveSub:
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
-    bl_category = "Turbo Fire"
-    bl_parent_id = "TURBOFIRE_PT_live"
+    bl_category = "Sloppy Fire"
+    bl_parent_id = "SLOPPYFIRE_PT_live"
     bl_options = {"DEFAULT_CLOSED"}
     props = ()
 
@@ -4079,13 +4079,13 @@ class _LiveSub:
         self.layout.use_property_decorate = False
         col = self.layout.column()
         for p in self.props:
-            self.draw_prop(context, col, context.scene.turbo_fire, p)
+            self.draw_prop(context, col, context.scene.sloppy_fire, p)
 
     def draw_prop(self, context, layout, s, p):
         layout.prop(s, p)
 
 
-class TURBOFIRE_PT_live_sim(_LiveSub, bpy.types.Panel):
+class SLOPPYFIRE_PT_live_sim(_LiveSub, bpy.types.Panel):
     bl_label = "Simulation"
     bl_options = set()
 
@@ -4107,7 +4107,7 @@ class TURBOFIRE_PT_live_sim(_LiveSub, bpy.types.Panel):
         layout = self.layout
         layout.use_property_split = True
         layout.use_property_decorate = False
-        s = context.scene.turbo_fire
+        s = context.scene.sloppy_fire
         domain = find_live_domain(context)
         for pid, label, closed, head, props in self.GROUPS:
             header, body = layout.panel(pid, default_closed=closed)
@@ -4122,7 +4122,7 @@ class TURBOFIRE_PT_live_sim(_LiveSub, bpy.types.Panel):
             if pid == "tf_sim_domain" and domain is not None and domain.get(LIVE_TAG + "_manual_box"):
                 box = body.box()
                 box.label(text="Box edited by hand: kept as it is", icon="CUBE")
-                box.operator(TURBOFIRE_OT_live_fit_box.bl_idname, icon="SHADING_BBOX")
+                box.operator(SLOPPYFIRE_OT_live_fit_box.bl_idname, icon="SHADING_BBOX")
             col = body.column()
             for p in props:
                 self.draw_prop(context, col, s, p)
@@ -4149,7 +4149,7 @@ class TURBOFIRE_PT_live_sim(_LiveSub, bpy.types.Panel):
              "live_emit_noise_size", "live_emit_noise_speed", "live_sharpness", "live_limiter", "live_flow_detail")
 
 
-class TURBOFIRE_PT_live_forces(_LiveSub, bpy.types.Panel):
+class SLOPPYFIRE_PT_live_forces(_LiveSub, bpy.types.Panel):
     bl_label = "Emitters, Forces & Colliders"
     props = ("live_wind", "live_turbulence", "live_turbulence_size", "live_jet", "live_jet_rotate")
 
@@ -4158,16 +4158,16 @@ class TURBOFIRE_PT_live_forces(_LiveSub, bpy.types.Panel):
         domain = find_live_domain(context)
         cols = domain.get("colliders", [])
         row = self.layout.row(align=True)
-        row.operator(TURBOFIRE_OT_live_colliders.bl_idname, icon="MOD_PHYSICS",
+        row.operator(SLOPPYFIRE_OT_live_colliders.bl_idname, icon="MOD_PHYSICS",
                      text=f"Colliders: {len(cols)}" if cols else "Use Selected as Colliders")
         if cols:
-            row.operator(TURBOFIRE_OT_live_colliders.bl_idname, text="", icon="X").clear = True
+            row.operator(SLOPPYFIRE_OT_live_colliders.bl_idname, text="", icon="X").clear = True
         masks = domain.get("masks", [])
         row = self.layout.row(align=True)
-        row.operator(TURBOFIRE_OT_live_colliders.bl_idname, icon="MOD_MASK",
+        row.operator(SLOPPYFIRE_OT_live_colliders.bl_idname, icon="MOD_MASK",
                      text=f"Masks: {len(masks)}" if masks else "Use Selected as Masks").masks = True
         if masks:
-            op = row.operator(TURBOFIRE_OT_live_colliders.bl_idname, text="", icon="X")
+            op = row.operator(SLOPPYFIRE_OT_live_colliders.bl_idname, text="", icon="X")
             op.clear, op.masks = True, True
         box = self.layout.box()
         box.label(text="Emitters", icon="MOD_PARTICLES")
@@ -4177,29 +4177,29 @@ class TURBOFIRE_PT_live_forces(_LiveSub, bpy.types.Panel):
             row = box.row()
             eo = bpy.data.objects.get(n)
             if eo is not None:                                       # this emitter's own settings: fold out
-                row.prop(eo.turbo_fire_emitter, "show_expanded", text="", emboss=False,
-                         icon="TRIA_DOWN" if eo.turbo_fire_emitter.show_expanded else "TRIA_RIGHT")
+                row.prop(eo.sloppy_fire_emitter, "show_expanded", text="", emboss=False,
+                         icon="TRIA_DOWN" if eo.sloppy_fire_emitter.show_expanded else "TRIA_RIGHT")
             row.label(text=n, icon="MESH_DATA" if n in bpy.data.objects else "ERROR")
-            row.operator(TURBOFIRE_OT_live_emitters.bl_idname, text="", icon="X", emboss=False).remove = n
+            row.operator(SLOPPYFIRE_OT_live_emitters.bl_idname, text="", icon="X", emboss=False).remove = n
             if surf is not None and n in sim.emitter_names:          # the emitter carries tf_ attributes (Geometry Nodes)
                 names = surf.attr_names[sim.emitter_names.index(n)]
                 if names:
                     box.label(text="Uses " + ", ".join(names), icon="GEOMETRY_NODES")
-            if eo is not None and eo.turbo_fire_emitter.show_expanded:
+            if eo is not None and eo.sloppy_fire_emitter.show_expanded:
                 _draw_emitter_settings(box, eo)
-        box.operator(TURBOFIRE_OT_live_emitters.bl_idname, icon="ADD")
-        box.operator(TURBOFIRE_OT_live_emitter_nodes.bl_idname, icon="GEOMETRY_NODES")
+        box.operator(SLOPPYFIRE_OT_live_emitters.bl_idname, icon="ADD")
+        box.operator(SLOPPYFIRE_OT_live_emitter_nodes.bl_idname, icon="GEOMETRY_NODES")
         self.layout.label(text="Add Force:")
         row = self.layout.row(align=True)
         for k, t, i in (("LINE", "Line", "FORCE_FORCE"), ("EDDIES", "Eddies", "FORCE_VORTEX"), ("RING", "Ring", "MESH_CIRCLE"),
                         ("FIELD", "Field", "FORCE_MAGNETIC")):
-            row.operator(TURBOFIRE_OT_live_add_force.bl_idname, text=t, icon=i).kind = k
+            row.operator(SLOPPYFIRE_OT_live_add_force.bl_idname, text=t, icon=i).kind = k
         row = self.layout.grid_flow(row_major=True, columns=3, even_columns=True, align=True)
         for k, t, i in (("WIND", "Wind", "FORCE_WIND"), ("VORTEX", "Vortex", "FORCE_VORTEX"), ("FORCE", "Force", "FORCE_FORCE"),
                         ("TURBULENCE", "Turbulence", "FORCE_TURBULENCE"), ("DRAG", "Drag", "FORCE_DRAG")):
-            row.operator(TURBOFIRE_OT_live_add_field.bl_idname, text=t, icon=i).kind = k
-        forces = [o for o in context.scene.objects if o.type == "EMPTY" and o.turbo_fire_force.kind != "NONE"]
-        self.layout.prop(context.scene.turbo_fire, "live_field_collection")
+            row.operator(SLOPPYFIRE_OT_live_add_field.bl_idname, text=t, icon=i).kind = k
+        forces = [o for o in context.scene.objects if o.type == "EMPTY" and o.sloppy_fire_force.kind != "NONE"]
+        self.layout.prop(context.scene.sloppy_fire, "live_field_collection")
         bfields = _field_objects(context.scene)
         for o in forces:
             box = self.layout.box()
@@ -4228,9 +4228,9 @@ def _builtin_ramps():
 
 
 def user_dir(*sub, create=True):
-    """The user's own Turbo Fire presets: <Blender user scripts>/presets/turbo_fire/<sub...> (kept across add-on updates and
+    """The user's own Sloppy Fire presets: <Blender user scripts>/presets/sloppy_fire/<sub...> (kept across add-on updates and
     re-installs; plain files that can be copied or shared). effects/<Category>/ = effect presets, ramps/ = colour ramp presets"""
-    path = os.path.join(bpy.utils.user_resource("SCRIPTS"), "presets", "turbo_fire", *sub)
+    path = os.path.join(bpy.utils.user_resource("SCRIPTS"), "presets", "sloppy_fire", *sub)
     if create:
         os.makedirs(path, exist_ok=True)
     return path
@@ -4265,13 +4265,13 @@ def _migrate_ramps():
             path = os.path.join(user_dir("ramps"), safe_name(name) + ".json")
             if not os.path.exists(path):
                 write_json(path, dict(p, name=name))
-        os.replace(old, old + ".moved")                     # kept, in case: the ramps now live in presets/turbo_fire/ramps
+        os.replace(old, old + ".moved")                     # kept, in case: the ramps now live in presets/sloppy_fire/ramps
     except (OSError, ValueError):
         pass
 
 
 def _user_ramps():
-    """{name: ramp} of the user's ramp presets (presets/turbo_fire/ramps/*.json)"""
+    """{name: ramp} of the user's ramp presets (presets/sloppy_fire/ramps/*.json)"""
     import json
     out = {}
     folder = user_dir("ramps", create=False)
@@ -4328,8 +4328,8 @@ def _ramp_icon(p):
     return pc[key].icon_id
 
 
-class TURBOFIRE_OT_ramp_preset_apply(bpy.types.Operator):
-    bl_idname = "turbo_fire.ramp_preset_apply"
+class SLOPPYFIRE_OT_ramp_preset_apply(bpy.types.Operator):
+    bl_idname = "sloppy_fire.ramp_preset_apply"
     bl_label = "Use Ramp Preset"
     bl_description = "Replace this colour ramp with the preset"
     bl_options = {"REGISTER", "UNDO", "INTERNAL"}
@@ -4354,8 +4354,8 @@ class TURBOFIRE_OT_ramp_preset_apply(bpy.types.Operator):
         return {"FINISHED"}
 
 
-class TURBOFIRE_OT_ramp_preset_save(bpy.types.Operator):
-    bl_idname = "turbo_fire.ramp_preset_save"
+class SLOPPYFIRE_OT_ramp_preset_save(bpy.types.Operator):
+    bl_idname = "sloppy_fire.ramp_preset_save"
     bl_label = "Save Ramp Preset"
     bl_description = "Save this colour ramp under a name, for every file. The same name replaces the saved ramp"
     bl_options = {"REGISTER", "INTERNAL"}
@@ -4381,8 +4381,8 @@ class TURBOFIRE_OT_ramp_preset_save(bpy.types.Operator):
         return {"FINISHED"}
 
 
-class TURBOFIRE_OT_ramp_preset_delete(bpy.types.Operator):
-    bl_idname = "turbo_fire.ramp_preset_delete"
+class SLOPPYFIRE_OT_ramp_preset_delete(bpy.types.Operator):
+    bl_idname = "sloppy_fire.ramp_preset_delete"
     bl_label = "Delete Ramp Preset"
     bl_description = "Delete this saved ramp preset (for every file)"
     bl_options = {"REGISTER", "INTERNAL"}
@@ -4415,7 +4415,7 @@ class _RampPresets:
         col = lay.column(align=True)
         col.label(text="Built-in")
         for name, p in _builtin_ramps().items():
-            op = col.operator(TURBOFIRE_OT_ramp_preset_apply.bl_idname, text=name, icon_value=_ramp_icon(p))
+            op = col.operator(SLOPPYFIRE_OT_ramp_preset_apply.bl_idname, text=name, icon_value=_ramp_icon(p))
             op.kind, op.name, op.builtin = self.kind, name, True
         lay.separator()
         col = lay.column(align=True)
@@ -4425,40 +4425,40 @@ class _RampPresets:
             col.label(text="None yet", icon="INFO")
         for name in sorted(user, key=str.lower):
             row = col.row(align=True)
-            op = row.operator(TURBOFIRE_OT_ramp_preset_apply.bl_idname, text=name, icon_value=_ramp_icon(user[name]))
+            op = row.operator(SLOPPYFIRE_OT_ramp_preset_apply.bl_idname, text=name, icon_value=_ramp_icon(user[name]))
             op.kind, op.name, op.builtin = self.kind, name, False
-            row.operator(TURBOFIRE_OT_ramp_preset_delete.bl_idname, text="", icon="X").name = name
+            row.operator(SLOPPYFIRE_OT_ramp_preset_delete.bl_idname, text="", icon="X").name = name
         lay.separator()
-        lay.operator(TURBOFIRE_OT_ramp_preset_save.bl_idname, text="Save Current Ramp...", icon="ADD").kind = self.kind
+        lay.operator(SLOPPYFIRE_OT_ramp_preset_save.bl_idname, text="Save Current Ramp...", icon="ADD").kind = self.kind
 
 
-class TURBOFIRE_PT_ramp_presets_flame(_RampPresets, bpy.types.Panel):
+class SLOPPYFIRE_PT_ramp_presets_flame(_RampPresets, bpy.types.Panel):
     kind = "flame"
 
 
-class TURBOFIRE_PT_ramp_presets_smoke(_RampPresets, bpy.types.Panel):
+class SLOPPYFIRE_PT_ramp_presets_smoke(_RampPresets, bpy.types.Panel):
     kind = "smoke"
 
 
-class TURBOFIRE_PT_live_look(_LiveSub, bpy.types.Panel):
+class SLOPPYFIRE_PT_live_look(_LiveSub, bpy.types.Panel):
     bl_label = "Look"
     bl_options = set()
 
     def draw(self, context):
-        s = context.scene.turbo_fire
+        s = context.scene.sloppy_fire
         lay = self.layout
         row = lay.row()
         grid = row.grid_flow(row_major=True, columns=4, even_columns=True, align=True)
         for k in LOOKS:
             grid.prop_enum(s, "live_look", k)
-        row.popover("TURBOFIRE_PT_look_manager", text="", icon="PRESET")
+        row.popover("SLOPPYFIRE_PT_look_manager", text="", icon="PRESET")
         rn = _ramp_nodes()
         col = lay.column()
         col.use_property_split = True
         col.use_property_decorate = False
         col.prop(s, "live_flame_mode")
         if s.live_flame_mode == "RAMP" and rn:
-            col.popover(TURBOFIRE_PT_ramp_presets_flame.__name__, text="Ramp Presets", icon="PRESET")
+            col.popover(SLOPPYFIRE_PT_ramp_presets_flame.__name__, text="Ramp Presets", icon="PRESET")
             col.template_color_ramp(bpy.data.node_groups[RAMP_GROUP].nodes["flame"], "color_ramp", expand=True)
             col.prop(s, "live_ramp_start")
             col.prop(s, "live_ramp_end")
@@ -4471,14 +4471,14 @@ class TURBOFIRE_PT_live_look(_LiveSub, bpy.types.Panel):
         col.separator()
         col.prop(s, "live_smoke_mode")
         if s.live_smoke_mode != "FLAT" and rn:
-            col.popover(TURBOFIRE_PT_ramp_presets_smoke.__name__, text="Ramp Presets", icon="PRESET")
+            col.popover(SLOPPYFIRE_PT_ramp_presets_smoke.__name__, text="Ramp Presets", icon="PRESET")
             col.template_color_ramp(bpy.data.node_groups[RAMP_GROUP].nodes["smoke"], "color_ramp", expand=True)
             col.prop(s, "live_smoke_ramp_curve", slider=True)
         else:
             col.prop(s, "live_smoke_color")
         row = col.row(align=True)
         row.prop(s, "live_smoke_ramp_end")
-        row.operator(TURBOFIRE_OT_live_measure_density.bl_idname, text="", icon="EYEDROPPER")
+        row.operator(SLOPPYFIRE_OT_live_measure_density.bl_idname, text="", icon="EYEDROPPER")
         col.prop(s, "live_smoke_density")
         col.prop(s, "live_density_contrast")
         col.prop(s, "live_transmit")
@@ -4498,10 +4498,10 @@ class TURBOFIRE_PT_live_look(_LiveSub, bpy.types.Panel):
             box.label(text="Smoke Colour per Emitter", icon="COLOR")
             for o in emitters:
                 row = box.row(align=True)
-                row.prop(o, "turbo_fire_dye", text=o.name)
+                row.prop(o, "sloppy_fire_dye", text=o.name)
                 sub = row.row(align=True)
-                sub.active = o.turbo_fire_dye
-                sub.prop(o, "turbo_fire_dye_color", text="")
+                sub.active = o.sloppy_fire_dye
+                sub.prop(o, "sloppy_fire_dye_color", text="")
         col.separator()
         col.prop(s, "live_scene_lights")
         used, dropped = _scene_lamps(s, _box(dom, sim) @ Vector((0.5, 0.5, 0.5))) if sim else ([], [])
@@ -4514,7 +4514,7 @@ class TURBOFIRE_PT_live_look(_LiveSub, bpy.types.Panel):
         if s.live_scene_lights and dropped:
             sub.label(text="Not used (only 4): " + ", ".join(dropped), icon="INFO")
         if not used:
-            col.operator(TURBOFIRE_OT_live_render_sun.bl_idname, icon="LIGHT_SUN")
+            col.operator(SLOPPYFIRE_OT_live_render_sun.bl_idname, icon="LIGHT_SUN")
         for p in ("live_light_intensity", "live_shadow", "live_ambient", "live_edge_fade", "live_bottom_fade", "live_ray_quality", "live_pixelate"):
             col.prop(s, p)
         sub = col.column()
@@ -4528,16 +4528,16 @@ class TURBOFIRE_PT_live_look(_LiveSub, bpy.types.Panel):
         sub.prop(s, "live_preview_rate")
 
 
-class TURBOFIRE_PT_live_glow(_LiveSub, bpy.types.Panel):
+class SLOPPYFIRE_PT_live_glow(_LiveSub, bpy.types.Panel):
     bl_label = "Inner Glow"
-    bl_parent_id = "TURBOFIRE_PT_live_look"
+    bl_parent_id = "SLOPPYFIRE_PT_live_look"
     bl_options = set()
 
     def draw_header(self, context):
-        self.layout.prop(context.scene.turbo_fire, "live_glow", text="")
+        self.layout.prop(context.scene.sloppy_fire, "live_glow", text="")
 
     def draw(self, context):
-        s = context.scene.turbo_fire
+        s = context.scene.sloppy_fire
         col = self.layout.column()
         col.use_property_split = True
         col.use_property_decorate = False
@@ -4546,12 +4546,12 @@ class TURBOFIRE_PT_live_glow(_LiveSub, bpy.types.Panel):
             col.prop(s, p)
 
 
-class TURBOFIRE_PT_live_filters(_LiveSub, bpy.types.Panel):
+class SLOPPYFIRE_PT_live_filters(_LiveSub, bpy.types.Panel):
     bl_label = "Volume Filters"
-    bl_parent_id = "TURBOFIRE_PT_live_look"
+    bl_parent_id = "SLOPPYFIRE_PT_live_look"
 
     def draw(self, context):
-        s = context.scene.turbo_fire
+        s = context.scene.sloppy_fire
         self.props = ("live_filter_sharpen", "live_filter_sharpen_what", "live_filter_dilate", "live_filter_dilate_what",
                       "live_filter_motion_blur", "live_filter_modulation", "live_slice") + (
             ("live_slice_from", "live_slice_to", "live_slice_soft") if s.live_slice != "NONE" else ())
@@ -4559,8 +4559,8 @@ class TURBOFIRE_PT_live_filters(_LiveSub, bpy.types.Panel):
         self.layout.label(text="Filters change what you see and bake, not the simulation", icon="INFO")
 
 
-class TURBOFIRE_OT_live_frame(bpy.types.Operator):
-    bl_idname = "turbo_fire.live_frame"
+class SLOPPYFIRE_OT_live_frame(bpy.types.Operator):
+    bl_idname = "sloppy_fire.live_frame"
     bl_label = "Frame Fire"
     bl_description = "Bring the whole fire box into view"
 
@@ -4582,63 +4582,63 @@ class TURBOFIRE_OT_live_frame(bpy.types.Operator):
         return {"FINISHED"}
 
 
-class TURBOFIRE_OT_live_apply_preset(bpy.types.Operator):
-    bl_idname = "turbo_fire.live_apply_preset"
+class SLOPPYFIRE_OT_live_apply_preset(bpy.types.Operator):
+    bl_idname = "sloppy_fire.live_apply_preset"
     bl_label = "Apply Preset"
     bl_description = "Set every setting to the preset picked in the list (and restart the fire)"
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
-        apply_preset(context.scene.turbo_fire)
+        apply_preset(context.scene.sloppy_fire)
         return {"FINISHED"}
 
 
-class TURBOFIRE_OT_live_restore_preset(bpy.types.Operator):
-    bl_idname = "turbo_fire.live_restore_preset"
+class SLOPPYFIRE_OT_live_restore_preset(bpy.types.Operator):
+    bl_idname = "sloppy_fire.live_restore_preset"
     bl_label = "Reset to Preset"
     bl_description = "Set every setting back to the values of the preset in use (and restart the fire)"
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
-        s = context.scene.turbo_fire
+        s = context.scene.sloppy_fire
         apply_preset(s, used_preset(s))
         return {"FINISHED"}
 
 
-class TURBOFIRE_OT_live_psystem(bpy.types.Operator):
-    bl_idname = "turbo_fire.live_psystem"
+class SLOPPYFIRE_OT_live_psystem(bpy.types.Operator):
+    bl_idname = "sloppy_fire.live_psystem"
     bl_label = "Particle System"
     bl_description = "Add another particle system (up to 4 in all), or remove one"
     bl_options = {"REGISTER", "UNDO"}
     remove: bpy.props.IntProperty(default=-1, options={"SKIP_SAVE"})
 
     def execute(self, context):
-        coll = context.scene.turbo_fire_psystems
+        coll = context.scene.sloppy_fire_psystems
         if self.remove >= 0:
             coll.remove(self.remove)
         elif len(coll) < 3:
             ps = coll.add()
-            ps.live_particles = "ASH" if context.scene.turbo_fire.live_particles != "ASH" else "DEBRIS"
+            ps.live_particles = "ASH" if context.scene.sloppy_fire.live_particles != "ASH" else "DEBRIS"
         _redraw()
         return {"FINISHED"}
 
 
-class TURBOFIRE_PT_live_particles(_LiveSub, bpy.types.Panel):
+class SLOPPYFIRE_PT_live_particles(_LiveSub, bpy.types.Panel):
     bl_label = "Particles"
 
     def draw(self, context):
-        _draw_particles(self.layout, context.scene.turbo_fire)
-        for i, ps in enumerate(context.scene.turbo_fire_psystems):
+        _draw_particles(self.layout, context.scene.sloppy_fire)
+        for i, ps in enumerate(context.scene.sloppy_fire_psystems):
             box = self.layout.box()
             row = box.row()
             row.label(text=f"Particle System {i + 2}", icon="PARTICLES")
-            row.operator(TURBOFIRE_OT_live_psystem.bl_idname, text="", icon="X", emboss=False).remove = i
+            row.operator(SLOPPYFIRE_OT_live_psystem.bl_idname, text="", icon="X", emboss=False).remove = i
             _draw_particles(box, ps)
-        if len(context.scene.turbo_fire_psystems) < 3:
-            self.layout.operator(TURBOFIRE_OT_live_psystem.bl_idname, text="Add Particle System", icon="ADD")
+        if len(context.scene.sloppy_fire_psystems) < 3:
+            self.layout.operator(SLOPPYFIRE_OT_live_psystem.bl_idname, text="Add Particle System", icon="ADD")
 
 
-class TURBOFIRE_PT_live_advanced(_LiveSub, bpy.types.Panel):
+class SLOPPYFIRE_PT_live_advanced(_LiveSub, bpy.types.Panel):
     bl_label = "Advanced"
     props = ("live_speed", "live_timeline_play", "live_play_timeline", "live_substeps", "live_pressure_solver", "live_pressure_cycles", "live_pressure_iterations", "live_half_precision",
              "live_adaptive", "live_bake_step",
@@ -4999,7 +4999,7 @@ LIVE_PROPS = dict(
         name="Pressure Solver", default="MULTIGRID",
         items=(("MULTIGRID", "Multigrid", "Solves the pressure on the grid and on smaller copies of it: accurate at any resolution, so a fire "
                                           "looks nearly the same at Mid and Ultra. Faster than Jacobi on big grids"),
-               ("JACOBI", "Jacobi", "The solver of Turbo Fire 0.5 and older. Fewer iterations leave the flow less exact: a livelier fire that "
+               ("JACOBI", "Jacobi", "The solver of Sloppy Fire 0.5 and older. Fewer iterations leave the flow less exact: a livelier fire that "
                                     "gets taller and faster at high resolutions"))),
     live_pressure_cycles=bpy.props.IntProperty(name="Pressure Cycles", default=2, min=1, max=6,
                                                description="Multigrid cycles per step. 2 is nearly exact; 1 is faster and a little looser"),
@@ -5068,16 +5068,16 @@ def _draw_particles(layout, ps):
             row.active = not off.get(p, False)
             row.prop(ps, p)
 # an extra particle system: the same settings (and names) as the main one, so one code path serves both
-TurboFireParticles = type("TurboFireParticles", (bpy.types.PropertyGroup,), {"__annotations__": {k: LIVE_PROPS[k] for k in PARTICLE_PROPS}})
+SloppyFireParticles = type("SloppyFireParticles", (bpy.types.PropertyGroup,), {"__annotations__": {k: LIVE_PROPS[k] for k in PARTICLE_PROPS}})
 
-classes = (TurboFireForce, TurboFireEmitter, TURBOFIRE_GGT_domain_box, TURBOFIRE_OT_live_add_force, TURBOFIRE_OT_live_add_field,
-           TURBOFIRE_OT_live_emitter_nodes, TURBOFIRE_PT_force, TURBOFIRE_OT_live_start, TURBOFIRE_OT_live_play, TURBOFIRE_OT_live_step,
-           TURBOFIRE_OT_live_render_sun, TURBOFIRE_OT_live_fit_box, TURBOFIRE_OT_live_measure_density, TURBOFIRE_OT_live_pause_all, TURBOFIRE_OT_live_reset, TURBOFIRE_OT_live_remove,
-           TURBOFIRE_OT_live_bake, TURBOFIRE_OT_live_emitters,
-           TURBOFIRE_OT_live_colliders, TURBOFIRE_PT_live, TURBOFIRE_PT_live_sim, TURBOFIRE_PT_live_forces, TURBOFIRE_PT_live_look, TURBOFIRE_PT_live_glow,
-           TURBOFIRE_PT_live_filters, TURBOFIRE_OT_live_psystem, TURBOFIRE_OT_live_restore_preset, TURBOFIRE_OT_live_apply_preset, TURBOFIRE_OT_live_frame, TURBOFIRE_PT_live_particles,
-           TURBOFIRE_PT_live_advanced, TURBOFIRE_OT_ramp_preset_apply, TURBOFIRE_OT_ramp_preset_save, TURBOFIRE_OT_ramp_preset_delete,
-           TURBOFIRE_PT_ramp_presets_flame, TURBOFIRE_PT_ramp_presets_smoke)
+classes = (SloppyFireForce, SloppyFireEmitter, SLOPPYFIRE_GGT_domain_box, SLOPPYFIRE_OT_live_add_force, SLOPPYFIRE_OT_live_add_field,
+           SLOPPYFIRE_OT_live_emitter_nodes, SLOPPYFIRE_PT_force, SLOPPYFIRE_OT_live_start, SLOPPYFIRE_OT_live_play, SLOPPYFIRE_OT_live_step,
+           SLOPPYFIRE_OT_live_render_sun, SLOPPYFIRE_OT_live_fit_box, SLOPPYFIRE_OT_live_measure_density, SLOPPYFIRE_OT_live_pause_all, SLOPPYFIRE_OT_live_reset, SLOPPYFIRE_OT_live_remove,
+           SLOPPYFIRE_OT_live_bake, SLOPPYFIRE_OT_live_emitters,
+           SLOPPYFIRE_OT_live_colliders, SLOPPYFIRE_PT_live, SLOPPYFIRE_PT_live_sim, SLOPPYFIRE_PT_live_forces, SLOPPYFIRE_PT_live_look, SLOPPYFIRE_PT_live_glow,
+           SLOPPYFIRE_PT_live_filters, SLOPPYFIRE_OT_live_psystem, SLOPPYFIRE_OT_live_restore_preset, SLOPPYFIRE_OT_live_apply_preset, SLOPPYFIRE_OT_live_frame, SLOPPYFIRE_PT_live_particles,
+           SLOPPYFIRE_PT_live_advanced, SLOPPYFIRE_OT_ramp_preset_apply, SLOPPYFIRE_OT_ramp_preset_save, SLOPPYFIRE_OT_ramp_preset_delete,
+           SLOPPYFIRE_PT_ramp_presets_flame, SLOPPYFIRE_PT_ramp_presets_smoke)
 
 
 def register():
@@ -5087,13 +5087,13 @@ def register():
     _PREVIEWS["ramps"] = bpy.utils.previews.new()
     _PRESET_ITEMS.clear()
     _migrate_ramps()
-    bpy.types.Object.turbo_fire_force = bpy.props.PointerProperty(type=TurboFireForce)
-    bpy.types.Object.turbo_fire_emitter = bpy.props.PointerProperty(type=TurboFireEmitter)
-    bpy.utils.register_class(TurboFireParticles)
-    bpy.types.Scene.turbo_fire_psystems = bpy.props.CollectionProperty(type=TurboFireParticles)
-    bpy.types.Object.turbo_fire_dye = bpy.props.BoolProperty(
-        name="Own Smoke Colour", description="This emitter gives its smoke its own colour (Turbo Fire live). Colours mix where the smoke meets")
-    bpy.types.Object.turbo_fire_dye_color = bpy.props.FloatVectorProperty(
+    bpy.types.Object.sloppy_fire_force = bpy.props.PointerProperty(type=SloppyFireForce)
+    bpy.types.Object.sloppy_fire_emitter = bpy.props.PointerProperty(type=SloppyFireEmitter)
+    bpy.utils.register_class(SloppyFireParticles)
+    bpy.types.Scene.sloppy_fire_psystems = bpy.props.CollectionProperty(type=SloppyFireParticles)
+    bpy.types.Object.sloppy_fire_dye = bpy.props.BoolProperty(
+        name="Own Smoke Colour", description="This emitter gives its smoke its own colour (Sloppy Fire live). Colours mix where the smoke meets")
+    bpy.types.Object.sloppy_fire_dye_color = bpy.props.FloatVectorProperty(
         name="Smoke Colour", subtype="COLOR", size=3, min=0.0, max=1.0, default=(0.9, 0.2, 0.6),
         description="The colour of this emitter's smoke")
     if _geom_update not in bpy.app.handlers.depsgraph_update_post:
@@ -5108,7 +5108,7 @@ def register():
     if kc is not None:                                       # Esc pauses a playing fire (only while one plays: see the poll)
         for km_name, space in (("3D View", "VIEW_3D"), ("Screen", "EMPTY")):
             km = kc.keymaps.new(name=km_name, space_type=space)
-            _KEYMAPS.append((km, km.keymap_items.new(TURBOFIRE_OT_live_pause_all.bl_idname, "ESC", "PRESS")))
+            _KEYMAPS.append((km, km.keymap_items.new(SLOPPYFIRE_OT_live_pause_all.bl_idname, "ESC", "PRESS")))
     if not bpy.app.timers.is_registered(_preview_tick):
         bpy.app.timers.register(_preview_tick, first_interval=0.5, persistent=True)
 
@@ -5127,15 +5127,15 @@ def unregister():
     for lst, fn in _TL_HANDLERS():
         if fn in lst:
             lst.remove(fn)
-    del bpy.types.Object.turbo_fire_dye, bpy.types.Object.turbo_fire_dye_color, bpy.types.Object.turbo_fire_force
-    del bpy.types.Object.turbo_fire_emitter
-    del bpy.types.Scene.turbo_fire_psystems
+    del bpy.types.Object.sloppy_fire_dye, bpy.types.Object.sloppy_fire_dye_color, bpy.types.Object.sloppy_fire_force
+    del bpy.types.Object.sloppy_fire_emitter
+    del bpy.types.Scene.sloppy_fire_psystems
     if _PREVIEWS.get("pc") is not None:
         bpy.utils.previews.remove(_PREVIEWS.pop("pc"))
     if _PREVIEWS.get("ramps") is not None:
         bpy.utils.previews.remove(_PREVIEWS.pop("ramps"))
     _PRESET_ITEMS.clear()
-    bpy.utils.unregister_class(TurboFireParticles)
+    bpy.utils.unregister_class(SloppyFireParticles)
     _FIELDS.clear()
     _DUMMY.clear()
     _PLAYING.clear()

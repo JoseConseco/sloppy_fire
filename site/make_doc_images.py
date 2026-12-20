@@ -101,7 +101,7 @@ def tf_lights():
 
 
 def panel(name, crop_h):
-    """a sidebar panel (window x 1120 - 1535) from the top of the Turbo Fire panel"""
+    """a sidebar panel (window x 1120 - 1535) from the top of the Sloppy Fire panel"""
     return raw(name, (1120, 60, 1535, 60 + crop_h))
 
 
@@ -113,7 +113,7 @@ def tf_panels():
 
 
 def tf_sprites():
-    """turbo_fire.sprite_export, Bonfire, every pass, 1 x 1 sheet of frame 70, cell 384 (folder RAW/sprites)"""
+    """sloppy_fire.sprite_export, Bonfire, every pass, 1 x 1 sheet of frame 70, cell 384 (folder RAW/sprites)"""
     keys = [("full", "Full Image"), ("smoke", "Smoke"), ("flames", "Flames"), ("alpha", "Alpha"), ("masks", "Masks"),
             ("depth", "Depth"), ("normal", "Normal From Density"), ("motion", "Motion Vectors"),
             ("sixway_RTBA", "Six-Way: right, top, back"), ("sixway_LBFE", "Six-Way: left, bottom, front")]

@@ -1,4 +1,4 @@
-#  Turbo Fire - live GPU fire, smoke and explosions in the viewport
+#  Sloppy Fire - live GPU fire, smoke and explosions in the viewport
 #  (c) 2026 Bartosz Styperek
 #
 # ##### BEGIN GPL LICENSE BLOCK #####
@@ -10,6 +10,7 @@
 if "bpy" in locals():
     import importlib
 
+    importlib.reload(migrate)  # noqa: F821
     importlib.reload(live_shaders)  # noqa: F821
     importlib.reload(live_presets)  # noqa: F821
     importlib.reload(live)  # noqa: F821
@@ -19,12 +20,13 @@ if "bpy" in locals():
     importlib.reload(sprites)  # noqa: F821
     importlib.reload(settings)  # noqa: F821
 else:
-    from . import live_shaders, live_presets, live, preset_manager, preset_mix, look_manager, sprites, settings  # noqa: F401
+    from . import migrate, live_shaders, live_presets, live, preset_manager, preset_mix, look_manager, sprites, settings  # noqa: F401
 
 import bpy  # noqa: E402, F401 - its presence in locals() marks a reload
 
 
 def register():
+    migrate.register()
     settings.register()
     live.register()
     preset_manager.register()
@@ -40,3 +42,4 @@ def unregister():
     preset_manager.unregister()
     live.unregister()
     settings.unregister()
+    migrate.unregister()

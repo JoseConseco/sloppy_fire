@@ -1,7 +1,7 @@
-"""Smoke test: start every Turbo Fire preset and check the simulation produces fire.
+"""Smoke test: start every Sloppy Fire preset and check the simulation produces fire.
 
 How to run: open Blender WITH a window (a GPU is needed, not --background), with the
-Turbo Fire add-on enabled.  Open this file in the Text Editor and press Run Script,
+Sloppy Fire add-on enabled.  Open this file in the Text Editor and press Run Script,
 or send it to Blender through the MCP / socket.  Results go to the system console.
 Set ONLY = ["CAMPFIRE", "TORCH"] to test just some presets.
 WARNING: it deletes all objects in the current scene except "Light" and "Camera".
@@ -18,18 +18,18 @@ EXTRA_FRAMES = 20    # more frames for a preset that is still empty
 
 
 def find_module():
-    for name in ("bl_ext.user_default.turbo_fire.live", "turbo_fire.live"):
+    for name in ("bl_ext.user_default.sloppy_fire.live", "sloppy_fire.live"):
         if name in sys.modules:
             return sys.modules[name]
     for name, mod in sys.modules.items():
-        if name.endswith("turbo_fire.live") and hasattr(mod, "PRESETS"):
+        if name.endswith("sloppy_fire.live") and hasattr(mod, "PRESETS"):
             return mod
-    raise RuntimeError("turbo_fire.live is not loaded - enable the add-on first")
+    raise RuntimeError("sloppy_fire.live is not loaded - enable the add-on first")
 
 
 live = find_module()
 sc = bpy.context.scene
-s = sc.turbo_fire
+s = sc.sloppy_fire
 
 
 def clear_scene():
@@ -63,7 +63,7 @@ def run_one(key):
     s.live_preset_category = cat
     live.apply_preset(s, key)
     sc.cursor.location = (0, 0, 0)
-    bpy.ops.turbo_fire.live_start()          # nothing selected -> makes its own domain
+    bpy.ops.sloppy_fire.live_start()          # nothing selected -> makes its own domain
     live._PLAYING.clear()
     w = bpy.context.window
     with bpy.context.temp_override(window=w, screen=w.screen):
