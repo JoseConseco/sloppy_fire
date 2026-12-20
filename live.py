@@ -445,6 +445,7 @@ class LiveSim:
         self.pcursor, self.pfrac = {}, {}          # per particle system: next index to spawn, fraction of a particle carried over
         self.shift = [0, 0, 0]                     # follow domain: voxels the box moved since the start
         self.follow_offset = None                  # follow domain: box position - emitters' centre, at the start
+        self.half = bool(s.live_half_precision)
         self._emit_points(s, emitters)
         self._alloc()
 
@@ -483,7 +484,7 @@ class LiveSim:
         for k, fmt in (("vel", "RGBA32F"), ("vel2", "RGBA32F"), ("scal", "RGBA32F"), ("scal2", "RGBA32F"), ("hat", "RGBA32F"), ("velh", "RGBA32F"),
                        ("crl", "RGBA32F"), ("mask", "R32F"), ("solid", "R32F"), ("nbr", "R32F"), ("div", "R32F"), ("p", "R32F"), ("p2", "R32F"),
                        ("light", "RGBA32F"), ("shad", "RGBA32F")):
-            if HALF and k in HALF_GRIDS:
+            if self.half and k in HALF_GRIDS:
                 fmt = fmt.replace("32F", "16F")
             t = gpu.types.GPUTexture(tuple((v + 1) // 2 for v in n) if k in ("light", "shad") else n, format=fmt)
             t.clear(format="FLOAT", value=(0.0, 0.0, 0.0, 0.0) if fmt.startswith("RGBA") else (0.0,))
@@ -869,6 +870,15 @@ class LiveSim:
         self._follow(s)
         if self.emit_key != (s.live_emit_from, bool(s.live_solid_emitter)):
             self._emit_points(s)
+        if self.half != bool(s.live_half_precision):        # Half Precision switched: the in-between grids in the other format
+            self.half = bool(s.live_half_precision)
+            for k in HALF_GRIDS:
+                t = gpu.types.GPUTexture(tuple((v + 1) // 2 for v in self.N) if k in ("light", "shad") else self.N,
+                                         format="RGBA16F" if self.half else "RGBA32F")
+                t.clear(format="FLOAT", value=(0.0, 0.0, 0.0, 0.0))
+                t.filter_mode(True)
+                self.tex[k] = t
+            self.light_key = None                           # (the lighting is made again)
         count, width = self._upload_points()
         self.npts, self.wpts = count, width
         g = self._active_groups(s)
@@ -1382,7 +1392,6 @@ MASK_MODES = ("NONE", "DENSITY", "TEMPERATURE", "FLAME")
 # 16 bit floats for the grids below: in-between results, made and used up within one step (13% faster, a quarter less GPU
 # memory; 1-2% less smoke). The grids that build up over the steps stay 32 bit: in 16 bit the tiny change one substep makes
 # is rounded away (16 bit velocity: the gas 16% slower; 16 bit smoke: 4% less of it). The pressure grids stay 32 bit too
-HALF = True
 HALF_GRIDS = ("hat", "velh", "crl", "light", "shad")
 MG = dict(pre=2, post=2, coarse=16, omega=6.0 / 7.0, levels=6)   # multigrid pressure: smoothing per level down / up, on the coarsest level
 _UBOS = {}   # one uniform buffer per fire, kept alive: freeing it while the GPU still reads it crashes Blender
@@ -4521,8 +4530,8 @@ class TURBOFIRE_PT_live_particles(_LiveSub, bpy.types.Panel):
 
 class TURBOFIRE_PT_live_advanced(_LiveSub, bpy.types.Panel):
     bl_label = "Advanced"
-    props = ("live_speed", "live_timeline_play", "live_play_timeline", "live_substeps", "live_pressure_solver", "live_pressure_cycles", "live_pressure_iterations", "live_adaptive",
-             "live_bake_step",
+    props = ("live_speed", "live_timeline_play", "live_play_timeline", "live_substeps", "live_pressure_solver", "live_pressure_cycles", "live_pressure_iterations", "live_half_precision",
+             "live_adaptive", "live_bake_step",
              "live_bake_range",
              "live_bake_start", "live_bake_end", "live_loop", "live_loop_blend", "live_show_status", "live_box_gizmo", "live_box_symmetric")
 
@@ -4867,6 +4876,10 @@ LIVE_PROPS = dict(
                                         description="Grid resolution along the longest side of the domain"),
     live_speed=bpy.props.FloatProperty(name="Speed", description="Simulation time per step: 1 = real time at 24 fps", default=1.0, min=0.05, soft_max=3.0),
     live_substeps=bpy.props.IntProperty(name="Substeps", description="Steps per update: more is stabler and slower", default=4, min=1, max=8),
+    live_half_precision=bpy.props.BoolProperty(
+        name="Half Precision", default=False,
+        description="16 bit numbers for the in-between results of each step (not for the flow, the smoke or the pressure). "
+                    "About 13% faster and a quarter less GPU memory on big grids; the fire changes by 1-2%"),
     live_pressure_solver=bpy.props.EnumProperty(
         name="Pressure Solver", default="MULTIGRID",
         items=(("MULTIGRID", "Multigrid", "Solves the pressure on the grid and on smaller copies of it: accurate at any resolution, so a fire "
