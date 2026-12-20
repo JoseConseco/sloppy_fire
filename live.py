@@ -563,7 +563,7 @@ class LiveSim:
             pts = self.pts_vox
             if pts is not None and len(pts):               # the emitters are always inside
                 top = max(top, int(pts[:, 2].max()) + 1)
-            self.zact = max(self.zact, min(nz, top + max(12, int(nz * 0.15))))
+            self.zact = max(self.zact, min(nz, top + max(12 * self.h, int(nz * 0.15))))   # (12 flow cells)
         return g[0], g[1], (max(self.zact, 1) + GROUP - 1) // GROUP
 
     def _run(self, name, samplers=(), images=(), **consts):
