@@ -615,16 +615,33 @@ void main(){
   imageStore(dst, c, vec4(d));
 }""",
     ),
-    "jacobi": dict(
-        samplers=[("prs", "FLOAT_3D"), ("div", "FLOAT_3D"), ("solid", "FLOAT_3D")],
+    # which of a cell's six neighbours are solid, as bits (+x, -x, +y, -y, +z, -z): made once per step,
+    # so each pressure iteration reads one value here and not six of the solid grid
+    "nbrmask": dict(
+        samplers=[("solid", "FLOAT_3D")],
         images=[("dst", "R32F", "WRITE")],
         consts=[("VEC3", "N")],
-        src=PRESSURE_AT + """
+        src="""
+float S(ivec3 c) { return (!outside(c, N) && c.z >= 0 && texelFetch(solid, c, 0).r > 0.5) ? 1.0 : 0.0; }
+void main(){
+  ivec3 c = cell(); if (outside(c, N)) return;
+  float m = S(c + ivec3(1,0,0)) + 2.0 * S(c - ivec3(1,0,0)) + 4.0 * S(c + ivec3(0,1,0))
+          + 8.0 * S(c - ivec3(0,1,0)) + 16.0 * S(c + ivec3(0,0,1)) + 32.0 * S(c - ivec3(0,0,1));
+  imageStore(dst, c, vec4(m));
+}""",
+    ),
+    "jacobi": dict(
+        samplers=[("prs", "FLOAT_3D"), ("div", "FLOAT_3D"), ("nbr", "FLOAT_3D")],
+        images=[("dst", "R32F", "WRITE")],
+        consts=[("VEC3", "N")],
+        src=PRESSURE_AT.replace(PRESSURE_SOLID, "") + """
 void main(){
   ivec3 c = cell(); if (outside(c, N)) return;
   float pc = texelFetch(prs, c, 0).r;
-  float s = P(c + ivec3(1,0,0), pc) + P(c - ivec3(1,0,0), pc) + P(c + ivec3(0,1,0), pc)
-          + P(c - ivec3(0,1,0), pc) + P(c + ivec3(0,0,1), pc) + P(c - ivec3(0,0,1), pc);
+  int m = int(texelFetch(nbr, c, 0).r + 0.5);
+  float s = ((m & 1) != 0 ? pc : P(c + ivec3(1,0,0), pc)) + ((m & 2) != 0 ? pc : P(c - ivec3(1,0,0), pc))
+          + ((m & 4) != 0 ? pc : P(c + ivec3(0,1,0), pc)) + ((m & 8) != 0 ? pc : P(c - ivec3(0,1,0), pc))
+          + ((m & 16) != 0 ? pc : P(c + ivec3(0,0,1), pc)) + ((m & 32) != 0 ? pc : P(c - ivec3(0,0,1), pc));
   imageStore(dst, c, vec4((s - texelFetch(div, c, 0).r) / 6.0));
 }""",
     ),

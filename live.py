@@ -455,7 +455,7 @@ class LiveSim:
     def _alloc(self):
         n = self.N
         for k, fmt in (("vel", "RGBA32F"), ("vel2", "RGBA32F"), ("scal", "RGBA32F"), ("scal2", "RGBA32F"), ("hat", "RGBA32F"), ("velh", "RGBA32F"),
-                       ("crl", "RGBA32F"), ("mask", "R32F"), ("solid", "R32F"), ("div", "R32F"), ("p", "R32F"), ("p2", "R32F"),
+                       ("crl", "RGBA32F"), ("mask", "R32F"), ("solid", "R32F"), ("nbr", "R32F"), ("div", "R32F"), ("p", "R32F"), ("p2", "R32F"),
                        ("light", "RGBA32F"), ("shad", "RGBA32F")):
             t = gpu.types.GPUTexture(tuple((v + 1) // 2 for v in n) if k in ("light", "shad") else n, format=fmt)
             t.clear(format="FLOAT", value=(0.0, 0.0, 0.0, 0.0) if fmt.startswith("RGBA") else (0.0,))
@@ -948,8 +948,9 @@ class LiveSim:
         if s.live_expansion > 0.0:                          # keep part of the last pressure: all of it bounces back after a blast
             D(self._run("pscale", images=[("prs", "p")], N=N, k=0.7), *g)
         if solid:
+            D(self._run("nbrmask", samplers=[("solid", "solid")], images=[("dst", "nbr")], N=N), *g)
             for _ in range(s.live_pressure_iterations):
-                D(self._run("jacobi", samplers=[("prs", a), ("div", "div"), ("solid", "solid")], images=[("dst", b)], N=N), *g)
+                D(self._run("jacobi", samplers=[("prs", a), ("div", "div"), ("nbr", "nbr")], images=[("dst", b)], N=N), *g)
                 a, b = b, a
         else:                                               # nothing solid in the box: half the texture reads
             for _ in range(s.live_pressure_iterations):
