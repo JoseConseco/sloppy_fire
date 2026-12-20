@@ -9,7 +9,7 @@ The live mode simulates fire, smoke and sparks on your graphics card, right in t
 
 1. Select the mesh that should burn. You can also select nothing: Turbo Fire then makes a new emitter at the 3D cursor that suits the preset.
 2. Open the sidebar with `N` and click the `Turbo Fire` tab. The `Live GPU Fire` panel is at the top.
-3. Pick a `Category` and a `Preset`. Click the picture under them to see all the presets of the category as pictures. There are 118 presets in seven categories: Fire, Explosions, Smoke & Steam, Jets, Magic, Clouds and Liquids. With nothing selected, `Live GPU Fire` makes an emitter at the 3D cursor that suits the category: a bed for fire, a ball for explosions, a flat blob in the air for clouds, a small spout for liquids. These emitters get a black material (`Turbo Fire Emitter`), so they don't shine through the fire.
+3. Pick a `Category` and a `Preset`. Click the picture under them to see all the presets of the category as pictures. There are 118 presets in seven categories: Fire, Explosions, Smoke & Steam, Jets, Magic, Clouds and Liquids. While the scene has no fire, the preset you pick is set at once. When it has one, picking a preset only shows it: click the check mark next to it (`Apply Preset`, red while the picked preset is not applied) to set it. So you can look through the presets without losing a fire you changed. With nothing selected, `Live GPU Fire` makes an emitter at the 3D cursor that suits the category: a bed for fire, a ball for explosions, a flat blob in the air for clouds, a small spout for liquids. These emitters get a black material (`Turbo Fire Emitter`), so they don't shine through the fire.
 4. Pick the `Quality`. `Mid` is a good start. `High` and `Ultra` need a strong graphics card.
 5. Click `Live GPU Fire`. The fire starts burning at once.
 6. Change the settings in the panels below. Most settings act while the fire burns. Settings that say "Restart to apply" start the fire again.
@@ -25,9 +25,10 @@ The live mode simulates fire, smoke and sparks on your graphics card, right in t
 
 | Button | What it does |
 | --- | --- |
-| Restore Preset (the arrow next to `Preset`) | Sets every setting back to the values of the preset. |
-| Manage Presets (the icon right of the arrow) | Saves your own presets and your versions of the built-in ones. See [Your own presets](#your-own-presets). |
-| Compare / Mix (the icon right of Manage Presets) | Shows which settings differ from a preset and mixes parts of it into yours. See [Compare and mix with a preset](#compare-and-mix-with-a-preset). |
+| Apply Preset (the check mark next to `Preset`) | Sets every setting to the preset picked in the list and restarts the fire. Red while the picked preset is not the one in use. |
+| `In use` (under the picture) | The preset your settings came from, with two buttons: `Reset to Preset` (the arrow) sets every setting back to it, `Update Preset` saves your settings into it (for a built-in preset, your version of it). |
+| Manage Presets (the icon at the end of the `Preset` row) | Saves your own presets and your versions of the built-in ones. See [Your own presets](#your-own-presets). |
+| Compare / Mix (the icon right of the check mark) | Shows which settings differ from the picked preset and mixes parts of it into yours. See [Compare and mix with a preset](#compare-and-mix-with-a-preset). |
 | `Pause` / `Play` | Stops or continues the simulation. With `Play With Timeline` on (the default), it plays and stops the timeline, and the fire plays with the timeline: playing the timeline any way (`Space`, the timeline's own buttons) plays the fire, one step per frame, and stopping it pauses the fire. When the timeline jumps back to its first frame, the fire starts again. `Esc` in the 3D View pauses both. A line at the bottom left of the 3D View tells you whether it plays (turn it off with `Status Line` under `Advanced`). |
 | Step (the arrow next to `Play`) | Runs one frame of the simulation, so you can look at it frame by frame. |
 | `Restart` | Starts the fire again from the first step. It also fits the box around the emitters again. |
@@ -44,13 +45,12 @@ The line under the buttons shows the grid size and the step count.
 
 ### Compare and mix with a preset
 
-Click the icon right of `Manage Presets` to open `Compare / Mix With Preset`. Your settings are not changed when it opens.
+Pick a preset in the list (it is not applied), then click the icon right of the check mark to open `Compare / Mix With Preset`. Your settings are not changed when it opens. With the preset in use picked, it shows what you changed.
 
-1. Pick the preset to compare with (it starts on the scene's own preset, so you see what you changed).
-2. The list shows only the groups that differ, with the number of different settings: `Emission`, `Combustion`, `Motion`, `Shredding`, `Smoke`, `Wind and Other`, `Look`, `Filters`, `Particles`. Click the arrow of a group to see your value and the preset's value of each setting.
-3. Tick a group to take it from the preset. The fire shows the change at once. Untick it and the group is as it was.
-4. The slider of a group sets how far it goes: numbers and colours blend, switches, choices and colour ramps change from 50% on. `Mix All` sets every slider.
-5. `OK` keeps what you see. `Cancel` (or `Esc`) puts all your settings back.
+1. The list shows only the groups that differ, with the number of different settings: `Emission`, `Combustion`, `Motion`, `Shredding`, `Smoke`, `Wind and Other`, `Look`, `Filters`, `Particles`. Click the arrow of a group to see your value and the preset's value of each setting.
+2. Tick a group to take it from the preset. The fire shows the change at once. Untick it and the group is as it was.
+3. The slider of a group sets how far it goes: numbers and colours blend, switches, choices and colour ramps change from 50% on. `Mix All` sets every slider.
+4. `OK` keeps what you see. `Cancel` (or `Esc`) puts all your settings back.
 
 The arrow at the end of a row takes that one value from the preset. It stays, also after `Cancel`.
 
@@ -58,11 +58,11 @@ To take only the look of a preset: tick `Look` and nothing else.
 
 ### Your own presets
 
-Click the presets icon right of `Preset` to open `Manage Presets`:
+Click the presets icon at the end of the `Preset` row to open `Manage Presets`:
 
 | Button | What it does |
 | --- | --- |
-| `Update "<preset>"` | Saves the current settings into the current preset. For a built-in preset this saves your version of it; the original stays in the add-on. |
+| `Update "<preset>"` | Saves the current settings into the preset in use. For a built-in preset this saves your version of it; the original stays in the add-on. |
 | `Save as New...` | Saves the current settings as a new preset: a name, a category and a tooltip. The name of a preset that already exists in that category replaces it. |
 | `New Picture` | Takes a new picture for the gallery (your own presets and your versions only). |
 | `Restore Default` | Deletes your version of a built-in preset and loads the original. |

@@ -41,7 +41,7 @@ sc.frame_start, sc.frame_end = 1, 48
 sc.frame_set(1)
 s = sc.turbo_fire
 s.live_preset_category = "FIRE"
-s.live_preset = "CAMPFIRE"
+live.apply_preset(s, "CAMPFIRE")
 s.live_quality = "MID"
 p = bpy.context.preferences
 p.inputs.use_mouse_continuous = False

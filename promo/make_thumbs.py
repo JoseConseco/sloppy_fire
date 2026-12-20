@@ -182,12 +182,12 @@ def main():
             want = "SMALL" if key in SMALL else "WICK" if key in WICK else "DOWN" if key in DOWN else want
             if _over.get("emitter") or (cat == "MAGIC" and key not in WICK):   # magic: the ball Turbo Fire makes for it
                 s.live_preset_category = cat
-                s.live_preset = key                   # _new_emitter reads the preset's shape
+                live.apply_preset(s, key)             # _new_emitter reads the preset's shape
                 want, shape = "OWN", None
             if want != shape:
                 dom, shape = scene_setup(cat, want), want
             s.live_preset_category = cat
-            s.live_preset = key                       # applies the preset and restarts
+            live.apply_preset(s, key)                 # applies the preset and restarts
             s.live_resolution = 128
             s.live_substeps = 4
             if dom.get(live.LIVE_TAG + "_manual_box"):

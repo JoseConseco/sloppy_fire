@@ -55,7 +55,7 @@ def simulate(key):
     dom = next(o for o in bpy.data.objects if o.get(live.LIVE_TAG))
     sc.turbo_fire_psystems.clear()
     s.live_preset_category = "CLOUD"
-    s.live_preset = key                                  # applies it, reshapes the emitter, restarts
+    live.apply_preset(s, key)                            # applies it, reshapes the emitter, restarts
     if dom.get(live.LIVE_TAG + "_manual_box"):
         del dom[live.LIVE_TAG + "_manual_box"]
     sim = live.new_sim(dom, s, refit=True)

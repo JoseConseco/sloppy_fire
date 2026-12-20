@@ -69,7 +69,7 @@ def _logs():
 
 def _start(objs, cat, preset, look=None):
     S.live_preset_category = cat
-    S.live_preset = preset
+    sys.modules["bl_ext.user_default.turbo_fire.live"].apply_preset(S, preset)
     if look:
         S.live_look = look
     with agent.ctx():

@@ -61,7 +61,7 @@ def run_one(key):
     s.live_show_status = False
     s.live_timeline_play = False
     s.live_preset_category = cat
-    s.live_preset = key
+    live.apply_preset(s, key)
     sc.cursor.location = (0, 0, 0)
     bpy.ops.turbo_fire.live_start()          # nothing selected -> makes its own domain
     live._PLAYING.clear()

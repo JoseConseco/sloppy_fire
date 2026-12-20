@@ -140,12 +140,9 @@ def kind(key):
 
 
 def _select(s, key):
-    """Show key as the current preset WITHOUT applying it (the settings stay as they are)"""
-    cat = PRESETS[key][0]
-    s["live_preset_category"] = [c[0] for c in CATEGORIES].index(cat)
-    for item in live._preset_items(s, bpy.context):
-        if item[0] == key:
-            s["live_preset"] = item[4]
+    """Show key as the current preset, and the one in use (just saved from the settings), WITHOUT applying it"""
+    live.show_preset(s, key)
+    s.live_preset_used = key
     live._redraw()
 
 
@@ -379,16 +376,16 @@ class TURBOFIRE_OT_preset_update(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return context.scene.turbo_fire.live_preset in PRESETS
+        return live.used_preset(context.scene.turbo_fire) in PRESETS
 
     def invoke(self, context, event):
-        name = PRESETS[context.scene.turbo_fire.live_preset][1]
+        name = PRESETS[live.used_preset(context.scene.turbo_fire)][1]
         return context.window_manager.invoke_props_dialog(self, title=f"Update '{name}' with the current settings?",
                                                           confirm_text="Update", width=340)
 
     def execute(self, context):
         s = context.scene.turbo_fire
-        key = s.live_preset
+        key = live.used_preset(s)                          # the preset the settings came from, not only the one browsed
         cat, name, desc, _o = PRESETS[key]
         if key in USER:
             desc = USER[key][1].get("description", "")
@@ -447,7 +444,8 @@ class TURBOFIRE_OT_preset_restore_default(bpy.types.Operator):
         key = s.live_preset
         _remove_files(USER[key][0])
         reload()
-        s.live_preset = key                                # applies the original
+        if live.used_preset(s) == key:                     # in use: the original's settings
+            live.apply_preset(s, key)
         return {"FINISHED"}
 
 
@@ -474,8 +472,8 @@ class TURBOFIRE_OT_preset_restore_all(bpy.types.Operator):
         for k in [k for k in USER if k in BUILTIN]:
             _remove_files(USER[k][0])
         reload()
-        if changed:
-            s.live_preset = cur
+        if changed and live.used_preset(s) == cur:
+            live.apply_preset(s, cur)
         return {"FINISHED"}
 
 
@@ -509,7 +507,7 @@ class TURBOFIRE_PT_preset_manager(bpy.types.Panel):
 
     def draw(self, context):
         s = context.scene.turbo_fire
-        key = s.live_preset
+        key = live.used_preset(s)
         lay = self.layout
         lay.ui_units_x = 13
         name = PRESETS[key][1] if key in PRESETS else "?"

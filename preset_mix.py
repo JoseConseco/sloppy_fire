@@ -10,7 +10,7 @@ on screen, so the sliders can go back and forth. The arrow on a row takes that o
 import bpy
 
 from . import live, preset_manager
-from .live_presets import BASE, CATEGORIES, LOOK_BASE, LOOKS, PRESETS
+from .live_presets import BASE, LOOK_BASE, LOOKS, PRESETS
 
 # (id, label, settings): the Simulation panel's groups, then what they leave out, the look and the particles
 SIM_GROUPS = [(pid[7:].upper(), label, ((head,) if head else ()) + tuple(props)) for pid, label, _c, head, props in live.TURBOFIRE_PT_live_sim.GROUPS]
@@ -19,7 +19,6 @@ GROUP_OF = {k: g for g, _l, props in SIM_GROUPS for k in props}
 SKIP = {"live_resolution", "live_fire_size_lock", "live_fire_size", "live_follow", "live_follow_object", "live_fit_path"}   # the scene's, not a preset's
 LOOK_EXTRA = {"live_brightness", "live_smoke_density", "live_flame_color", "live_smoke_color"}   # in the Look panel, set by the preset itself
 RAMPS = (("ramp", "Flame Ramp", 0), ("smoke_ramp", "Smoke Ramp", 1))
-_ITEMS = {}
 
 
 def group_of(key):
@@ -144,17 +143,9 @@ def preview(self=None, context=None):
 
 
 def _target(context):
-    m = context.window_manager.turbo_fire_mix
-    return m.preset if m.preset in PRESETS else None
-
-
-def _preset_items(self, context):
-    cat = self.category
-    sig = (cat, len(PRESETS))
-    if sig not in _ITEMS:
-        _ITEMS.clear()
-        _ITEMS[sig] = [(k, v[1], v[2]) for k, v in PRESETS.items() if v[0] == cat] or [("NONE", "-", "")]
-    return _ITEMS[sig]
+    """The preset picked in the panel's list (picking it does not apply it)"""
+    key = context.scene.turbo_fire.live_preset
+    return key if key in PRESETS else None
 
 
 def _set_all(self, context):
@@ -164,10 +155,6 @@ def _set_all(self, context):
 
 
 class TurboFireMix(bpy.types.PropertyGroup):
-    category: bpy.props.EnumProperty(name="Category", items=CATEGORIES, update=preview,
-                                     description="The category of the preset to compare with")
-    preset: bpy.props.EnumProperty(name="Preset", items=_preset_items, update=preview,
-                                   description="The preset to compare and mix with")
     mix_all: bpy.props.FloatProperty(name="Mix All", default=1.0, min=0.0, max=1.0, subtype="FACTOR", update=_set_all,
                                      description="Sets the Mix of every group")
 
@@ -186,8 +173,8 @@ for _g, _label in GROUPS:
 class TURBOFIRE_OT_preset_mix(bpy.types.Operator):
     bl_idname = "turbofire.preset_mix_open"
     bl_label = "Compare / Mix With Preset"
-    bl_description = ("See which settings differ from a preset, in groups, and mix parts of it into your settings (only its look, "
-                      "say). The fire shows every change at once. OK keeps it, Cancel puts your settings back")
+    bl_description = ("See which settings differ from the preset picked in the list, in groups, and mix parts of it into your "
+                      "settings (only its look, say). The fire shows every change at once. OK keeps it, Cancel puts your settings back")
     bl_options = {"REGISTER", "UNDO"}
 
     def invoke(self, context, event):
@@ -195,9 +182,9 @@ class TURBOFIRE_OT_preset_mix(bpy.types.Operator):
         ORIG.clear()                                     # (no preview while the dialog is set up)
         for g, _l in GROUPS:
             m["on_" + g] = False
-        if s.live_preset in PRESETS:                     # start from the scene's own preset: "what did I change?"
-            m.category = PRESETS[s.live_preset][0]
-            m.preset = s.live_preset
+        if _target(context) is None:
+            self.report({"WARNING"}, "Pick a preset in the list first")
+            return {"CANCELLED"}
         ORIG.update(snapshot(s))
         return context.window_manager.invoke_props_dialog(self, width=400)
 
@@ -215,12 +202,11 @@ class TURBOFIRE_OT_preset_mix(bpy.types.Operator):
     def draw(self, context):
         s, m = context.scene.turbo_fire, context.window_manager.turbo_fire_mix
         lay = self.layout
-        row = lay.row(align=True)
-        row.prop(m, "category", text="")
-        row.prop(m, "preset", text="")
         key = _target(context)
         if key is None:
             return
+        lay.label(text="With: " + PRESETS[key][1] + ("   (the preset in use)" if key == live.used_preset(s) else ""),
+                  icon_value=live._thumb(key))
         diff = differences(s, key)
         if not diff:
             lay.label(text="Your settings are the same as this preset", icon="CHECKMARK")
@@ -291,5 +277,4 @@ def unregister():
     del bpy.types.WindowManager.turbo_fire_mix
     for c in reversed(classes):
         bpy.utils.unregister_class(c)
-    _ITEMS.clear()
     ORIG.clear()

@@ -1601,8 +1601,13 @@ def _baked_volumes(scene):
 
 @bpy.app.handlers.persistent
 def _load_post(_dummy):
-    """A file with a bake: Baked Playback draws it without the user starting anything"""
+    """A file with a bake: Baked Playback draws it without the user starting anything. Files from before Preset in Use: the preset
+    shown in the list is the one the settings came from"""
     BAKED.clear()
+    for sc in bpy.data.scenes:
+        tf = getattr(sc, "turbo_fire", None)
+        if tf is not None and not tf.live_preset_used and tf.live_preset in PRESETS:
+            tf.live_preset_used = tf.live_preset
     try:
         scene = bpy.context.scene
         if scene is not None and scene.turbo_fire.live_show_bake and _baked_volumes(scene):
@@ -2078,7 +2083,7 @@ def _new_emitter_mesh(context, s):
     import bmesh
 
     cat = s.live_preset_category
-    over = PRESETS.get(s.live_preset, (0, 0, 0, {}))[3]
+    over = PRESETS.get(used_preset(s), (0, 0, 0, {}))[3]
     if over.get("emitter"):
         ob = _shaped_emitter(context, over["emitter"])
         ob.scale = (over.get("emitter_scale", 1.0),) * 3
@@ -2187,7 +2192,7 @@ def _preset_forces(context, s, domain):
     kind: RING / LINE / EDDIES (Turbo Fire forces) or a Blender field type (VORTEX, FORCE, TURBULENCE, WIND)"""
     for o in [o for o in bpy.data.objects if o.get(PRESET_FORCE_TAG) == domain.name]:
         bpy.data.objects.remove(o)
-    specs = PRESETS.get(s.live_preset, (0, 0, 0, {}))[3].get("forces", [])
+    specs = PRESETS.get(used_preset(s), (0, 0, 0, {}))[3].get("forces", [])
     em = next((bpy.data.objects[n] for n in domain.get("emitters", []) if n in bpy.data.objects), None)
     if not specs or em is None:
         return
@@ -3680,10 +3685,43 @@ def _preset_items(self, context):
     return _PRESET_ITEMS[cat]
 
 
-def _apply_preset(self, context):
-    if self.live_preset not in PRESETS:
+def used_preset(s):
+    """The preset the settings came from (the last one applied); the browsed one in the list until one was applied"""
+    return s.live_preset_used if s.live_preset_used in PRESETS else s.live_preset
+
+
+def show_preset(s, key):
+    """Show key in the Category / Preset lists without applying it"""
+    s["live_preset_category"] = [c[0] for c in CATEGORIES].index(PRESETS[key][0])
+    for item in _preset_items(s, bpy.context):
+        if item[0] == key:
+            s["live_preset"] = item[4]
+
+
+def apply_preset(s, key=None):
+    """Set every setting to the preset's (the one shown in the list when key is None) and restart the fire"""
+    key = key or s.live_preset
+    if key not in PRESETS:
         return
-    over = PRESETS[self.live_preset][3]
+    if key != s.live_preset:
+        show_preset(s, key)
+    s.live_preset_used = key
+    _apply_preset_settings(s, key)
+
+
+def _scene_has_fire(context):
+    return any(o.get(LIVE_TAG) for o in context.scene.objects)
+
+
+def _pick_preset(self, context):
+    """Picking a preset in the list only shows it (Apply sets it), so a fire you changed is not lost. No fire yet: applied at once"""
+    if not _scene_has_fire(context):
+        apply_preset(self)
+    _redraw()
+
+
+def _apply_preset_settings(self, key):
+    over = PRESETS[key][3]
 
     def put(k, v):
         try:
@@ -3694,7 +3732,7 @@ def _apply_preset(self, context):
     for k, v in {**BASE, **over}.items():
         if k not in PRESET_SPECIAL:
             put(k, v)
-    look = _preset_look(self.live_preset)
+    look = _preset_look(key)
     _apply_look(self, look)
     for k, v in over.get("after", {}).items():                 # the preset's own changes to its look
         put(k, v)
@@ -3718,7 +3756,7 @@ def _apply_preset(self, context):
 
 
 def _set_category(self, context):
-    self.live_preset = _preset_items(self, context)[0][0]   # its first preset (also applies it)
+    self.live_preset = _preset_items(self, context)[0][0]   # its first preset (shown; applied only when the scene has no fire yet)
 
 
 def _restart_all(s, context=None):
@@ -3752,11 +3790,19 @@ class TURBOFIRE_PT_live(bpy.types.Panel):
         col.prop(s, "live_preset_category")
         row = col.row(align=True)
         row.prop(s, "live_preset")
-        row.operator(TURBOFIRE_OT_live_restore_preset.bl_idname, text="", icon="LOOP_BACK")
-        row.popover("TURBOFIRE_PT_preset_manager", text="", icon="PRESET")   # save / update / restore presets (preset_manager.py)
+        used = used_preset(s)
+        sub = row.row(align=True)
+        sub.alert = s.live_preset != used                   # a preset picked but not applied yet
+        sub.operator(TURBOFIRE_OT_live_apply_preset.bl_idname, text="", icon="CHECKMARK")
         row.operator("turbofire.preset_mix_open", text="", icon="UV_SYNC_SELECT")   # compare / mix with a preset (preset_mix.py)
+        row.popover("TURBOFIRE_PT_preset_manager", text="", icon="PRESET")   # save / update / restore presets (preset_manager.py)
         if _PREVIEWS.get("pc") is not None:
             layout.template_icon_view(s, "live_preset", show_labels=True, scale=5.0, scale_popup=4.0)
+        if used in PRESETS and _scene_has_fire(context):    # the preset the settings came from: reset to it, or save into it
+            row = layout.row(align=True)
+            row.label(text="In use: " + PRESETS[used][1], icon_value=_thumb(used))
+            row.operator(TURBOFIRE_OT_live_restore_preset.bl_idname, text="", icon="LOOP_BACK")
+            row.operator("turbo_fire.preset_update", text="", icon="FILE_REFRESH")
         layout.row().prop(s, "live_quality", expand=True)
         if domain is None:
             col = layout.column()
@@ -4311,15 +4357,26 @@ class TURBOFIRE_OT_live_frame(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class TURBOFIRE_OT_live_apply_preset(bpy.types.Operator):
+    bl_idname = "turbo_fire.live_apply_preset"
+    bl_label = "Apply Preset"
+    bl_description = "Set every setting to the preset picked in the list (and restart the fire)"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        apply_preset(context.scene.turbo_fire)
+        return {"FINISHED"}
+
+
 class TURBOFIRE_OT_live_restore_preset(bpy.types.Operator):
     bl_idname = "turbo_fire.live_restore_preset"
-    bl_label = "Restore Preset"
-    bl_description = "Set every setting back to the values of the current preset (and restart the fire)"
+    bl_label = "Reset to Preset"
+    bl_description = "Set every setting back to the values of the preset in use (and restart the fire)"
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
         s = context.scene.turbo_fire
-        s.live_preset = s.live_preset                  # assigning runs the preset's update again
+        apply_preset(s, used_preset(s))
         return {"FINISHED"}
 
 
@@ -4568,8 +4625,11 @@ LIVE_PROPS = dict(
     live_flame_color=bpy.props.FloatVectorProperty(name="Flame Color", subtype="COLOR", size=3, default=(1.0, 0.38, 0.05), min=0.0, max=1.0),
     live_preset_category=bpy.props.EnumProperty(name="Category", items=CATEGORIES, default="FIRE", update=_set_category,
                                                 description="Kind of effect"),
-    live_preset=bpy.props.EnumProperty(name="Preset", items=_preset_items, update=_apply_preset,
-                                       description="Set all the settings below for this effect (and restart it)"),
+    live_preset=bpy.props.EnumProperty(name="Preset", items=_preset_items, update=_pick_preset,
+                                       description="The preset to apply (the check mark), compare or mix with. With a fire in the "
+                                                   "scene, picking one does not change the settings yet"),
+    live_preset_used=bpy.props.StringProperty(name="Preset in Use", options={"HIDDEN"},
+                                              description="The preset the settings came from (the last one applied)"),
     live_emit_from=bpy.props.EnumProperty(name="Emit From", items=[("SURFACE", "Surface", "Fuel comes off the surface of the mesh"),
                                           ("VOLUME", "Volume", "Fuel comes from the whole inside of the mesh (needs a closed mesh)")],
                                           default="SURFACE", description="Where the fuel comes from. Restart to apply"),
@@ -4766,7 +4826,7 @@ classes = (TurboFireForce, TurboFireEmitter, TURBOFIRE_GGT_domain_box, TURBOFIRE
            TURBOFIRE_OT_live_render_sun, TURBOFIRE_OT_live_fit_box, TURBOFIRE_OT_live_measure_density, TURBOFIRE_OT_live_pause_all, TURBOFIRE_OT_live_reset, TURBOFIRE_OT_live_remove,
            TURBOFIRE_OT_live_bake, TURBOFIRE_OT_live_emitters,
            TURBOFIRE_OT_live_colliders, TURBOFIRE_PT_live, TURBOFIRE_PT_live_sim, TURBOFIRE_PT_live_forces, TURBOFIRE_PT_live_look, TURBOFIRE_PT_live_glow,
-           TURBOFIRE_PT_live_filters, TURBOFIRE_OT_live_psystem, TURBOFIRE_OT_live_restore_preset, TURBOFIRE_OT_live_frame, TURBOFIRE_PT_live_particles,
+           TURBOFIRE_PT_live_filters, TURBOFIRE_OT_live_psystem, TURBOFIRE_OT_live_restore_preset, TURBOFIRE_OT_live_apply_preset, TURBOFIRE_OT_live_frame, TURBOFIRE_PT_live_particles,
            TURBOFIRE_PT_live_advanced, TURBOFIRE_OT_ramp_preset_apply, TURBOFIRE_OT_ramp_preset_save, TURBOFIRE_OT_ramp_preset_delete,
            TURBOFIRE_PT_ramp_presets_flame, TURBOFIRE_PT_ramp_presets_smoke)
 
