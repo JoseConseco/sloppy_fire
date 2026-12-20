@@ -7,6 +7,8 @@ Your first live fire takes four clicks.
 </video>
 *Select a mesh, pick a preset, start the fire, try another preset. Turn on captions with the `CC` button.*
 
+For a longer tour of every panel, watch the [8-minute video introduction](index.md#video-introduction).
+
 ## Steps
 
 1. Select the mesh that should burn. You can also select nothing: Sloppy Fire then makes a new emitter at the 3D cursor.
