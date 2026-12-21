@@ -1972,9 +1972,10 @@ def _playback_pre(scene, *_args):
     doms = []
     for o in scene.objects:
         if o.get(LIVE_TAG) and o.name not in baked:        # a fire whose bake is shown plays the bake instead
-            if not isinstance(SIMS.get(o.name), LiveSim):
-                new_sim(o, s)
-            doms.append(o.name)
+            sim = SIMS.get(o.name)
+            if not isinstance(sim, LiveSim) or (scene.frame_current == scene.frame_start and sim.frame > 0):
+                new_sim(o, s)                              # from the first frame every fire starts from nothing, also those a
+            doms.append(o.name)                            # fire played or restarted on its own (in the panel) left mid-burn
     if not doms:
         return
     _TL_DRIVE.update(on=True, frame=scene.frame_current)
@@ -2606,7 +2607,8 @@ def _preset_forces(context, s, domain):
 class SLOPPYFIRE_OT_live_play(bpy.types.Operator):
     bl_idname = "sloppy_fire.live_play"
     bl_label = "Play / Pause"
-    bl_description = "Run or pause the live GPU simulation"
+    bl_description = ("Run or pause this fire only, the other fires stay as they are. "
+                      "To run all fires together, play the timeline")
 
     @classmethod
     def poll(cls, context):
@@ -2617,14 +2619,10 @@ class SLOPPYFIRE_OT_live_play(bpy.types.Operator):
         if _sim_for(domain, context) is None:
             return {"CANCELLED"}
         _ensure_draw_handler()
-        if context.scene.sloppy_fire.live_timeline_play:      # the timeline plays the fire: play / stop the timeline
-            if _timeline_playing():
-                bpy.ops.screen.animation_cancel(restore_frame=False)
-            else:
-                bpy.ops.screen.animation_play()
-            return {"FINISHED"}
         if domain.name in _PLAYING:
             _PLAYING.discard(domain.name)
+            if not _PLAYING and _TL_DRIVE["on"] and _timeline_playing():   # the last fire the timeline was playing: stop it too
+                bpy.ops.screen.animation_cancel(restore_frame=False)
         else:
             _PLAYING.add(domain.name)
             if not bpy.app.timers.is_registered(_tick):
@@ -3081,7 +3079,8 @@ class SLOPPYFIRE_OT_live_measure_density(bpy.types.Operator):
 class SLOPPYFIRE_OT_live_reset(bpy.types.Operator):
     bl_idname = "sloppy_fire.live_reset"
     bl_label = "Restart"
-    bl_description = "Clear the live simulation and start from nothing (also applies a new resolution, domain size and colliders)"
+    bl_description = ("Clear this fire's simulation and start from nothing (also applies a new resolution, domain size and colliders). "
+                      "The other fires stay as they are: to restart all, go to the first frame of the timeline")
 
     @classmethod
     def poll(cls, context):
@@ -3089,7 +3088,8 @@ class SLOPPYFIRE_OT_live_reset(bpy.types.Operator):
 
     def execute(self, context):
         domain = find_live_domain(context)
-        if context.scene.sloppy_fire.live_play_timeline:    # simulation zones start again with the fire
+        # simulation zones start again with the fire. Not while the timeline plays other fires too: that would restart them all
+        if context.scene.sloppy_fire.live_play_timeline and not (_TL_DRIVE["on"] and _PLAYING - {domain.name}):
             _TIMELINE_T[0] = 0.0
             _own_frame_set(context.scene, context.scene.frame_start)
         new_sim(domain, context.scene.sloppy_fire, refit=True)
@@ -4987,10 +4987,10 @@ LIVE_PROPS = dict(
                                                     description="Only the force fields in this collection move the fire. Empty: every Wind, Vortex, Force, "
                                                                 "Turbulence and Drag field in the scene"),
     live_timeline_play=bpy.props.BoolProperty(name="Play With Timeline", default=True,
-                                              description="Playing the timeline plays the live fire, one step per frame, and pausing it pauses the fire. "
-                                                          "Play in the panel plays the timeline. Back at the first frame the fire starts again"),
+                                              description="Playing the timeline plays all live fires, one step per frame, and pausing it pauses them. "
+                                                          "Back at the first frame they start again. Play in the panel runs only the selected fire"),
     live_play_timeline=bpy.props.BoolProperty(name="Move Timeline", default=True,
-                                              description="When the fire plays by itself (Play With Timeline off), move the timeline along with it: animated "
+                                              description="When a fire is played with Play in the panel, move the timeline along with it: animated settings, "
                                                           "emitters, Geometry Nodes simulation zones and Scene Time follow the fire. Restart goes back to the first frame"),
     live_box_symmetric=bpy.props.BoolProperty(name="Symmetric", default=True,
                                               description="Dragging an X or Y handle moves the opposite side too: the box grows around its centre. The top and bottom always move alone"),

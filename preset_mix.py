@@ -229,7 +229,7 @@ class SLOPPYFIRE_OT_preset_mix(bpy.types.Operator):
                   icon_value=live._thumb(key))
         dom = live.find_live_domain(context)
         if dom is not None:                              # the fire shows the mix at once: run it from here (the panel's Play closes the dialog)
-            playing = live._timeline_playing() if context.scene.sloppy_fire.live_timeline_play else dom.name in live._PLAYING
+            playing = dom.name in live._PLAYING
             row = lay.row(align=True)
             row.operator(live.SLOPPYFIRE_OT_live_play.bl_idname, text="Pause" if playing else "Play Preview",
                          icon="PAUSE" if playing else "PLAY")

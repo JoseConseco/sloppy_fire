@@ -30,9 +30,9 @@ The live mode simulates fire, smoke and sparks on your graphics card, right in t
 | `Save Snapshot` | Keeps the fire's current settings, so you can compare your later changes with them. See [Compare with a snapshot](#compare-with-a-snapshot). |
 | Manage Presets (the icon at the end of the `Preset` row) | Saves your own presets and your versions of the built-in ones. See [Your own presets](#your-own-presets). |
 | Compare / Mix (the icon right of `Apply Preset`) | Shows which settings differ from the picked preset and mixes parts of it into yours. See [Compare and mix with a preset](#compare-and-mix-with-a-preset). |
-| `Pause` / `Play` | Stops or continues the simulation. With `Play With Timeline` on (the default), it plays and stops the timeline, and the fire plays with the timeline: playing the timeline any way (`Space`, the timeline's own buttons) plays the fire, one step per frame, and stopping it pauses the fire. When the timeline jumps back to its first frame, the fire starts again. `Esc` in the 3D View pauses both. A line at the bottom left of the 3D View tells you whether it plays (turn it off with `Status Line` under `Advanced`). |
+| `Pause` / `Play` | Stops or continues the selected fire only. The other fires stay as they are, so one fire runs fast in a scene with many. To run all fires together, play the timeline (`Space`, or the timeline's own buttons): every fire makes one step per frame, and stopping the timeline pauses them. When the timeline goes back to its first frame, all fires start again. `Esc` in the 3D View pauses everything. A line at the bottom left of the 3D View tells you whether it plays (turn it off with `Status Line` under `Advanced`). |
 | Step (the arrow next to `Play`) | Runs one frame of the simulation, so you can look at it frame by frame. |
-| `Restart` | Starts the fire again from the first step. It also fits the box around the emitters again. |
+| `Restart` | Starts the selected fire again from the first step. It also fits the box around the emitters again. To restart all fires, go to the first frame of the timeline. |
 | Frame Fire (the magnifier) | Brings the whole fire box into view. |
 | `Bake to VDB` | Saves every frame of the scene's frame range (or of `Custom Range`). See [Baking](#baking). Press `Esc` to stop it. |
 | `Resume` | Shown after you stop a bake with `Esc`. The bake goes on from the frame where it stopped. See [Stop and resume a bake](#stop-and-resume-a-bake). |
@@ -52,7 +52,7 @@ Each fire has its own settings, its own preset and its own colour ramps, so a ca
 
 If you skip step 3, the new fire starts as a copy of the settings shown, your changes included. To change a fire's preset later, select the fire and use `Apply Preset`.
 
-Each fire is its own simulation, so two fires take about twice the time of one. A few settings are for the whole scene, not one fire: `Play With Timeline`, `Move Timeline`, `Status Line`, `Box Handles`, `Symmetric`, `Baked Playback`, `Field Collection`, `EEVEE Preview` and `Preview Rate`. Files from older versions, where all fires shared the scene's settings, are converted when they open: every fire gets a copy of those settings and their animation keys, so the file looks as before.
+Each fire is its own simulation, so two fires take about twice the time of one. To work on one of them, use `Play` and `Restart` in the panel: they run only the selected fire. Play the timeline to run all of them. A few settings are for the whole scene, not one fire: `Play With Timeline`, `Move Timeline`, `Status Line`, `Box Handles`, `Symmetric`, `Baked Playback`, `Field Collection`, `EEVEE Preview` and `Preview Rate`. Files from older versions, where all fires shared the scene's settings, are converted when they open: every fire gets a copy of those settings and their animation keys, so the file looks as before.
 
 The line under the buttons shows the grid size and the step count.
 
@@ -559,8 +559,8 @@ Keyframes and modifiers also work on force objects (`Strength`, `Flow`) and on B
 | Setting | What it does |
 | --- | --- |
 | Speed | Simulation time per step. 1 is real time at 24 frames per second. |
-| Play With Timeline | Playing the timeline plays the fire, one step per frame, and `Play` in the panel plays the timeline. Back at the first frame the fire starts again, also when you jump there by hand (`Shift` + `Left`) while the timeline is stopped. On by default. Turn it off to let the fire play by itself, as fast as your graphics card allows. |
-| Move Timeline | With `Play With Timeline` off: while the fire plays by itself, the timeline moves along with it, so animated emitters, Geometry Nodes simulation zones and `Scene Time` follow the fire. `Restart` goes back to the first frame. |
+| Play With Timeline | Playing the timeline plays all fires, one step per frame. Back at the first frame they start again, also when you jump there by hand (`Shift` + `Left`) while the timeline is stopped. On by default. When it is off, only `Play` in the panel runs a fire. |
+| Move Timeline | While a fire runs with `Play` in the panel, the timeline moves along with it, so animated settings and emitters, Geometry Nodes simulation zones and `Scene Time` follow the fire. `Restart` goes back to the first frame. |
 | Substeps | Steps per update. More gives finer, livelier detail and is slower. New scenes start with 4. |
 | Pressure Solver | How the pressure is solved: what keeps the gas from squeezing together. `Multigrid` (the default) also solves it on smaller copies of the grid. It is exact at any resolution, so a fire looks nearly the same at `Mid` and `Ultra`, and on big grids it is faster. `Jacobi` is the solver of older versions: with few iterations the flow is less exact, and the fire gets taller and faster at high resolutions. |
 | Pressure Cycles | `Multigrid`: cycles per step. 2 is nearly exact; 1 is faster and a little looser. |
