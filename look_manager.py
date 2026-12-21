@@ -27,7 +27,7 @@ def capture(s):
     props = s.bl_rna.properties
     vals = {k: preset_manager._plain(getattr(s, k)) for k in sorted(preset_manager.LOOK_KEYS) if k in props}
     out = dict(settings={k: v for k, v in vals.items() if v is not None})
-    rn = live._ramp_nodes()
+    rn = live._ramp_nodes(s)
     if rn:
         out["ramp"] = preset_manager._ramp_data(rn[0])[0]
         out["smoke_ramp"] = preset_manager._ramp_data(rn[1])[0]
@@ -104,13 +104,13 @@ class SLOPPYFIRE_OT_look_save_new(bpy.types.Operator):
     description: bpy.props.StringProperty(name="Tooltip", default="")
 
     def invoke(self, context, event):
-        s = context.scene.sloppy_fire
+        s = live.active_settings(context)
         if self.name == "My Look" and s.live_look in LOOKS:
             self.name = LOOKS[s.live_look][0] + " 2"
         return context.window_manager.invoke_props_dialog(self, title="Save Look as New", confirm_text="Save", width=320)
 
     def execute(self, context):
-        s = context.scene.sloppy_fire
+        s = live.active_settings(context)
         name = self.name.strip() or "My Look"
         same = next((k for k, (_p, d) in USER.items() if k not in BUILTIN and d.get("name", "").lower() == name.lower()), None)
         try:
@@ -135,15 +135,15 @@ class SLOPPYFIRE_OT_look_update(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return context.scene.sloppy_fire.live_look in LOOKS
+        return live.active_settings(context).live_look in LOOKS
 
     def invoke(self, context, event):
-        name = LOOKS[context.scene.sloppy_fire.live_look][0]
+        name = LOOKS[live.active_settings(context).live_look][0]
         return context.window_manager.invoke_confirm(self, event, title=f"Update the look '{name}'?",
                                                      message="With the Look panel's settings as they are now", confirm_text="Update")
 
     def execute(self, context):
-        s = context.scene.sloppy_fire
+        s = live.active_settings(context)
         key = s.live_look
         name, desc = LOOKS[key][0], (USER[key][1].get("description", "") if key in USER else LOOKS[key][1])
         try:
@@ -165,14 +165,14 @@ class SLOPPYFIRE_OT_look_delete(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return kind(context.scene.sloppy_fire.live_look) == "own"
+        return kind(live.active_settings(context).live_look) == "own"
 
     def invoke(self, context, event):
-        name = LOOKS[context.scene.sloppy_fire.live_look][0]
+        name = LOOKS[live.active_settings(context).live_look][0]
         return context.window_manager.invoke_confirm(self, event, title=f"Delete the look '{name}'?", confirm_text="Delete")
 
     def execute(self, context):
-        s = context.scene.sloppy_fire
+        s = live.active_settings(context)
         _remove(s.live_look)
         reload()
         _show(s, "DEFAULT")
@@ -187,10 +187,10 @@ class SLOPPYFIRE_OT_look_restore_default(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return kind(context.scene.sloppy_fire.live_look) == "changed"
+        return kind(live.active_settings(context).live_look) == "changed"
 
     def execute(self, context):
-        s = context.scene.sloppy_fire
+        s = live.active_settings(context)
         key = s.live_look
         _remove(key)
         reload()
@@ -215,7 +215,7 @@ class SLOPPYFIRE_OT_look_restore_all(bpy.types.Operator):
                                                      message="Your versions of them are deleted. Your own looks stay", confirm_text="Restore All")
 
     def execute(self, context):
-        s = context.scene.sloppy_fire
+        s = live.active_settings(context)
         cur = s.live_look
         changed = cur in USER and cur in BUILTIN
         for k in [k for k in USER if k in BUILTIN]:
@@ -233,7 +233,7 @@ class SLOPPYFIRE_PT_look_manager(bpy.types.Panel):
     bl_label = "Manage Looks"
 
     def draw(self, context):
-        s = context.scene.sloppy_fire
+        s = live.active_settings(context)
         key = s.live_look
         lay = self.layout
         lay.ui_units_x = 12

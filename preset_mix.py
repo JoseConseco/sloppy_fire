@@ -80,7 +80,7 @@ def _blend(cur, new, f):
 def snapshot(s):
     """The scene's settings now: {setting: value}, the two ramps' stops (or None), the picked look"""
     cap = preset_manager.capture(s)
-    rn = live._ramp_nodes()
+    rn = live._ramp_nodes(s)
     return dict(vals={**cap["settings"], **cap["after"]}, ramps=[_stops(r) for r in rn] if rn else None, look=s.get("live_look"))
 
 
@@ -117,7 +117,7 @@ def _set(s, k, v):
 def preview(self=None, context=None):
     """Every setting = its value when the dialog opened, moved towards the preset by its group's Mix (ticked groups only)"""
     context = context or bpy.context
-    s, m, key = context.scene.sloppy_fire, context.window_manager.sloppy_fire_mix, _target(context)
+    s, m, key = live.active_settings(context), context.window_manager.sloppy_fire_mix, _target(context)
     if not ORIG or key is None:
         return
     vals, ramps, look = preset_values(key)
@@ -133,8 +133,8 @@ def preview(self=None, context=None):
     for rk, _label, i in RAMPS:
         want = [(float(p), tuple(float(c) for c in col)) for p, col in ramps[rk]] if take and ramps[rk] and rk not in EXCLUDED else (ORIG["ramps"] or [None, None])[i]
         if want:
-            live._ramps(create=True)
-            r = live._ramp_nodes()[i]
+            live._ramps(s, create=True)
+            r = live._ramp_nodes(s)[i]
             if not _same([list(c) + [p] for p, c in _stops(r)], [list(c) + [p] for p, c in want]):
                 live._set_ramp(r, want)
     if take:
@@ -149,7 +149,7 @@ def preview(self=None, context=None):
 
 def _target(context):
     """The preset picked in the panel's list (picking it does not apply it)"""
-    key = context.scene.sloppy_fire.live_preset
+    key = live.active_settings(context).live_preset
     return key if key in PRESETS else None
 
 
@@ -183,7 +183,7 @@ class SLOPPYFIRE_OT_preset_mix(bpy.types.Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     def invoke(self, context, event):
-        s, m = context.scene.sloppy_fire, context.window_manager.sloppy_fire_mix
+        s, m = live.active_settings(context), context.window_manager.sloppy_fire_mix
         ORIG.clear()                                     # (no preview while the dialog is set up)
         EXCLUDED.clear()
         for g, _l in GROUPS:
@@ -220,7 +220,7 @@ class SLOPPYFIRE_OT_preset_mix(bpy.types.Operator):
         live._redraw()
 
     def draw(self, context):
-        s, m = context.scene.sloppy_fire, context.window_manager.sloppy_fire_mix
+        s, m = live.active_settings(context), context.window_manager.sloppy_fire_mix
         lay = self.layout
         key = _target(context)
         if key is None:
@@ -229,7 +229,7 @@ class SLOPPYFIRE_OT_preset_mix(bpy.types.Operator):
                   icon_value=live._thumb(key))
         dom = live.find_live_domain(context)
         if dom is not None:                              # the fire shows the mix at once: run it from here (the panel's Play closes the dialog)
-            playing = live._timeline_playing() if s.live_timeline_play else dom.name in live._PLAYING
+            playing = live._timeline_playing() if context.scene.sloppy_fire.live_timeline_play else dom.name in live._PLAYING
             row = lay.row(align=True)
             row.operator(live.SLOPPYFIRE_OT_live_play.bl_idname, text="Pause" if playing else "Play Preview",
                          icon="PAUSE" if playing else "PLAY")

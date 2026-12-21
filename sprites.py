@@ -267,8 +267,9 @@ class SLOPPYFIRE_OT_sprite_export(bpy.types.Operator):
 
     def execute(self, context):
         scene = context.scene
-        s = scene.sloppy_fire
+        s = scene.sloppy_fire                                    # the sprite options (the scene's)
         dom = live.find_live_domain(context)
+        fs = live.fire_settings(dom)                             # the fire's own settings
         live._PLAYING.discard(dom.name)
         vol = None
         if s.sprite_source == "BAKED":
@@ -303,7 +304,7 @@ class SLOPPYFIRE_OT_sprite_export(bpy.types.Operator):
             aspect = scene.render.resolution_x / scene.render.resolution_y
         w = s.sprite_cell if aspect >= 1.0 else max(8, int(round(s.sprite_cell * aspect)))
         h = s.sprite_cell if aspect < 1.0 else max(8, int(round(s.sprite_cell / aspect)))
-        fdt = 1.0 / 24.0 * s.live_speed                          # simulated seconds per frame
+        fdt = 1.0 / 24.0 * fs.live_speed                          # simulated seconds per frame
         wm = context.window_manager
 
         def frames():
@@ -311,17 +312,17 @@ class SLOPPYFIRE_OT_sprite_export(bpy.types.Operator):
             if vol is not None:
                 bv = live._BakedView(vol)
                 for k in range(total):
-                    bv.load(vol, vol.data.frame_start + s.sprite_first + k * s.sprite_step, s)
+                    bv.load(vol, vol.data.frame_start + s.sprite_first + k * s.sprite_step, fs)
                     yield k, bv, vol
                 return
-            if s.live_follow:
-                scene.frame_set(scene.frame_start)
-            sim = live.new_sim(dom, s, refit=s.live_follow)
+            if fs.live_follow:
+                live._own_frame_set(scene, scene.frame_start)   # (not a "back to the start" that restarts the fires)
+            sim = live.new_sim(dom, fs, refit=fs.live_follow)
             k = 0
             for i in range(s.sprite_first + (total - 1) * s.sprite_step + 1):
-                scene.frame_set(scene.frame_start + i)
-                for _ in range(s.live_substeps):
-                    sim.step(s, fdt / s.live_substeps)
+                live._own_frame_set(scene, scene.frame_start + i)
+                for _ in range(fs.live_substeps):
+                    sim.step(fs, fdt / fs.live_substeps)
                 if i >= s.sprite_first and (i - s.sprite_first) % s.sprite_step == 0:
                     yield k, sim, dom
                     k += 1
@@ -334,7 +335,7 @@ class SLOPPYFIRE_OT_sprite_export(bpy.types.Operator):
                 bounds = None
                 for k, sim, _box_ob in frames():
                     wm.progress_update(k)
-                    b = _content_bounds(sim, s)
+                    b = _content_bounds(sim, fs)
                     if b is not None:
                         bounds = b if bounds is None else (min(bounds[0], b[0]), min(bounds[1], b[1]), max(bounds[2], b[2]), max(bounds[3], b[3]))
                 if bounds is None:
@@ -416,7 +417,7 @@ class SLOPPYFIRE_OT_sprite_export(bpy.types.Operator):
             live._LIGHT_OVERRIDE.clear()
             wm.progress_end()
             scene.frame_set(frame_before)
-            if vol is None and s.live_follow:                    # the box moved with the fire: put it back, Play starts afresh
+            if vol is None and fs.live_follow:                    # the box moved with the fire: put it back, Play starts afresh
                 dom.matrix_world = dom_matrix
                 live.SIMS.pop(dom.name, None)
 

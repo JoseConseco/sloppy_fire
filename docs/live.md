@@ -26,22 +26,33 @@ The live mode simulates fire, smoke and sparks on your graphics card, right in t
 | Button | What it does |
 | --- | --- |
 | Add Fire (under the preset pictures, while the scene has no fire) | Makes a fire with the preset shown: from the selected meshes, or with nothing selected, from a new emitter at the 3D cursor. |
-| Apply Preset (in its place once there is a fire) | Sets every setting to the preset picked in the list and restarts the fire. Red while the picked preset is not the one in use. |
+| Apply Preset (in its place once there is a fire) | Sets every setting of the selected fire to the preset picked in the list and restarts it. Other fires keep their own settings. Red while the picked preset is not the one in use. |
 | `In use` (under the picture) | The preset your settings came from, with two buttons: `Reset to Preset` (the arrow) sets every setting back to it, `Update Preset` saves your settings into it (for a built-in preset, your version of it). |
-| `Save Snapshot` | Keeps the current settings in the scene, so you can compare your later changes with them. See [Compare with a snapshot](#compare-with-a-snapshot). |
+| `Save Snapshot` | Keeps the fire's current settings, so you can compare your later changes with them. See [Compare with a snapshot](#compare-with-a-snapshot). |
 | Manage Presets (the icon at the end of the `Preset` row) | Saves your own presets and your versions of the built-in ones. See [Your own presets](#your-own-presets). |
 | Compare / Mix (the icon right of `Apply Preset`) | Shows which settings differ from the picked preset and mixes parts of it into yours. See [Compare and mix with a preset](#compare-and-mix-with-a-preset). |
 | `Pause` / `Play` | Stops or continues the simulation. With `Play With Timeline` on (the default), it plays and stops the timeline, and the fire plays with the timeline: playing the timeline any way (`Space`, the timeline's own buttons) plays the fire, one step per frame, and stopping it pauses the fire. When the timeline jumps back to its first frame, the fire starts again. `Esc` in the 3D View pauses both. A line at the bottom left of the 3D View tells you whether it plays (turn it off with `Status Line` under `Advanced`). |
 | Step (the arrow next to `Play`) | Runs one frame of the simulation, so you can look at it frame by frame. |
 | `Restart` | Starts the fire again from the first step. It also fits the box around the emitters again. |
-| `New Live Fire from Selected` | Shows when you select meshes that do not burn yet while the scene already has a fire: a second fire from them. |
+| `New Live Fire from Selected` | Shows when you select meshes that do not burn yet while the scene already has a fire: a second fire from them. It starts with the settings shown, or with the preset you picked in the list if you did not apply it. |
 | Frame Fire (the magnifier) | Brings the whole fire box into view. |
 | `Bake to VDB` | Saves every frame of the scene's frame range (or of `Custom Range`). See [Baking](#baking). Press `Esc` to stop it. |
 | `Resume` | Shown after you stop a bake with `Esc`. The bake goes on from the frame where it stopped. See [Stop and resume a bake](#stop-and-resume-a-bake). |
 | `Baked Playback` | Shown after a bake. See [Baked playback](#baked-playback). |
 | `Remove Live Fire` | Deletes the fire box. Your mesh is not changed. |
 
-The buttons always work on the scene's fire, whatever is selected. With more than one fire, the panel shows the name of the one it controls: select one of its emitters or its box to pick another.
+The buttons and the settings below them belong to one fire. With more than one fire, the panel shows the name of the one it controls: select one of its emitters or its box to pick another.
+
+#### Several fires
+
+Each fire has its own settings, its own preset and its own colour ramps, so a campfire and an explosion can burn next to each other:
+
+1. Make the first fire with `Add Fire`.
+2. Select the meshes for the second fire.
+3. Pick the second fire's preset in the list. Do not click `Apply Preset`: that would change the first fire.
+4. Click `New Live Fire from Selected`.
+
+Each fire is its own simulation, so two fires take about twice the time of one. A few settings are for the whole scene, not one fire: `Play With Timeline`, `Move Timeline`, `Status Line`, `Box Handles`, `Symmetric`, `Baked Playback`, `Field Collection`, `EEVEE Preview` and `Preview Rate`. Files from older versions, where all fires shared the scene's settings, are converted when they open: every fire gets a copy of those settings and their animation keys, so the file looks as before.
 
 The line under the buttons shows the grid size and the step count.
 

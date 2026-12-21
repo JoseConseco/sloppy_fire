@@ -71,7 +71,7 @@ def capture(s):
             if v is not None:
                 (look if k in LOOK_KEYS else sim)[k] = v
     out = dict(settings=sim, look=s.live_look, after=look)
-    rn = live._ramp_nodes()
+    rn = live._ramp_nodes(s)
     if rn:
         out["ramp"], out["ramp_mode"] = _ramp_data(rn[0])
         out["smoke_ramp"], out["smoke_ramp_mode"] = _ramp_data(rn[1])
@@ -219,7 +219,7 @@ class SLOPPYFIRE_OT_preset_picture(bpy.types.Operator):
         return {"FINISHED"}
 
     def invoke(self, context, event):
-        key = self.key or context.scene.sloppy_fire.live_preset
+        key = self.key or live.active_settings(context).live_preset
         if key not in USER:
             self.report({"WARNING"}, "Only your own presets (and your versions of built-ins) can get a new picture: save it first")
             return {"CANCELLED"}
@@ -339,14 +339,14 @@ class SLOPPYFIRE_OT_preset_save_new(bpy.types.Operator):
                                     description="After saving, drag a square over the viewport for the preset's picture")
 
     def invoke(self, context, event):
-        s = context.scene.sloppy_fire
+        s = live.active_settings(context)
         self.category = s.live_preset_category
         if self.name == "My Preset" and s.live_preset in PRESETS:
             self.name = PRESETS[s.live_preset][1] + " 2"
         return context.window_manager.invoke_props_dialog(self, confirm_text="Save", width=320)
 
     def execute(self, context):
-        s = context.scene.sloppy_fire
+        s = live.active_settings(context)
         name = self.name.strip()
         if not name:
             return {"CANCELLED"}
@@ -376,15 +376,15 @@ class SLOPPYFIRE_OT_preset_update(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return live.used_preset(context.scene.sloppy_fire) in PRESETS
+        return live.used_preset(live.active_settings(context)) in PRESETS
 
     def invoke(self, context, event):
-        name = PRESETS[live.used_preset(context.scene.sloppy_fire)][1]
+        name = PRESETS[live.used_preset(live.active_settings(context))][1]
         return context.window_manager.invoke_props_dialog(self, title=f"Update '{name}' with the current settings?",
                                                           confirm_text="Update", width=340)
 
     def execute(self, context):
-        s = context.scene.sloppy_fire
+        s = live.active_settings(context)
         key = live.used_preset(s)                          # the preset the settings came from, not only the one browsed
         cat, name, desc, _o = PRESETS[key]
         if key in USER:
@@ -409,14 +409,14 @@ class SLOPPYFIRE_OT_preset_delete(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return kind(context.scene.sloppy_fire.live_preset) == "own"
+        return kind(live.active_settings(context).live_preset) == "own"
 
     def invoke(self, context, event):
-        name = PRESETS[context.scene.sloppy_fire.live_preset][1]
+        name = PRESETS[live.active_settings(context).live_preset][1]
         return context.window_manager.invoke_confirm(self, event, title=f"Delete preset '{name}'?", confirm_text="Delete")
 
     def execute(self, context):
-        s = context.scene.sloppy_fire
+        s = live.active_settings(context)
         key, cat = s.live_preset, PRESETS[s.live_preset][0]
         _remove_files(USER[key][0])
         reload()
@@ -432,15 +432,15 @@ class SLOPPYFIRE_OT_preset_restore_default(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return kind(context.scene.sloppy_fire.live_preset) == "changed"
+        return kind(live.active_settings(context).live_preset) == "changed"
 
     def invoke(self, context, event):
-        name = PRESETS[context.scene.sloppy_fire.live_preset][1]
+        name = PRESETS[live.active_settings(context).live_preset][1]
         return context.window_manager.invoke_confirm(self, event, title=f"Restore the original '{name}'?",
                                                      message="Your version of it is deleted", confirm_text="Restore")
 
     def execute(self, context):
-        s = context.scene.sloppy_fire
+        s = live.active_settings(context)
         key = s.live_preset
         _remove_files(USER[key][0])
         reload()
@@ -466,7 +466,7 @@ class SLOPPYFIRE_OT_preset_restore_all(bpy.types.Operator):
                                                      confirm_text="Restore All")
 
     def execute(self, context):
-        s = context.scene.sloppy_fire
+        s = live.active_settings(context)
         cur = s.live_preset
         changed = cur in USER and cur in BUILTIN
         for k in [k for k in USER if k in BUILTIN]:
@@ -506,7 +506,7 @@ class SLOPPYFIRE_PT_preset_manager(bpy.types.Panel):
     bl_label = "Manage Presets"
 
     def draw(self, context):
-        s = context.scene.sloppy_fire
+        s = live.active_settings(context)
         key = live.used_preset(s)
         lay = self.layout
         lay.ui_units_x = 13
@@ -538,7 +538,7 @@ class SLOPPYFIRE_PT_preset_manager(bpy.types.Panel):
 
 
 # ---------------------------------------------------------------- snapshot: a quick A / B of the settings, kept in the scene
-SNAP = "sloppy_fire_snapshot"           # scene id-property: the other version's settings (JSON)
+SNAP = "sloppy_fire_snapshot"           # id-property of the active fire (the scene while there is none): the other version's settings (JSON)
 SNAP_SHOWN = "sloppy_fire_snapshot_shown"   # True while the snapshot is what the panels show (yours waits in SNAP)
 
 
@@ -564,8 +564,8 @@ def _snap_restore(s, data):
         s["live_look"] = list(LOOKS).index(data["look"])           # shown as picked, its settings are already in vals
     for i, k in enumerate(("ramp", "smoke_ramp")):
         if data.get(k):
-            live._ramps(create=True)
-            r = live._ramp_nodes()[i]
+            live._ramps(s, create=True)
+            r = live._ramp_nodes(s)[i]
             live._set_ramp(r, [(float(p), tuple(float(c) for c in col)) for p, col in data[k]])
             for a, v in (data.get(k + "_mode") or {}).items():
                 try:
@@ -588,14 +588,15 @@ class SLOPPYFIRE_OT_snapshot_save(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        if context.scene.get(SNAP_SHOWN):
+        if live.active_settings(context).id_data.get(SNAP_SHOWN):
             cls.poll_message_set("The snapshot is shown now: click Compare to get your settings back first")
             return False
         return True
 
     def execute(self, context):
-        context.scene[SNAP] = json.dumps(_snap_data(context.scene.sloppy_fire))
-        context.scene[SNAP_SHOWN] = False
+        s = live.active_settings(context)
+        s.id_data[SNAP] = json.dumps(_snap_data(s))
+        s.id_data[SNAP_SHOWN] = False
         self.report({"INFO"}, "Snapshot saved")
         return {"FINISHED"}
 
@@ -608,10 +609,11 @@ class SLOPPYFIRE_OT_snapshot_swap(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return bool(context.scene.get(SNAP))
+        return bool(live.active_settings(context).id_data.get(SNAP))
 
     def execute(self, context):
-        sc, s = context.scene, context.scene.sloppy_fire
+        s = live.active_settings(context)
+        sc = s.id_data
         try:
             other = json.loads(sc[SNAP])
         except (ValueError, TypeError):
@@ -630,18 +632,19 @@ class SLOPPYFIRE_OT_snapshot_clear(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return bool(context.scene.get(SNAP))
+        return bool(live.active_settings(context).id_data.get(SNAP))
 
     def execute(self, context):
         for k in (SNAP, SNAP_SHOWN):
-            if k in context.scene:
-                del context.scene[k]
+            owner = live.active_settings(context).id_data
+            if k in owner:
+                del owner[k]
         return {"FINISHED"}
 
 
 def draw_snapshot(layout, context):
-    """The snapshot row of the Live GPU Fire panel"""
-    sc = context.scene
+    """The snapshot row of the Live GPU Fire panel (the snapshot belongs to the active fire)"""
+    sc = live.active_settings(context).id_data
     row = layout.row(align=True)
     if not sc.get(SNAP):
         row.operator(SLOPPYFIRE_OT_snapshot_save.bl_idname, text="Save Snapshot", icon="IMAGE_REFERENCE")
