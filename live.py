@@ -2335,7 +2335,7 @@ def _sim_for(domain, context):
 class SLOPPYFIRE_OT_live_start(bpy.types.Operator):
     bl_idname = "sloppy_fire.live_start"
     bl_label = "Add Fire"
-    bl_description = ("Add a live fire with the preset shown. Set the selected meshes on fire with the GPU solver: it runs live in the viewport, no bake. "
+    bl_description = ("Add a live fire with the preset shown (or, when it is the one in use, with the settings shown). Set the selected meshes on fire with the GPU solver: it runs live in the viewport, no bake. "
                       "With nothing selected: a new emitter that suits the preset, at the 3D cursor")
     bl_options = {"REGISTER", "UNDO"}
 
@@ -4175,8 +4175,11 @@ class SLOPPYFIRE_PT_live(bpy.types.Panel):
             layout.template_icon_view(s, "live_preset", show_labels=True, scale=5.0, scale_popup=4.0)
         row = layout.row(align=True)                        # right under the pictures: apply the one shown, or mix it in
         sub = row.row(align=True)
-        if domain is None:                                  # no fire yet: this button makes one, with the preset shown (already set)
-            sub.operator(SLOPPYFIRE_OT_live_start.bl_idname, text="Add Fire", icon="ADD")
+        # one button: meshes that don't burn yet selected (or no fire at all): a new fire with the preset shown;
+        # else the preset goes onto the selected fire
+        fresh = context.active_object in _fresh_selection(context)
+        if domain is None or fresh:
+            sub.operator(SLOPPYFIRE_OT_live_start.bl_idname, text="Add Fire to Selected" if fresh else "Add Fire", icon="ADD")
         else:
             sub.alert = s.live_preset != used               # red: a preset picked but not applied yet
             sub.operator(SLOPPYFIRE_OT_live_apply_preset.bl_idname, text="Apply Preset", icon="CHECKMARK")
@@ -4197,8 +4200,6 @@ class SLOPPYFIRE_PT_live(bpy.types.Panel):
             return
         sim = SIMS.get(domain.name)
         playing = domain.name in _PLAYING
-        if _fresh_selection(context) and context.active_object in _fresh_selection(context):
-            layout.operator(SLOPPYFIRE_OT_live_start.bl_idname, text="New Live Fire from Selected", icon="ADD")
         if len([o for o in sc_objs(context) if o.get(LIVE_TAG)]) > 1:
             layout.label(text=domain.name, icon="OUTLINER_OB_VOLUME")
         row = layout.row(align=True)
