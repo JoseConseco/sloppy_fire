@@ -732,7 +732,9 @@ void main(){
   // close to this cell's centre (a coefficient far below 0) can not make the smoothing diverge
   vec2 s = Qn(c + ivec3(1,0,0)) + Qn(c - ivec3(1,0,0)) + Qn(c + ivec3(0,1,0))
          + Qn(c - ivec3(0,1,0)) + Qn(c + ivec3(0,0,1)) + Qn(c - ivec3(0,0,1));
-  imageStore(dst, c, vec4(mix(pc, (s.x - h2 * texelFetch(rhs, c, 0).r) / (6.0 - s.y), w)));
+  // all six neighbours solid (deep inside a solid): nothing to solve, 0 / 0. The NaN would spread when the solid moves away or is switched off
+  float den = 6.0 - s.y;
+  imageStore(dst, c, vec4(den < 0.5 ? 0.0 : mix(pc, (s.x - h2 * texelFetch(rhs, c, 0).r) / den, w)));
 }""",
     ),
     # the residual of the fine level (what its pressure still gets wrong), averaged over each 2x2x2 block: the coarse level's rhs
