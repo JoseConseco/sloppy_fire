@@ -1,0 +1,332 @@
+1
+00:00:00,150 --> 00:00:02,710
+This is Sloppy Fire, a free add-on for Blender.
+
+2
+00:00:03,160 --> 00:00:09,713
+It simulates fire, smoke, explosions, magic and clouds on your graphics card, right in the viewport.
+
+3
+00:00:10,163 --> 00:00:13,795
+You see the fire at once, and every change shows while it burns.
+
+4
+00:00:14,245 --> 00:00:22,647
+When you like it, you bake it to OpenVDB, and render it in Cycles or EEVEE. Or you export sprite sheets for games.
+
+5
+00:00:23,097 --> 00:00:28,349
+In this video, I'll show you how to make your first fire, and what all the settings do.
+
+6
+00:00:29,449 --> 00:00:32,722
+Sloppy Fire is an extension for Blender five point two, or newer.
+
+7
+00:00:33,222 --> 00:00:36,902
+The download link, and the documentation, are in the video description.
+
+8
+00:00:38,516 --> 00:00:45,304
+Let's make a first fire. Select the mesh that should burn. In my Blender, I select with a right click.
+
+9
+00:00:45,749 --> 00:00:49,483
+Press N to open the sidebar, and click the Sloppy Fire tab.
+
+10
+00:00:49,949 --> 00:00:55,413
+At the top is the Live GPU Fire panel. Here you pick a category, and a preset.
+
+11
+00:00:55,849 --> 00:00:59,636
+Click the picture, and you see all the presets of the category.
+
+12
+00:01:00,049 --> 00:01:01,485
+I will take the Campfire.
+
+13
+00:01:01,949 --> 00:01:08,829
+Quality sets the size of the grid. Mid is a good start. High and Ultra look better, but they need a strong graphics card.
+
+14
+00:01:09,249 --> 00:01:11,329
+Now click Add Fire to Selected.
+
+15
+00:01:11,783 --> 00:01:16,903
+And the fire burns at once, right in the viewport. There is no bake, and no waiting.
+
+16
+00:01:17,349 --> 00:01:22,145
+The box around it is the domain. The fire is simulated only inside this box.
+
+17
+00:01:22,549 --> 00:01:26,536
+Pause stops the fire. Play goes on from where it stopped.
+
+18
+00:01:26,983 --> 00:01:30,239
+Restart starts the fire again from the beginning.
+
+19
+00:01:30,683 --> 00:01:35,055
+The fire follows the mesh when it moves, and you can change most settings while it burns.
+
+20
+00:01:39,249 --> 00:01:43,802
+Now the presets. There are more than a hundred of them, in seven categories.
+
+21
+00:01:44,249 --> 00:01:52,149
+This time nothing is selected. Then Add Fire makes a new emitter at the 3D cursor, in a shape that suits the preset.
+
+22
+00:01:52,583 --> 00:01:57,562
+Here is a campfire. To switch, pick another preset, and click Apply Preset.
+
+23
+00:01:57,683 --> 00:02:01,763
+Explosions start with a blast, like this Hollywood Explosion.
+
+24
+00:02:07,883 --> 00:02:14,819
+Smoke and Steam has smoke plumes, steam and dust, and this Dry Ice Fog that pours out of a bowl.
+
+25
+00:02:17,483 --> 00:02:20,978
+Jets blow the fire out of the emitter, like this Rocket Engine.
+
+26
+00:02:24,616 --> 00:02:31,976
+Magic has coloured fire, orbs, portals and vortices. Some of them bring their own force fields, like this Magic Portal.
+
+27
+00:02:34,383 --> 00:02:36,922
+Clouds grow into soft, puffy shapes.
+
+28
+00:02:42,283 --> 00:02:47,355
+And Liquids imitate ink, paint and lava, with a heavy fluid that falls and spreads.
+
+29
+00:02:51,949 --> 00:02:57,377
+A preset is only a start. You can change everything, and this button brings the preset back.
+
+30
+00:02:58,315 --> 00:03:05,739
+Now the simulation settings. To see what each one does, I use a very plain flame, and change one thing at a time.
+
+31
+00:03:06,149 --> 00:03:08,261
+Fuel is how much there is to burn.
+
+32
+00:03:10,915 --> 00:03:13,869
+Solid Emitters keeps the fire outside of the mesh.
+
+33
+00:03:14,282 --> 00:03:18,276
+Emission Noise makes the cube burn in patches, instead of evenly.
+
+34
+00:03:20,215 --> 00:03:23,134
+Noise Size sets how big these patches are.
+
+35
+00:03:26,882 --> 00:03:29,085
+And Noise Speed is how fast they move.
+
+36
+00:03:32,249 --> 00:03:34,634
+Burn Rate is how fast the fuel burns.
+
+37
+00:03:37,115 --> 00:03:39,871
+With less Cooling, the flames get taller.
+
+38
+00:03:41,949 --> 00:03:45,000
+Expansion pushes the gas out, like in an explosion.
+
+39
+00:03:45,882 --> 00:03:48,442
+Buoyancy is how fast the hot gas rises.
+
+40
+00:03:50,715 --> 00:03:52,707
+Drag slows everything down.
+
+41
+00:03:54,615 --> 00:03:56,850
+Vorticity adds small swirls everywhere.
+
+42
+00:04:00,782 --> 00:04:04,108
+Flame Swirl adds them only in the flames.
+
+43
+00:04:04,715 --> 00:04:06,560
+And Smoke Swirl, only in the smoke.
+
+44
+00:04:08,582 --> 00:04:11,013
+Shredding tears the flames into ragged pieces.
+
+45
+00:04:14,149 --> 00:04:16,493
+Shred Size makes these pieces small, or big.
+
+46
+00:04:19,582 --> 00:04:22,116
+Smoke Amount is how much smoke the fire makes.
+
+47
+00:04:24,482 --> 00:04:26,402
+Weight pulls thick smoke down.
+
+48
+00:04:29,549 --> 00:04:32,352
+And Dissipation is how fast the smoke fades away.
+
+49
+00:04:34,949 --> 00:04:40,693
+Now let's put it together. I start with the same plain flame, and change one setting after another.
+
+50
+00:04:49,549 --> 00:04:52,349
+Noise, swirls and shredding do most of the work.
+
+51
+00:05:03,382 --> 00:05:06,742
+And that's it. The plain flame is a real fire now.
+
+52
+00:05:08,299 --> 00:05:14,763
+The next panel is Emitters, Forces and Colliders. Wind and Turbulence at the top act on the whole fire.
+
+53
+00:05:15,149 --> 00:05:19,869
+Any mesh can burn. Curves, edges, vertices and point clouds can burn too.
+
+54
+00:05:20,249 --> 00:05:24,841
+To add more emitters, select them, and click Add Selected as Emitters.
+
+55
+00:05:25,749 --> 00:05:32,978
+Each emitter has its own settings. Unfold it to set its fuel, smoke, heat and particles, and the frames when it burns.
+
+56
+00:05:33,349 --> 00:05:39,509
+Add Force puts a force object into the scene: a line force, eddies, a ring, or a vector field.
+
+57
+00:05:39,899 --> 00:05:45,835
+The buttons below add Blender's own force fields, like this Vortex. Sloppy Fire uses them too.
+
+58
+00:05:45,949 --> 00:05:49,950
+Use Selected as Colliders makes the fire flow around objects.
+
+59
+00:05:53,649 --> 00:05:56,352
+And Masks erase the smoke inside meshes.
+
+60
+00:05:57,666 --> 00:06:03,665
+The Look panel changes only how the fire looks. The simulation goes on, and nothing restarts.
+
+61
+00:06:04,016 --> 00:06:09,752
+At the top are eight looks. Each one sets the light, the glow and the colours in one click.
+
+62
+00:06:18,816 --> 00:06:25,518
+Below, you pick the flame colouring. With a colour ramp, the flames are coloured by their temperature.
+
+63
+00:06:25,916 --> 00:06:31,019
+Ramp Presets has some ramps to start from, and you can save your own ones here.
+
+64
+00:06:31,716 --> 00:06:36,321
+Brightness makes the flames brighter, and White Core makes the hottest part white.
+
+65
+00:06:36,716 --> 00:06:41,808
+The smoke can have its own colour ramp, and each emitter can give its smoke its own colour.
+
+66
+00:06:42,166 --> 00:06:45,904
+Scene Lights lets the lamps of your scene light the smoke.
+
+67
+00:06:47,166 --> 00:06:51,406
+The Particles panel adds sparks, embers, ash, or debris.
+
+68
+00:06:52,316 --> 00:06:56,135
+Sparks are fast and fall down. Embers float up with the hot air.
+
+69
+00:06:58,466 --> 00:07:02,336
+Ash drifts and settles, and debris is thrown out by a blast.
+
+70
+00:07:09,766 --> 00:07:16,794
+Particles follow the flow of the fire, can hit the ground, and can throw new sparks where they land.
+
+71
+00:07:17,166 --> 00:07:20,910
+You can add up to four particle systems, each with its own settings.
+
+72
+00:07:22,216 --> 00:07:24,913
+Emitters can also be driven by Geometry Nodes.
+
+73
+00:07:25,266 --> 00:07:30,946
+This sample file from the documentation breaks a sphere into pieces with a simulation zone.
+
+74
+00:07:31,316 --> 00:07:38,782
+The pieces fly apart, and they burn while they fly. You can download it from the docs, and look at the node tree.
+
+75
+00:07:39,166 --> 00:07:45,637
+Write attributes like tf fuel, tf heat, tf velocity or tf color on the mesh, and Sloppy Fire reads them.
+
+76
+00:07:48,532 --> 00:07:52,772
+The live fire is drawn only in the viewport. To render it, you bake it.
+
+77
+00:07:53,132 --> 00:08:00,812
+Click Bake to VDB. It runs the fire again from the start, and writes one VDB file per frame, next to your blend file.
+
+78
+00:08:01,182 --> 00:08:02,971
+The particles are saved too.
+
+79
+00:08:03,332 --> 00:08:09,521
+After the bake, a volume object plays the fire with the timeline. It renders in Cycles and in EEVEE.
+
+80
+00:08:11,632 --> 00:08:18,869
+Custom Range bakes only some of the frames, and Seamless Loop blends the end into the start, for looping effects.
+
+81
+00:08:19,232 --> 00:08:27,152
+For game engines, the Sprite Export panel saves the fire as a sprite sheet, or as one image per frame.
+
+82
+00:08:28,082 --> 00:08:33,838
+That's Sloppy Fire. It's free, and the documentation, with a video for every feature, is linked below.
+
+83
+00:08:34,482 --> 00:08:36,562
+Have fun with it, and show me what you make!
+

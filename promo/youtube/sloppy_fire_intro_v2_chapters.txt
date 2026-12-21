@@ -1,0 +1,11 @@
+0:00 Intro
+0:28 Install
+0:38 Your first fire
+1:39 The presets
+2:58 Simulation settings
+5:07 Emitters, forces and colliders
+5:56 Look
+6:46 Particles
+7:21 Geometry Nodes
+7:47 Bake and render
+8:27 Outro
