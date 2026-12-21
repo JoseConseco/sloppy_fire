@@ -41,10 +41,10 @@ Chapters:
 
 The scripts in scripts/ record each chapter in the agent's private nested Blender session (stop motion: one input step + one screenshot per frame, voice: qwen3_tts with the maintainer's cloned voice) and `assemble.py` joins them. They were written for a scratchpad folder: the paths in them need updating before a re-run.
 
-## Second version (not published yet)
+## Second version (published 2026-12-21: https://youtu.be/xOOOF1NtMdo)
 
-Video: ~/Wideo/sloppy_fire_intro_v2.mp4 (1920 x 1080, 30 fps, 8:39, not in git). Subtitles: sloppy_fire_intro_v2.srt. Same title and description, with these chapters.
-It shows the merged Add Fire / Apply Preset button, so publish it after the release that has that button. Scripts: scripts/v2/ (see its README).
+Video: ~/Wideo/sloppy_fire_intro_v3.mp4 (1920 x 1080, 30 fps, 8:41, not in git). Subtitles: sloppy_fire_intro_v2.srt. Same title and description, with these chapters.
+It shows the merged Add Fire / Apply Preset button, which is newer than release 0.5.1. Scripts: scripts/v2/ (see its README).
 
 0:00 Intro
 0:28 Install
