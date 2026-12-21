@@ -14,10 +14,10 @@ For a longer tour of every panel, watch the [8-minute video introduction](index.
 1. Select the mesh that should burn. You can also select nothing: Sloppy Fire then makes a new emitter at the 3D cursor.
 2. Open the sidebar with `N` and click the `Sloppy Fire` tab.
 3. Pick a `Category` and a `Preset`.
-4. Click `Live GPU Fire`. The fire burns at once, in the viewport.
+4. Click `Add Fire` under the preset pictures. The fire burns at once, in the viewport.
 
 ![The Live GPU Fire panel before a fire exists](./img/tf_start.jpg)
-*The panel before a fire exists. `Live GPU Fire` starts it.*
+*The panel before a fire exists. `Add Fire` starts it.*
 
 To see every preset of the category as a picture, click the picture under `Preset`. A click on a picture picks that preset. You can pick another preset while the fire burns.
 

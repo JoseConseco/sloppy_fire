@@ -2208,8 +2208,8 @@ def _sim_for(domain, context):
 
 class SLOPPYFIRE_OT_live_start(bpy.types.Operator):
     bl_idname = "sloppy_fire.live_start"
-    bl_label = "Live GPU Fire"
-    bl_description = ("Set the selected meshes on fire with the GPU solver: it runs live in the viewport, no bake. "
+    bl_label = "Add Fire"
+    bl_description = ("Add a live fire with the preset shown. Set the selected meshes on fire with the GPU solver: it runs live in the viewport, no bake. "
                       "With nothing selected: a new emitter that suits the preset, at the 3D cursor")
     bl_options = {"REGISTER", "UNDO"}
 
@@ -4035,8 +4035,11 @@ class SLOPPYFIRE_PT_live(bpy.types.Panel):
             layout.template_icon_view(s, "live_preset", show_labels=True, scale=5.0, scale_popup=4.0)
         row = layout.row(align=True)                        # right under the pictures: apply the one shown, or mix it in
         sub = row.row(align=True)
-        sub.alert = s.live_preset != used                   # red: a preset picked but not applied yet
-        sub.operator(SLOPPYFIRE_OT_live_apply_preset.bl_idname, text="Apply Preset", icon="CHECKMARK")
+        if domain is None:                                  # no fire yet: this button makes one, with the preset shown (already set)
+            sub.operator(SLOPPYFIRE_OT_live_start.bl_idname, text="Add Fire", icon="ADD")
+        else:
+            sub.alert = s.live_preset != used               # red: a preset picked but not applied yet
+            sub.operator(SLOPPYFIRE_OT_live_apply_preset.bl_idname, text="Apply Preset", icon="CHECKMARK")
         row.operator("sloppyfire.preset_mix_open", text="", icon="UV_SYNC_SELECT")   # compare / mix with a preset (preset_mix.py)
         if used in PRESETS and _scene_has_fire(context):    # the preset the settings came from: reset to it, or save into it
             row = layout.row(align=True)
@@ -4051,7 +4054,6 @@ class SLOPPYFIRE_PT_live(bpy.types.Panel):
             col = layout.column()
             col.prop(s, "live_width")
             col.prop(s, "live_height")
-            layout.operator(SLOPPYFIRE_OT_live_start.bl_idname, icon="PLAY")
             return
         sim = SIMS.get(domain.name)
         playing = domain.name in _PLAYING

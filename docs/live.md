@@ -9,9 +9,9 @@ The live mode simulates fire, smoke and sparks on your graphics card, right in t
 
 1. Select the mesh that should burn. You can also select nothing: Sloppy Fire then makes a new emitter at the 3D cursor that suits the preset.
 2. Open the sidebar with `N` and click the `Sloppy Fire` tab. The `Live GPU Fire` panel is at the top.
-3. Pick a `Category` and a `Preset`. Click the picture under them to see all the presets of the category as pictures. There are 119 presets in seven categories: Fire, Explosions, Smoke & Steam, Jets, Magic, Clouds and Liquids. While the scene has no fire, the preset you pick is set at once. When it has one, picking a preset only shows it: click `Apply Preset` under the pictures (red while the picked preset is not applied) to set it. So you can look through the presets without losing a fire you changed. With nothing selected, `Live GPU Fire` makes an emitter at the 3D cursor that suits the category: a bed for fire, a ball for explosions, a flat blob in the air for clouds, a small spout for liquids. These emitters get a black material (`Sloppy Fire Emitter`), so they don't shine through the fire.
+3. Pick a `Category` and a `Preset`. Click the picture under them to see all the presets of the category as pictures. There are 119 presets in seven categories: Fire, Explosions, Smoke & Steam, Jets, Magic, Clouds and Liquids. While the scene has no fire, the preset you pick is set at once. When it has one, picking a preset only shows it: click `Apply Preset` under the pictures (red while the picked preset is not applied) to set it. So you can look through the presets without losing a fire you changed. With nothing selected, `Add Fire` makes an emitter at the 3D cursor that suits the category: a bed for fire, a ball for explosions, a flat blob in the air for clouds, a small spout for liquids. These emitters get a black material (`Sloppy Fire Emitter`), so they don't shine through the fire.
 4. Pick the `Quality`. `Mid` is a good start. `High` and `Ultra` need a strong graphics card.
-5. Click `Live GPU Fire`. The fire starts burning at once.
+5. Click `Add Fire` (under the preset pictures). The fire starts burning at once.
 6. Change the settings in the panels below. Most settings act while the fire burns. Settings that say "Restart to apply" start the fire again.
 7. When you like the fire, click `Bake to VDB`.
 
@@ -25,7 +25,8 @@ The live mode simulates fire, smoke and sparks on your graphics card, right in t
 
 | Button | What it does |
 | --- | --- |
-| Apply Preset (under the preset pictures) | Sets every setting to the preset picked in the list and restarts the fire. Red while the picked preset is not the one in use. |
+| Add Fire (under the preset pictures, while the scene has no fire) | Makes a fire with the preset shown: from the selected meshes, or with nothing selected, from a new emitter at the 3D cursor. |
+| Apply Preset (in its place once there is a fire) | Sets every setting to the preset picked in the list and restarts the fire. Red while the picked preset is not the one in use. |
 | `In use` (under the picture) | The preset your settings came from, with two buttons: `Reset to Preset` (the arrow) sets every setting back to it, `Update Preset` saves your settings into it (for a built-in preset, your version of it). |
 | `Save Snapshot` | Keeps the current settings in the scene, so you can compare your later changes with them. See [Compare with a snapshot](#compare-with-a-snapshot). |
 | Manage Presets (the icon at the end of the `Preset` row) | Saves your own presets and your versions of the built-in ones. See [Your own presets](#your-own-presets). |

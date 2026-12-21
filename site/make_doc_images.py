@@ -70,9 +70,9 @@ VIEW = (0, 26, 1568, 960)            # the 3D viewport with its header, sidebar 
 
 
 def tf_start():
-    """the same scene with the fire removed, Cube selected: the panel before a fire exists"""
-    im = raw("gs_start", VIEW)
-    ellipse(im, 1326, 321, 212, 19)                     # Live GPU Fire button
+    """the default scene, Cube selected, 3D view maximized (screen_full_area), sidebar on Sloppy Fire: the panel before a fire exists"""
+    im = raw("gs_start", (0, 26, 1920, 1026))
+    ellipse(im, 1755, 248, 118, 18)                     # the Add Fire button
     save(im, "tf_start", 1280)
 
 
