@@ -305,6 +305,10 @@ _BOX_GIZMO_USED = [False]   # the box handles moved a side: one undo step when t
 
 @bpy.app.handlers.persistent
 def _geom_update(scene, depsgraph):
+    n = len(bpy.data.objects)
+    if n != _LINKS_N[0] or _emitter_gone():                      # objects came or went: a deleted emitter, a duplicated fire
+        _LINKS_N[0] = n
+        _links_soon()
     for u in depsgraph.updates:
         if u.is_updated_geometry and isinstance(u.id, bpy.types.Object):
             _GEOM_STAMP[u.id.name] = _GEOM_STAMP.get(u.id.name, 0) + 1
@@ -1889,6 +1893,10 @@ def _load_post(_dummy):
             pass
     SIMS.clear()
     _PLAYING.clear()
+    _EMITTERS.clear()
+    for o in bpy.data.objects:
+        if o.get(LIVE_TAG):
+            _track_emitters(o)
     try:
         _migrate_per_fire()
     except Exception as e:                                  # never stop a file from opening
@@ -2237,6 +2245,7 @@ def new_sim(domain, s, refit=False):
     if refit and not domain.get(LIVE_TAG + "_manual_box"):
         fit_domain(domain, s)
     emitters = _objs(domain, "emitters")
+    _track_emitters(domain)
     old = SIMS.pop(domain.name, None)
     if old:
         old.free()
@@ -2252,8 +2261,8 @@ def find_live_domain(context):
         return ob
     if ob and ob.get(LIVE_TAG + "_baked"):
         return bpy.data.objects.get(ob[LIVE_TAG + "_baked"])
-    if ob and ob.get(LIVE_TAG + "_emitter"):
-        return bpy.data.objects.get(ob[LIVE_TAG + "_emitter"])
+    if ob and (ob.get(LIVE_TAG + "_emitter") or "") in bpy.data.objects:     # (also a copy of an emitter: it starts from that fire's settings)
+        return bpy.data.objects[ob[LIVE_TAG + "_emitter"]]
     doms = [o for o in context.scene.objects if o.get(LIVE_TAG)]   # else the scene's fire: a playing one, or the first
     return next((o for o in doms if o.name in _PLAYING), doms[0] if doms else None)
 
@@ -2320,10 +2329,16 @@ def sc_objs(context):
     return context.scene.objects
 
 
+def _burns(ob):
+    """ob is an emitter of a live fire. A copy of an emitter is not, though it has the emitter's tag"""
+    dom = bpy.data.objects.get(ob.get(LIVE_TAG + "_emitter") or "")
+    return dom is not None and ob.name in dom.get("emitters", [])
+
+
 def _fresh_selection(context):
     """Selected meshes that are not part of a live fire yet (Start makes a new fire from them)"""
     return [o for o in context.selected_objects if o.type in EMITTER_TYPES
-            and not any(o.get(LIVE_TAG + k) for k in ("", "_emitter", "_baked"))]
+            and not any(o.get(LIVE_TAG + k) for k in ("", "_baked")) and not _burns(o)]
 
 
 def _sim_for(domain, context):
@@ -2347,7 +2362,7 @@ class SLOPPYFIRE_OT_live_start(bpy.types.Operator):
     def execute(self, context):
         src = active_settings(context)          # the settings shown: the scene's (no fire yet) or the active fire's
         picked = src.live_preset if isinstance(src.id_data, bpy.types.Object) and src.live_preset != used_preset(src) else None
-        emitters = [o for o in context.selected_objects if o.type in EMITTER_TYPES and not o.get(LIVE_TAG)]
+        emitters = _fresh_selection(context)
         domain = bpy.data.objects.new("SloppyFire_LiveFire", bpy.data.meshes.new("SloppyFireLive"))
         context.collection.objects.link(domain)
         domain[LIVE_TAG] = True
@@ -3098,6 +3113,132 @@ class SLOPPYFIRE_OT_live_reset(bpy.types.Operator):
         return {"FINISHED"}
 
 
+# ---- fires and their emitters: deleted, renamed, duplicated
+_EMITTERS = {}        # domain name -> {emitter name: its session_uid}. Kept after a fire is gone: undo and redo can bring it back
+_LINKS_N = [0]        # how many objects there were at the last look
+
+
+def _track_emitters(domain):
+    """Remember which objects the fire's emitters are, so a renamed emitter is not taken for a deleted one"""
+    old = _EMITTERS.get(domain.name, {})
+    _EMITTERS[domain.name] = {n: bpy.data.objects[n].session_uid if n in bpy.data.objects else old.get(n)
+                              for n in domain.get("emitters", [])}
+
+
+def _in_scene(ob):
+    return ob is not None and bool(ob.users_scene)
+
+
+def _emitter_gone():
+    """True when an emitter of a fire is not there under its name: deleted or renamed"""
+    return any(not _in_scene(bpy.data.objects.get(n)) for dom, ems in _EMITTERS.items() if dom in bpy.data.objects for n in ems)
+
+
+def _links_soon():
+    if not bpy.app.timers.is_registered(_links_check):
+        bpy.app.timers.register(_links_check, first_interval=0.02)     # not inside the depsgraph update: objects can't be removed there
+
+
+@bpy.app.handlers.persistent
+def _undo_links(*_args):
+    _links_soon()
+
+
+def _busy():
+    """A transform (also the move after Duplicate), a bake or a render is running: don't add or remove objects now"""
+    return (bpy.app.is_job_running("RENDER")
+            or any(op.bl_idname.startswith(("TRANSFORM_OT_", "OBJECT_OT_duplicate", "SLOPPYFIRE_OT_live_bake", "SLOPPYFIRE_OT_sprite"))
+                   for w in bpy.context.window_manager.windows for op in w.modal_operators))
+
+
+def _links_check():
+    """Keep fires and emitters together: a fire whose emitters were all deleted goes too, a renamed emitter stays its emitter,
+    and a fire duplicated together with its emitter burns from the copy"""
+    try:
+        if _busy():
+            return 0.2
+        for dom in [o for o in bpy.context.scene.objects if o.get(LIVE_TAG)]:
+            if dom.name not in _EMITTERS:
+                _adopt_duplicate(dom)
+                _track_emitters(dom)
+                continue
+            ems, keep = _EMITTERS[dom.name], []
+            for n in dom.get("emitters", []):
+                ob, uid = bpy.data.objects.get(n), ems.get(n)
+                if not _in_scene(ob) and uid is not None:
+                    ob = next((o for o in bpy.data.objects if o.session_uid == uid and _in_scene(o)), None)
+                    if ob is not None:                             # renamed
+                        keep.append(ob.name)
+                    continue
+                keep.append(n)
+            if keep == list(dom.get("emitters", [])) == list(ems):
+                continue
+            if keep:
+                if keep != list(dom["emitters"]):
+                    dom["emitters"] = keep
+                _track_emitters(dom)
+                sim = SIMS.get(dom.name)
+                if isinstance(sim, LiveSim):
+                    if len(sim.emitter_names) == len(keep):        # renamed (or that undone): the fire burns on
+                        sim.emitter_names = keep
+                    else:                                          # one of several deleted (or that undone): start with those there are
+                        new_sim(dom, None)
+            elif not any(v.get(LIVE_TAG + "_baked") == dom.name for v in _baked_volumes(bpy.context.scene)):
+                _remove_fire(dom)                                  # (a baked fire stays: its box holds the look of the bake)
+        _redraw()
+    except Exception as e:                                         # never let a timer raise
+        print("Sloppy Fire: checking the emitters failed:", e)
+    return None
+
+
+def _adopt_duplicate(dom):
+    """dom is new here. A copy of a fire's box made together with its emitter: the copied emitter becomes this fire's own"""
+    names = dom.get("emitters", [])
+    src = next((bpy.data.objects[d] for n in names if n in bpy.data.objects
+                and (d := bpy.data.objects[n].get(LIVE_TAG + "_emitter") or "") in bpy.data.objects and d != dom.name), None)
+    if src is None or not src.get(LIVE_TAG):
+        return
+    s = dom.sloppy_fire
+    if s.live_ramps is not None and s.live_ramps == src.sloppy_fire.live_ramps:   # its own colour ramps
+        s.live_ramps = s.live_ramps.copy()
+        s.live_ramps.use_fake_user = True
+    copies = [o for o in bpy.context.scene.objects if o.get(LIVE_TAG + "_emitter") == src.name and not _burns(o)]
+    if not copies:
+        return
+    dom["emitters"] = [o.name for o in copies]
+    for o in copies:
+        o[LIVE_TAG + "_emitter"] = dom.name
+    forces = [o for o in bpy.data.objects if o.get(PRESET_FORCE_TAG) == src.name and o.parent in copies]
+    for o in forces:
+        o[PRESET_FORCE_TAG] = dom.name
+    if not forces:
+        _preset_forces(bpy.context, s, dom)
+    if src.name in SIMS:                                           # shown like the original: a fire that burns if that one does
+        new_sim(dom, None)
+        if src.name in _PLAYING:
+            _PLAYING.add(dom.name)
+
+
+def _remove_fire(domain):
+    """Delete a fire: its simulation, box, preview and the forces its preset made"""
+    name = domain.name
+    _PLAYING.discard(name)
+    sim = SIMS.pop(name, None)
+    if sim:
+        sim.free()
+    for o in bpy.data.objects:
+        if o.get(LIVE_TAG + "_emitter") == name:
+            del o[LIVE_TAG + "_emitter"]
+    for o in [o for o in bpy.data.objects if o.get(PRESET_FORCE_TAG) == name]:
+        bpy.data.objects.remove(o)
+    remove_preview(name)
+    mesh = domain.data
+    bpy.data.objects.remove(domain)
+    if mesh.users == 0:
+        bpy.data.meshes.remove(mesh)
+    _redraw()
+
+
 class SLOPPYFIRE_OT_live_remove(bpy.types.Operator):
     bl_idname = "sloppy_fire.live_remove"
     bl_label = "Remove Live Fire"
@@ -3109,23 +3250,7 @@ class SLOPPYFIRE_OT_live_remove(bpy.types.Operator):
         return find_live_domain(context) is not None
 
     def execute(self, context):
-        domain = find_live_domain(context)
-        name = domain.name
-        _PLAYING.discard(name)
-        sim = SIMS.pop(name, None)
-        if sim:
-            sim.free()
-        for o in bpy.data.objects:
-            if o.get(LIVE_TAG + "_emitter") == name:
-                del o[LIVE_TAG + "_emitter"]
-        for o in [o for o in bpy.data.objects if o.get(PRESET_FORCE_TAG) == name]:
-            bpy.data.objects.remove(o)
-        remove_preview(name)
-        mesh = domain.data
-        bpy.data.objects.remove(domain)
-        if mesh.users == 0:
-            bpy.data.meshes.remove(mesh)
-        _redraw()
+        _remove_fire(find_live_domain(context))
         return {"FINISHED"}
 
 
@@ -5293,6 +5418,9 @@ def register():
         description="The colour of this emitter's smoke")
     if _geom_update not in bpy.app.handlers.depsgraph_update_post:
         bpy.app.handlers.depsgraph_update_post.append(_geom_update)
+    for lst in (bpy.app.handlers.undo_post, bpy.app.handlers.redo_post):
+        if _undo_links not in lst:
+            lst.append(_undo_links)
     if _load_post not in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.append(_load_post)
     for lst, fn in _TL_HANDLERS():
@@ -5317,6 +5445,11 @@ def unregister():
     global _DRAW_HANDLE
     if _geom_update in bpy.app.handlers.depsgraph_update_post:
         bpy.app.handlers.depsgraph_update_post.remove(_geom_update)
+    for lst in (bpy.app.handlers.undo_post, bpy.app.handlers.redo_post):
+        if _undo_links in lst:
+            lst.remove(_undo_links)
+    if bpy.app.timers.is_registered(_links_check):
+        bpy.app.timers.unregister(_links_check)
     if _load_post in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.remove(_load_post)
     for lst, fn in _TL_HANDLERS():

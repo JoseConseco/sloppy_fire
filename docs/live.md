@@ -37,7 +37,7 @@ The live mode simulates fire, smoke and sparks on your graphics card, right in t
 | `Bake to VDB` | Saves every frame of the scene's frame range (or of `Custom Range`). See [Baking](#baking). Press `Esc` to stop it. |
 | `Resume` | Shown after you stop a bake with `Esc`. The bake goes on from the frame where it stopped. See [Stop and resume a bake](#stop-and-resume-a-bake). |
 | `Baked Playback` | Shown after a bake. See [Baked playback](#baked-playback). |
-| `Remove Live Fire` | Deletes the fire box. Your mesh is not changed. |
+| `Remove Live Fire` | Deletes the fire box. Your mesh is not changed. When you delete the mesh that burns, its fire box goes too (`Ctrl` + `Z` brings both back). A baked fire keeps its box. |
 
 The buttons and the settings below them belong to one fire. With more than one fire, the panel shows the name of the one it controls: select one of its emitters or its box to pick another.
 
@@ -50,7 +50,7 @@ Each fire has its own settings, its own preset and its own colour ramps, so a ca
 3. Pick the second fire's preset in the list.
 4. Click `Add Fire to Selected`.
 
-If you skip step 3, the new fire starts as a copy of the settings shown, your changes included. To change a fire's preset later, select the fire and use `Apply Preset`.
+If you skip step 3, the new fire starts as a copy of the settings shown, your changes included. You can also duplicate (`Shift` + `D`): a copy of a burning mesh does not burn yet, and `Add Fire to Selected` gives it a fire with the same settings. If you duplicate the mesh together with its fire box, the copy is a fire of its own at once. To change a fire's preset later, select the fire and use `Apply Preset`.
 
 Each fire is its own simulation, so two fires take about twice the time of one. To work on one of them, use `Play` and `Restart` in the panel: they run only the selected fire. Play the timeline to run all of them. A few settings are for the whole scene, not one fire: `Play With Timeline`, `Move Timeline`, `Status Line`, `Box Handles`, `Symmetric`, `Baked Playback`, `Field Collection`, `EEVEE Preview` and `Preview Rate`. Files from older versions, where all fires shared the scene's settings, are converted when they open: every fire gets a copy of those settings and their animation keys, so the file looks as before.
 
