@@ -195,11 +195,11 @@ PRESETS = {  # id: (category, name, description, overrides)
                                                                                            live_particles="SPARKS", live_particle_rate=400.0,
                                                                                            live_particle_speed=6.0, live_particle_life=1.6,
                                                                                            live_particle_size=0.004)),
-    "MUSHROOM": ("EXPLOSION", "Mushroom Cloud", "A nuclear blast: a glowing ring of gas rolls upwards and leaves a narrow column of dark smoke", dict(
-        live_drag=0.4, emitter='DISC', look='INFERNO', live_fuel=6.0, live_burn_rate=0.4, live_buoyancy=26.0, live_vorticity=0.0,
-        live_flame_vorticity=10.0, live_cooling=0.45, live_brightness=3.5, live_smoke_density=2.0, live_smoke_amount=2.0,
+    "MUSHROOM": ("EXPLOSION", "Mushroom Cloud", "A nuclear blast: one big hat of glowing, rolling gas on a narrow column of dark smoke", dict(
+        live_drag=0.8, emitter='DISC', look='INFERNO', live_fuel=3.0, live_burn_rate=0.4, live_buoyancy=26.0, live_vorticity=0.0,
+        live_flame_vorticity=10.0, live_cooling=0.25, live_brightness=3.5, live_smoke_density=2.0, live_smoke_amount=2.0,
         live_dissipation=0.1, live_sharpness=0.8, live_turbulence=1.2, live_turbulence_size=4.0, live_smoke_color=(0.24, 0.235, 0.23),
-        live_expansion=0.4, live_emit_duration=0.4, live_width=12.0, live_height=16.0, live_smoke_vorticity=2.0,
+        live_expansion=0.8, live_emit_duration=1.2, live_width=12.0, live_height=16.0, live_smoke_vorticity=2.0,
         live_smoke_vorticity_size=0.5, live_shredding=0.0, after={'live_smoke_mode': 'FLAT', 'live_glow_strength': 1.2, 'live_white_core':
         0.0, 'live_ambient': 0.22, 'live_ramp_end': 1.0}, ramp=[(0, (0, 0, 0, 0)), (0.2, (0.1, 0.008, 0, 0.6)), (0.4, (0.5, 0.055, 0.005,
         1)), (0.6, (0.95, 0.2, 0.015, 1)), (0.8, (1, 0.46, 0.03, 1)), (1, (1, 0.85, 0.2, 1))], live_emit_noise=0.5, live_flow_detail=0.7,
