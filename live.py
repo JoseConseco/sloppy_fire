@@ -2377,6 +2377,8 @@ class SLOPPYFIRE_OT_live_start(bpy.types.Operator):
         if not emitters:
             emitters = [_new_emitter(context, s)]
             emitters[0][AUTO_EMITTER] = _emitter_shape(s)       # made by us: a preset may reshape it
+        elif any(AUTO_EMITTER not in o for o in emitters):
+            _mesh_box(s, used_preset(s))
         domain.name = f"{emitters[0].name}_LiveFire"
         domain["emitters"] = [o.name for o in emitters]
         domain.hide_render = True
@@ -2404,6 +2406,14 @@ def _emitter_shape(s):
     return PRESETS.get(s.live_preset, (0, 0, 0, {}))[3].get("emitter") or s.live_preset_category
 
 
+def _mesh_box(s, key):
+    """The box size on the user's own meshes. Width and Height count in emitter sizes: a preset that makes a tiny emitter in a big box
+    (a nozzle, a wick) has a second, smaller size in "mesh_box". A size the user changed stays"""
+    over = PRESETS.get(key, (0, 0, 0, {}))[3]
+    if "mesh_box" in over and all(abs(getattr(s, k) - over.get(k, BASE[k])) < 1e-4 for k in ("live_width", "live_height")):
+        s.live_width, s.live_height = over["mesh_box"]
+
+
 def _reshape_auto_emitter(context, s, domain):
     """A fire whose only emitter Sloppy Fire made: give it the shape the new preset wants (a ring for the portal ..).
     The user's own emitters are never changed"""
@@ -2417,7 +2427,8 @@ def _reshape_auto_emitter(context, s, domain):
     cur = context.scene.cursor.location.copy()
     lift = {"CLOUD": 2.0, "LIQUID": 1.5, "EXPLOSION": 0.4, "JET": 0.15, "MAGIC": 0.25, "FIRE": 0.1, "SMOKE": 0.1,
             "RING": 0.1, "DISC": 0.03, "CLUSTER": 0.35, "PUFFS": 2.0, "SHEET": 2.0, "GROUND_SHEET": 0.1,
-            "TIP": 0.3, "BOWL": 0.6, "HALO": 1.0, "RING_UP": 0.85, "ORB": 1.2}               # how high _new_emitter puts each shape
+            "TIP": 0.3, "BOWL": 0.6, "HALO": 1.0, "RING_UP": 0.85, "ORB": 1.2, "WICK": 0.05, "COALS": 0.08, "CAN": 0.09,
+            "NOZZLE": 0.8, "EXHAUST": 0.8, "WALL": 0.2, "PUFF_ROW": 2.0, "TWIN": 2.0, "SPILL": 2.2, "BLOCK": 0.5, "CRATE": 0.3}   # how high _new_emitter puts each shape
     old = lift.get(ob[AUTO_EMITTER], 0.0) * ob.scale.x
     context.scene.cursor.location = ob.location - Vector((0.0, 0.0, old))   # where it was made
     try:
@@ -2498,6 +2509,16 @@ def _new_emitter_mesh(context, s):
 def _shaped_emitter(context, shape):
     """The emitter a preset asks for: RING (a flat torus: portals, fire rings) or DISC (a thin round pad on the ground: tornadoes)"""
     import bmesh
+    import random
+
+    def ball(r, c, scale=(1.0, 1.0, 1.0), sub=2):
+        verts = bmesh.ops.create_icosphere(bm, subdivisions=sub, radius=r)["verts"]
+        bmesh.ops.scale(bm, vec=scale, verts=verts)
+        bmesh.ops.translate(bm, vec=c, verts=verts)
+
+    def box(x, y, z):
+        bmesh.ops.create_cube(bm, size=1.0)
+        bmesh.ops.scale(bm, vec=(x, y, z), verts=bm.verts)
 
     bm = bmesh.new()
     if shape in ("RING", "HALO", "RING_UP"):
@@ -2515,7 +2536,6 @@ def _shaped_emitter(context, shape):
                 bm.faces.new((grid[u][v], grid[(u + 1) % nu][v], grid[(u + 1) % nu][(v + 1) % nv], grid[u][(v + 1) % nv]))
     elif shape in ("CLUSTER", "PUFFS"):
         # several balls of different sizes: blasts that go off in several places, clouds made of puffs (flat bottom)
-        import random
         rng = random.Random(7)
         if shape == "CLUSTER":
             name, lift, n, spread, rr = "Cluster Emitter", 0.35, 6, (0.5, 0.5, 0.2), (0.14, 0.32)
@@ -2545,6 +2565,45 @@ def _shaped_emitter(context, shape):
         name, lift = ("Cloud Sheet", 2.0) if shape == "SHEET" else ("Fog Sheet", 0.1)
         bmesh.ops.create_cube(bm, size=1.0)
         bmesh.ops.scale(bm, vec=(2.0, 6.2, 0.19), verts=bm.verts)
+    elif shape == "WICK":                                  # a candle's wick
+        name, lift = "Wick", 0.05
+        ball(0.02, (0.0, 0.0, 0.0), (1.0, 1.0, 2.0))
+    elif shape == "COALS":                                 # a round bed of small lumps
+        name, lift = "Coals", 0.08
+        rng = random.Random(3)
+        for i in range(26):
+            a, r = i * 2.4, 0.36 * math.sqrt((i + 0.5) / 26)
+            ball(rng.uniform(0.05, 0.08), (r * math.cos(a), r * math.sin(a), rng.uniform(-0.02, 0.03)), sub=1)
+    elif shape == "CAN":                                   # a smoke grenade standing on the ground
+        name, lift = "Smoke Can", 0.09
+        bmesh.ops.create_cone(bm, cap_ends=True, segments=24, radius1=0.07, radius2=0.07, depth=0.18)
+    elif shape in ("NOZZLE", "EXHAUST"):                   # a short pipe that points sideways (+X); EXHAUST: twice the size
+        name, lift, r = ("Nozzle", 0.8, 0.05) if shape == "NOZZLE" else ("Exhaust Nozzle", 0.8, 0.1)
+        bmesh.ops.create_cone(bm, cap_ends=True, segments=24, radius1=r, radius2=r, depth=2.0 * r, matrix=Matrix.Rotation(math.pi / 2.0, 4, "Y"))
+    elif shape == "TWIN":                                  # the two engines of a jet high up: contrails
+        name, lift = "Twin Engines", 2.0
+        for y in (-0.3, 0.3):
+            ball(0.05, (0.0, y, 0.0))
+    elif shape == "PUFF_ROW":                              # a long row of cloud puffs with a flat base
+        name, lift = "Cloud Bank", 2.0
+        rng = random.Random(5)
+        for i in range(15):
+            r = rng.uniform(0.28, 0.5)
+            ball(r, (rng.uniform(-0.45, 0.45), -2.2 + i * 4.4 / 14, r * 0.5))
+        for v in bm.verts:
+            v.co.z = max(v.co.z, -0.1)
+    elif shape == "WALL":                                  # a long, low bar across the wind: a front of sand
+        name, lift = "Sand Front", 0.2
+        box(0.4, 6.0, 0.4)
+    elif shape == "SPILL":                                 # the edge the water falls from
+        name, lift = "Waterfall Edge", 2.2
+        box(0.16, 2.2, 0.1)
+    elif shape == "CRATE":                                 # a burning box
+        name, lift = "Burning Crate", 0.3
+        box(0.6, 0.6, 0.6)
+    elif shape == "BLOCK":                                 # a tank of water standing on the ground
+        name, lift = "Water Block", 0.5
+        box(0.8, 1.8, 1.0)
     else:
         name, lift = "Disc Emitter", 0.03
         bmesh.ops.create_cone(bm, cap_ends=True, segments=32, radius1=0.5, radius2=0.5, depth=0.06)
@@ -4153,7 +4212,7 @@ def _set_particle_kind(self, context):
         setattr(self, k, v)
 
 
-PRESET_SPECIAL = ("look", "after", "ramp", "smoke_ramp", "ramp_mode", "smoke_ramp_mode", "forces", "emitter", "emitter_scale")
+PRESET_SPECIAL = ("look", "after", "ramp", "smoke_ramp", "ramp_mode", "smoke_ramp_mode", "forces", "emitter", "emitter_scale", "mesh_box")
 _PRESET_ITEMS = {}   # kept alive here: Blender needs the dynamic enum items to stay referenced
 
 
@@ -4234,6 +4293,9 @@ def _apply_preset_settings(self, key):
     for k, v in {**BASE, **over}.items():
         if k not in PRESET_SPECIAL:
             put(k, v)
+    owner = self.id_data                                       # a fire on the user's own meshes: the box size for those
+    if any(AUTO_EMITTER not in bpy.data.objects[n] for n in owner.get("emitters", []) if n in bpy.data.objects):
+        _mesh_box(self, key)
     look = _preset_look(key)
     _apply_look(self, look)
     for k, v in over.get("after", {}).items():                 # the preset's own changes to its look

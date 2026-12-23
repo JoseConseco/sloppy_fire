@@ -6,18 +6,20 @@ Dev tool, in the agent's nested Blender session with a COPY of the scene open (c
 then for every key two calls (the viewport redraws between them), the key set in os.environ INSIDE Blender (agent_exec does not
 pass the shell's environment): TF_KEY=CUMULUS -> applies + simulates + frames; TF_SHOT=CUMULUS -> screenshot -> thumbs/CUMULUS.png.
 promo/cloud_thumbs.sh runs the whole loop."""
+import math
 import os
 import sys
 
 import bpy
 import numpy as np
-from mathutils import Vector
+from mathutils import Quaternion, Vector
 
 live = sys.modules["bl_ext.user_default.sloppy_fire.live"]
 OUT = os.environ.get("TF_THUMBS_OUT") or os.path.join(os.path.dirname(live.__file__), "thumbs")
 SIZE = 160
 STEPS = int(os.environ.get("TF_THUMBS_STEPS", "120"))   # 5 s: the moment the maintainer picked in the scene (frame ~120)
-PUFFY_KEYS = ("CUMULUS", "CRISP_CUMULUS", "ERODED_CLOUD")   # the puffs swell and settle: the picked moment, not later
+PUFFY_KEYS = ("CUMULUS", "CRISP_CUMULUS", "ERODED_CLOUD", "STORM_FRONT")   # the puffs swell and settle: the picked moment, not later
+TURN = dict(STORM_FRONT=60.0, CONTRAIL=65.0)            # long shapes: seen from the side (degrees around Z)
 FILL = 1.4                                              # the cloud's share of the viewport's height (the shot crops it again)
 
 
@@ -51,10 +53,9 @@ def prepare():
 
 
 def simulate(key):
-    sc = bpy.context.scene
-    s = sc.sloppy_fire
     dom = next(o for o in bpy.data.objects if o.get(live.LIVE_TAG))
-    sc.sloppy_fire_psystems.clear()
+    s = live.fire_settings(dom)                          # the fire's own settings, not the scene's
+    live.psystems_of(s).clear()
     s.live_preset_category = "CLOUD"
     live.apply_preset(s, key)                            # applies it, reshapes the emitter, restarts
     if dom.get(live.LIVE_TAG + "_manual_box"):
@@ -83,6 +84,8 @@ def simulate(key):
     _w, _a, r = view3d()
     r3 = r.data
     r3.view_perspective = "PERSP"
+    q = bpy.app.driver_namespace.setdefault("tf_cloud_view", r3.view_rotation.copy())   # the scene's own view
+    r3.view_rotation = Quaternion((0.0, 0.0, 1.0), math.radians(TURN.get(key, 0.0))) @ q
     r3.view_location = (lo + hi) * 0.5
     radius = (hi - lo).length * 0.5
     lens = _a.spaces.active.lens
