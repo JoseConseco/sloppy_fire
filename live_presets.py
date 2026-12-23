@@ -42,7 +42,7 @@ LOOK_BASE = dict(live_flame_source="TEMPERATURE", live_white_core=0.3, live_shad
                  live_glow_strength=1.0, live_glow_radius=6.0, live_glow_detail=0.3,
                  live_flame_mode="COLOR", live_smoke_mode="FLAT", live_ramp_start=0.1, live_ramp_end=1.0, live_toon=0,
                  live_density_contrast=0.0, live_transmit=0.0, live_emission_mask="NONE",
-                 live_smoke_ramp_end=1.0, live_flame_ramp_curve=0.0, live_smoke_ramp_curve=0.0)
+                 live_smoke_ramp_end=1.0, live_flame_ramp_curve=0.0, live_smoke_ramp_curve=0.0, live_relief=0.0, live_relief_size=6.0, live_cracks=0.0)
 LOOKS = {  # id: (name, description, settings (the rest from LOOK_BASE), flame ramp, smoke ramp)
     "DEFAULT": ("Default", "Balanced shading and a soft inner glow", {}, None, None),
     "NIGHT": ("Night", "Dark shadows; the fire lights its smoke strongly",
@@ -201,7 +201,7 @@ PRESETS = {  # id: (category, name, description, overrides)
         live_dissipation=0.1, live_sharpness=0.8, live_turbulence=1.2, live_turbulence_size=4.0, live_smoke_color=(0.24, 0.235, 0.23),
         live_expansion=0.8, live_emit_duration=1.2, live_width=12.0, live_height=16.0, live_smoke_vorticity=2.0,
         live_smoke_vorticity_size=0.5, live_shredding=0.0, after={'live_smoke_mode': 'FLAT', 'live_glow_strength': 1.2, 'live_white_core':
-        0.0, 'live_ambient': 0.22, 'live_ramp_end': 1.0}, ramp=[(0, (0, 0, 0, 0)), (0.2, (0.1, 0.008, 0, 0.6)), (0.4, (0.5, 0.055, 0.005,
+        0.0, 'live_ambient': 0.35, 'live_cracks': 0.8, 'live_relief': 0.7, 'live_ramp_end': 1.0}, ramp=[(0, (0, 0, 0, 0)), (0.2, (0.1, 0.008, 0, 0.6)), (0.4, (0.5, 0.055, 0.005,
         1)), (0.6, (0.95, 0.2, 0.015, 1)), (0.8, (1, 0.46, 0.03, 1)), (1, (1, 0.85, 0.2, 1))], live_emit_noise=0.5, live_flow_detail=0.7,
         live_smoke_weight=1.5)),
     "GAS_BLAST": ("EXPLOSION", "Gas Explosion", "Bright flash, little smoke", dict(EXPLODE,

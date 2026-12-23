@@ -1544,7 +1544,7 @@ def _lights_ubo(key, box, lights, s, dye=False, mode=0.0, fdt=0.0, baked=False):
     d[68:72] = (s.live_density_contrast, float(MASK_MODES.index(s.live_emission_mask)), s.live_emission_mask_amount, s.live_transmit)
     d[72:75] = s.live_transmit_color
     d[75] = fdt
-    d[76:79] = (float(s.live_pixelate), s.live_ray_quality, 0.0 if baked else s.live_bottom_fade)
+    d[76:80] = (float(s.live_pixelate), s.live_ray_quality, 0.0 if baked else s.live_bottom_fade, s.live_cracks)
     ubo = _UBOS.get(key)
     if ubo is None:
         ubo = _UBOS[key] = gpu.types.GPUUniformBuf(d)
@@ -1574,13 +1574,14 @@ def _update_light(sim, box, s, force=False):
     k = s.live_smoke_density * s.live_shadow
     radius = s.live_glow_radius * max(sim.Nf) / 128.0          # the radius is set in voxels at Mid quality
     gl = (1.0 if s.live_glow else 0.0, radius, s.live_glow_detail, 1.0 if s.live_shadow > 0.0 else 0.0)
-    key = (sim.frame, *(round(x, 3) for src in srcs for x in src), round(k, 4), *(round(x, 3) for x in gl))
+    rel = s.live_relief_size * max(sim.Nf) / 128.0 if s.live_relief > 0.0 or s.live_cracks > 0.0 else 0.0
+    key = (sim.frame, *(round(x, 3) for src in srcs for x in src), round(k, 4), *(round(x, 3) for x in gl), round(rel, 3))
     if key == sim.light_key and not force:
         return
     sim.light_key = key
     g = [((n + 1) // 2 + GROUP - 1) // GROUP for n in sim.N]
     gpu.compute.dispatch(sim._run("light", samplers=[("scal", sim.view)], images=[("dst", "light"), ("shad", "shad")], N=sim.Nf,
-                                  k=(k, 0.0, 0.0, 0.0), gl=gl, l0=srcs[0], l1=srcs[1], l2=srcs[2], l3=srcs[3]), *g)
+                                  k=(k, rel, 0.0, 0.0), gl=gl, l0=srcs[0], l1=srcs[1], l2=srcs[2], l3=srcs[3]), *g)
 
 
 def read_fire_light(sim, box, s):
@@ -1652,7 +1653,7 @@ def _draw_sim(name, sim, dom, s, persp, cam_world, vp, dtex, mode=0.0, fdt=0.0, 
                 tint=(*s.live_flame_color, 1.0),
                 flm=(1.0 if s.live_flame_source == "TEMPERATURE" else 0.0, 0.3 * max(sim.Nf) / 256.0, s.live_flame_ramp_curve,
                      s.live_smoke_ramp_curve),
-                dorg=(dorg[0], dorg[1], s.live_smoke_ramp_end, 0.0))
+                dorg=(dorg[0], dorg[1], s.live_smoke_ramp_end, s.live_relief))
     fkey = (sim.frame, _filter_key(s))
     if sim.filter_key != fkey:         # filters changed while paused, or a new baked frame
         sim._filters(s)
@@ -4839,6 +4840,7 @@ class SLOPPYFIRE_PT_live_look(_LiveSub, bpy.types.Panel):
         col.prop(s, "live_flame_source")
         col.prop(s, "live_brightness")
         col.prop(s, "live_white_core")
+        col.prop(s, "live_cracks")
         col.separator()
         col.prop(s, "live_smoke_mode")
         if s.live_smoke_mode != "FLAT" and rn:
@@ -4886,6 +4888,10 @@ class SLOPPYFIRE_PT_live_look(_LiveSub, bpy.types.Panel):
             sub.label(text="Not used (only 4): " + ", ".join(dropped), icon="INFO")
         if not used:
             col.operator(SLOPPYFIRE_OT_live_render_sun.bl_idname, icon="LIGHT_SUN")
+        col.prop(s, "live_relief")
+        sub = col.column()
+        sub.active = s.live_relief > 0.0 or s.live_cracks > 0.0
+        sub.prop(s, "live_relief_size")
         for p in ("live_light_intensity", "live_shadow", "live_ambient", "live_edge_fade", "live_bottom_fade", "live_ray_quality", "live_pixelate"):
             col.prop(s, p)
         sub = col.column()
@@ -5112,6 +5118,16 @@ LIVE_PROPS = dict(
         description="The density that counts as fully dense: the right end of the smoke ramp (Density coloring) and the measure of "
                     "'thin' for Density Contrast. The eyedropper next to it measures it from the smoke. Fire smoke is thin "
                     "(often below 0.1); clouds and thick smoke reach about 1"),
+    live_relief=bpy.props.FloatProperty(
+        name="Relief", default=0.0, min=0.0, max=1.0, subtype="FACTOR",
+        description="Makes the shape of the smoke easier to see: the tops of the billows get more light, the creases between them less "
+                    "(viewport and sprites)"),
+    live_relief_size=bpy.props.FloatProperty(
+        name="Relief Size", default=6.0, min=1.0, soft_max=12.0,
+        description="The size of the billows that Relief and Glowing Cracks look for, in voxels at Mid quality"),
+    live_cracks=bpy.props.FloatProperty(
+        name="Glowing Cracks", default=0.0, min=0.0, max=1.0, subtype="FACTOR",
+        description="The fire glows in the creases between the billows, and their tops get a dark crust (viewport and sprites)"),
     live_glow=bpy.props.BoolProperty(name="Inner Glow", description="The fire lights its smoke from inside", default=True),
     live_glow_strength=bpy.props.FloatProperty(name="Strength", description="How brightly the fire lights its smoke", default=1.0, min=0.0,
                                                soft_max=5.0),

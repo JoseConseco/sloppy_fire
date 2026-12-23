@@ -378,6 +378,7 @@ The looks are plain files in `presets/sloppy_fire/looks/<Name>.json` in your Ble
 | Flame Colour From | `Temperature`: hot gas at the base takes the top of the colour, gas that cooled on its way up its red part, and the flames hide what is behind them: separate tongues. `Flame`: the older look, every flame along the view adds up into a brighter, solid sheet. |
 | Brightness | How bright the flames are. |
 | White Core | How white the hottest flames turn. 0 keeps the flame colour everywhere. |
+| Glowing Cracks | The fire glows in the creases between the billows, and their tops get a dark crust. For large, rolling explosions such as `Mushroom Cloud`; smooth fireballs have no creases and change little. Shown in the viewport and in sprites. |
 | Smoke Coloring | `Flat`: one smoke colour. `Temperature` or `Density`: the smoke is coloured by its heat or its thickness with a colour ramp. The ramp's alpha sets how opaque the smoke is: alpha 0 at the left end of a `Density` ramp hides thin wisps and keeps dense cores solid; alpha 0 at the left of a `Temperature` ramp makes hot steam clear until it cools. |
 | Density Range | The density that counts as fully dense. With `Density` it is the right end of the smoke ramp; in every mode it is the measure of 'thin' for `Density Contrast`. Fire smoke is thin (often below 0.1), clouds and thick smoke reach about 1. You do not have to guess it: run the fire until the smoke looks typical and click the eyedropper next to it. It sets the density that 98% of the smoke stays below. |
 | Ramp Curve | Under the smoke ramp: bends it. 0: straight. Above 0: thin (or cool) smoke moves along the ramp sooner, so the common thin smoke gets more of the ramp's colours and alpha. Below 0: only the densest (or hottest) smoke reaches the right end. It moves colours; for crisper smoke use `Density Contrast`. |
@@ -391,6 +392,8 @@ The looks are plain files in `presets/sloppy_fire/looks/<Name>.json` in your Ble
 | Scene Light Gain | How strongly the scene's lamps light the smoke. |
 | Light Intensity | How bright all the light on the smoke is. |
 | Shadow | The smoke shades itself from the light, so its billows look round. 0 means flat smoke with no shadows. |
+| Relief | Makes the shape of the smoke easier to see: the tops of the billows get more light, the creases between them less. Raise `Ambient` too, to see more of it. Shown in the viewport and in sprites, not in a Cycles render of a bake. |
+| Relief Size | How large the billows are that `Relief` and `Glowing Cracks` look for, in voxels at Mid quality. |
 | Ambient | How much light there is inside the shadows. |
 | Edge Fade | The smoke and the fire fade out near the sides and the top of the box, so they never end in a straight edge. 0 is off. The bake keeps it. |
 | Bottom Fade | The smoke and the fire fade out towards the floor of the box. Use it when a wall of smoke or a fire that starts below the box would end in a straight line at the bottom. 0 is off. The bake keeps it. |

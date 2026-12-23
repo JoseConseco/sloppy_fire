@@ -866,7 +866,7 @@ void main(){
     # lighting at half resolution (soft, 8x cheaper). shad: light reaching the voxel from each of up to 4 lamps,
     # exp(-smoke towards the lamp), like Blender's own smoke display; dst.g: inner glow = heat around the voxel.
     # l0..l3: a lamp position in voxels (w = 1: Point / Spot / Area) or a unit direction towards it (w = 2: Sun), w = 0: none;
-    # k.x: smoke density x shadow strength; gl: glow on, glow radius (voxels), glow detail, shadow on
+    # k.x: smoke density x shadow strength; k.y: Relief Size (voxels, 0: off): dst.b = how enclosed the voxel is (0 a tip, 0.5 a flat surface, 1 deep inside); gl: glow on, glow radius (voxels), glow detail, shadow on
     "light": dict(
         samplers=[("scal", "FLOAT_3D")],
         images=[("dst", "RGBA32F", "WRITE"), ("shad", "RGBA32F", "WRITE")],
@@ -909,7 +909,18 @@ void main(){
     }
     glow = mix(acc / wsum, heat(texture(scal, p0 / N)), gl.z);
   }
-  imageStore(dst, c, vec4(1.0, glow, 0.0, 0.0));
+  float enc = 0.0;
+  if (k.y > 0.0) {                                       // how much gas is around: creases between billows more, their tops less
+    float acc = 0.0;
+    for (int j = 0; j < 14; j++)
+      for (int r = 1; r <= 2; r++) {
+        vec3 q = p0 + DIRS[j] * (k.y * float(r) * 0.5);
+        vec4 s = texture(scal, q / N);
+        if (all(greaterThanEqual(q, vec3(0.0))) && all(lessThanEqual(q, N))) acc += smoothstep(0.02, 0.15, max(s.x, s.y));
+      }
+    enc = acc / 28.0;
+  }
+  imageStore(dst, c, vec4(1.0, glow, enc, 0.0));
   imageStore(shad, c, vec4(march(l0, p0), march(l1, p0), march(l2, p0), march(l3, p0)));
 }""",
     ),
@@ -1081,7 +1092,7 @@ struct TFLights {
                    // w: what to draw (0 all, 1 motion vectors, 2 flames only, 3 smoke only, 4 white smoke lit only: six-way maps)
   vec4 fx;         // x: density contrast, y: emission mask (0 off, 1 density, 2 temperature, 3 flame), z: mask amount, w: transmitted light
   vec4 tcol;       // transmitted light colour, w: seconds per frame (motion vectors)
-  vec4 disp;       // x: pixelate (pixels per block, 0 off), y: ray quality (steps per voxel / 1.67), z: bottom fade (part of the box)
+  vec4 disp;       // x: pixelate (pixels per block, 0 off), y: ray quality (steps per voxel / 1.67), z: bottom fade (part of the box), w: glowing cracks
 };
 """
 # per-view values of the draw shader: in a uniform buffer, since Vulkan only guarantees 128 bytes of push constants (the two matrices)
@@ -1096,7 +1107,7 @@ struct TFView {
   vec4 look;       // brightness, smoke density, depth range 0..1, light intensity
   vec4 tint;       // flame colour
   vec4 flm;        // x: flame colour from (0 flame, 1 temperature), y: flame opacity per voxel, z / w: flame / smoke ramp curve
-  vec4 dorg;       // xy: where the depth texture starts in the viewport (it covers only the fire's part of the screen), z: Density Range
+  vec4 dorg;       // xy: where the depth texture starts in the viewport (it covers only the fire's part of the screen), z: Density Range, w: relief
 };
 """
 VIEW_FIELDS = ("smk", "lgt", "rmp", "vp", "cam", "N", "look", "tint", "flm", "dorg")
@@ -1178,6 +1189,7 @@ void main(){
     vec4 L = texture(lit, P);
     vec3 sh = vec3(smk.a) + lamps(P, texture(shad, P));                         // ambient + the lamps, shadowed by the smoke
     if (lgt.y > 0.5) sh = floor(sh * lgt.y + 0.5) / lgt.y;                      // toon: a few flat bands
+    if (dorg.w > 0.0) sh *= mix(1.0, clamp(2.1 - 2.2 * L.b, 0.15, 1.8), dorg.w);          // relief: billows stand out, creases are dark
     sh *= look.w;                                                               // light intensity
     vec3 base = smk.rgb;
     if (rmp.z > 0.5) base = sr.rgb;
@@ -1207,6 +1219,7 @@ void main(){
     // temperature mode: flames glow and hide what is behind them (you see the front tongues, not all of them added up)
     float af = flm.x > 0.5 ? 1.0 - exp(-s.w * flm.y * sv) : 0.0;
     vec3 emit = flm.x > 0.5 ? fc * af * look.x * 2.0 : fc * (s.w * s.w + 0.15 * s.y * s.y) * look.x * sv;
+    if (U.disp.w > 0.0) emit *= mix(1.0, mix(0.06, 3.0, smoothstep(0.5, 0.88, L.b)), U.disp.w);   // cracks: a dark crust on the billows, fire in the creases
     if (U.misc.w > 2.5) emit = vec3(0.0);
     if (U.fx.y > 0.5) {                                                         // emission mask: glow only where it is dense / hot / burning
       float m = U.fx.y < 1.5 ? s.x * 2.0 : (U.fx.y < 2.5 ? s.y : s.w * 1.5);
