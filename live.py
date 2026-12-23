@@ -1101,7 +1101,7 @@ class LiveSim:
         # a rate per second: the same at any resolution (as at 128 before). The divergence of a flow cell is per cell (h voxels): x h
         sv = ("solidvc" if self.h > 1 else "solidv") if moving else fs      # the colliders' velocity (moving), else not read
         D(self._run("divergence", samplers=[("vel", "vel"), ("scal", "scal2"), ("sol", fs), ("solv", sv)], images=[("dst", "div")], N=N,
-                    expansion=s.live_expansion * 2.0 * self.h, h=float(self.h), mv=1.0 if moving else 0.0), *g)
+                    expansion=s.live_expansion * 2.0 * self.h * (FINE_EXPANSION if self.h > 1 else 1.0), h=float(self.h), mv=1.0 if moving else 0.0), *g)
         a, b = "p", "p2"
         if s.live_expansion > 0.0:                          # keep part of the last pressure: all of it bounces back after a blast
             D(self._run("pscale", images=[("prs", "p")], N=N, k=0.7), *g)
@@ -1524,6 +1524,7 @@ MASK_MODES = ("NONE", "DENSITY", "TEMPERATURE", "FLAME")
 # is rounded away (16 bit velocity: the gas 16% slower; 16 bit smoke: 4% less of it). The pressure grids stay 32 bit too
 HALF_GRIDS = ("hat", "velh", "crl", "crl2", "light", "shad")
 FINE_FP = 3       # Fine Smoke: the emitters fill 3 x 3 x 3 voxels around each point (as much fuel as 2 x 2 x 2 flow cells give: measured)
+FINE_EXPANSION = 1.15   # Fine Smoke: few substeps on one grid blow a blast up a little more than they should, the finer smoke does not: about the same size again (measured)
 FLOW_GRIDS = ("vel", "vel2", "velh", "crl", "crl2", "nbr", "div", "p", "p2", "solidc")   # Fine Smoke: these have the flow's (half) size
 MG = dict(pre=2, post=2, coarse=16, omega=6.0 / 7.0, levels=6)   # multigrid pressure: smoothing per level down / up, on the coarsest level
 _UBOS = {}   # one uniform buffer per fire, kept alive: freeing it while the GPU still reads it crashes Blender
