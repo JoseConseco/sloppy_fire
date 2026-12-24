@@ -30,8 +30,19 @@ struct TFForces {
 };
 """
 
+BLOCK = 8  # Skip Empty Space: the smoke grids are worked on in blocks of 8 x 8 x 8 voxels, only those that hold (or can get) gas
+BLOCK_ROW = 256   # block lists: groups (and texels) per row
+CELL = "ivec3 cell() { return ivec3(gl_GlobalInvocationID); }\n"
+# the same shaders run on a list of blocks: blk holds the block of each group (-1: none, its cells are outside)
+CELL_BLOCKS = """ivec3 cell() {
+  vec4 b = texelFetch(blk, ivec2(gl_WorkGroupID.xy), 0);
+  return b.w < 0.5 ? ivec3(-1) : ivec3(b.xyz) * %d + ivec3(gl_LocalInvocationID);
+}
+"""
+# shaders that can run on blocks -> cells of the grid they write per block (the light grid: half the resolution)
+BLOCKED = {"advect_sl": BLOCK, "advect_scal": BLOCK, "clear4": BLOCK, "vfilter": BLOCK, "vdilate": BLOCK, "light": BLOCK // 2}
+
 COMMON = """
-ivec3 cell() { return ivec3(gl_GlobalInvocationID); }
 bool outside(ivec3 c, vec3 n) { return any(greaterThanEqual(c, ivec3(n))) || any(lessThan(c, ivec3(0))); }
 float hash(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
 float noise(vec3 x) {
@@ -97,6 +108,27 @@ SHADERS = {
         images=[("dst", "R32F", "WRITE")],
         consts=[("VEC3", "N")],
         src="void main(){ ivec3 c = cell(); if (outside(c, N)) return; imageStore(dst, c, vec4(0.0)); }",
+    ),
+    "clear4": dict(
+        images=[("dst", "RGBA32F", "WRITE")],
+        consts=[("VEC3", "N")],
+        src="void main(){ ivec3 c = cell(); if (outside(c, N)) return; imageStore(dst, c, vec4(0.0)); }",
+    ),
+    # Skip Empty Space: the fastest flow in every block of 8 x 8 x 8 smoke voxels (bs flow cells wide), in smoke voxels per second
+    "vprobe": dict(
+        samplers=[("vel", "FLOAT_3D")],
+        images=[("dst", "R32F", "WRITE")],
+        consts=[("VEC3", "N"), ("INT", "bs")],
+        src="""
+void main(){
+  ivec3 b = cell() * bs; if (outside(b, N)) return;
+  float m = 0.0;
+  for (int z = 0; z < bs; z++) for (int y = 0; y < bs; y++) for (int x = 0; x < bs; x++) {
+    vec3 v = abs(texelFetch(vel, min(b + ivec3(x, y, z), ivec3(N) - 1), 0).xyz);
+    m = max(m, max(v.x, max(v.y, v.z)));
+  }
+  imageStore(dst, cell(), vec4(m));
+}""",
     ),
     # Adaptive Height: for every layer (z) of the box, is there anything in it (smoke, heat, fuel, flame)? Every 2nd cell is looked at
     "zprobe": dict(
@@ -522,7 +554,7 @@ void main(){
     "advect_scal": dict(
         samplers=[("vel", "FLOAT_3D"), ("scal", "FLOAT_3D"), ("mask", "FLOAT_3D"), ("hat", "FLOAT_3D"), ("solid", "FLOAT_3D"),
                   ("trail", "FLOAT_3D")],
-        images=[("dst", "RGBA32F", "WRITE")],
+        images=[("dst", "RGBA32F", "WRITE"), ("occ", "R32F", "WRITE")],
         consts=[("VEC3", "N"), ("FLOAT", "dt"), ("VEC4", "emit"), ("VEC4", "burn"), ("FLOAT", "sharp"), ("VEC4", "trl"), ("FLOAT", "revert"), ("FLOAT", "diss"),
                 ("FLOAT", "fl_life"), ("FLOAT", "attr"), ("VEC4", "enoise")],
         src="""
@@ -575,7 +607,9 @@ void main(){
   float f = smoothstep(0.0, 0.25, s.z) * smoothstep(0.25, 0.8, s.y);  // flames: where fuel burns
   s.w = max(s.w * exp(-dt / fl_life), f);             // the flame keeps glowing a moment after its fuel is gone
   if (texelFetch(solid, c, 0).r > 0.5) s = vec4(0.0);   // nothing inside colliders
-  imageStore(dst, c, max(s, vec4(0.0)));
+  s = max(s, vec4(0.0));
+  imageStore(dst, c, s);
+  if (s.x > 2e-4 || s.y > 2e-3 || s.z > 2e-4 || s.w > 2e-4) imageStore(occ, c / 8, vec4(1.0));   // this block holds gas
 }""",
     ),
     "curl": dict(
@@ -1253,10 +1287,11 @@ void main(){
 }"""
 
 
-def _make_compute(name, spec, fmts=None):
-    """fmts: the image formats to compile for (one per image; None = as declared)"""
+def _make_compute(name, spec, fmts=None, blocks=False):
+    """fmts: the image formats to compile for (one per image; None = as declared). blocks: run on a list of blocks"""
     info = gpu.types.GPUShaderCreateInfo()
-    info.local_group_size(*spec.get("group", (GROUP, GROUP, GROUP)))
+    b = BLOCKED[name] if blocks else 0
+    info.local_group_size(*((b, b, b) if blocks else spec.get("group", (GROUP, GROUP, GROUP))))
     slot = 0
     for nm, kind in spec.get("samplers", []):
         info.sampler(slot, kind, nm)
@@ -1265,14 +1300,18 @@ def _make_compute(name, spec, fmts=None):
         nm, fmt, q = img[:3]
         if fmts is not None:
             fmt = fmts[i]
+        if slot > 7:                                    # Blender has 8 image slots and does not check: a higher one overwrites its memory
+            raise ValueError(f"shader {name}: image {nm} in slot {slot}, the last one is 7")
         info.image(slot, fmt, img[3] if len(img) > 3 else "FLOAT_3D", nm, qualifiers=set(q.split("|")))
         slot += 1
+    if blocks:                                          # (last: the images keep their slots)
+        info.sampler(slot, "FLOAT_2D", "blk")
     for typ, nm in spec.get("consts", []):
         info.push_constant(typ, nm)
     if "ubo" in spec:                                   # (struct source, struct name, variable name)
         info.typedef_source(spec["ubo"][0])
         info.uniform_buf(0, spec["ubo"][1], spec["ubo"][2])
-    info.compute_source(COMMON + spec["src"])
+    info.compute_source((CELL_BLOCKS % b if blocks else CELL) + COMMON + spec["src"])
     return gpu.shader.create_from_info(info)
 
 
@@ -1280,14 +1319,14 @@ _SHADER_CACHE = {}
 _VARIANTS = {}
 
 
-def shader_for(name, fmts):
+def shader_for(name, fmts, blocks=False):
     """The compute shader `name` for images of these formats (a 16 bit grid needs its own variant: the image format of a shader
     must match the texture)"""
-    if tuple(img[1] for img in SHADERS[name].get("images", [])) == fmts:
+    if not blocks and tuple(img[1] for img in SHADERS[name].get("images", [])) == fmts:
         return shaders()[name]
-    key = (name, fmts)
+    key = (name, fmts, blocks)
     if key not in _VARIANTS:
-        _VARIANTS[key] = _make_compute(name, SHADERS[name], fmts)
+        _VARIANTS[key] = _make_compute(name, SHADERS[name], fmts, blocks)
     return _VARIANTS[key]
 
 

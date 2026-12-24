@@ -22,7 +22,7 @@ import numpy as np
 from gpu_extras.batch import batch_for_shader
 from mathutils import Matrix, Vector
 
-from .live_shaders import (GROUP, PCOUNT, DEPTH_ZERO_TO_ONE, SHADERS, VIEW_FIELDS, _SHADER_CACHE, _VARIANTS, shader_for, shaders)  # noqa: F401 (SHADERS: for tools)
+from .live_shaders import (BLOCK, BLOCK_ROW, GROUP, PCOUNT, DEPTH_ZERO_TO_ONE, SHADERS, VIEW_FIELDS, _SHADER_CACHE, _VARIANTS, shader_for, shaders)  # noqa: F401 (SHADERS: for tools)
 from .live_presets import (QUALITY, BASE, LOOK_BASE, LOOKS, CATEGORIES, PRESETS, PARTICLE_KINDS, PARTICLE_GLOWS)
 
 LIVE_TAG = "sloppy_fire_live"  # custom property on a live domain object
@@ -401,8 +401,29 @@ def _emit_mods(names, frame):
     return None if plain else np.array(rows, np.float32).reshape(-1, 4)
 
 
+BLOCKS_MIN = 5e6       # Skip Empty Space: voxels of the smoke grid from which it pays off (below, planning costs more than it saves)
+
+
+def _grow(a):
+    """A 3D array where every cell has the largest value of its 3 x 3 x 3 neighbourhood"""
+    a = a.copy()
+    for ax in range(3):
+        b = np.moveaxis(a, ax, 0)
+        c = b.copy()
+        np.maximum(b[1:], c[:-1], out=b[1:])
+        np.maximum(b[:-1], c[1:], out=b[:-1])
+    return a
+
+
 class LiveSim:
     # state that is not there from the start (also for _BakedView, which has no simulation)
+    act = None             # Skip Empty Space: the blocks (z, y, x) this step works on; None: every cell
+    act_tex = None         # the same as a list for the shaders: (texture, rows)
+    occ = None             # the blocks that held gas after the last step; None: not known
+    block_speed = None     # the fastest flow in every block, at the start of the step
+    pts_blocks = None      # (pts_vox, the blocks with emitter points)
+    mask_from = None       # the emitter points the mask was made from
+    solid_used = True      # the solid grid has something in it
     view = "scal"          # the texture the viewport and the bake show: 'scal', or a filtered copy
     filter_key = None      # (frame, filter settings) the filtered copy was made for
     light_key = None
@@ -457,6 +478,8 @@ class LiveSim:
         self.shift = [0, 0, 0]                     # follow domain: voxels the box moved since the start
         self.follow_offset = None                  # follow domain: box position - emitters' centre, at the start
         self.half = bool(s.live_half_precision)
+        self.wrote = {}                            # Skip Empty Space: id of a smoke grid -> (the texture, the blocks written in it)
+        self.occ_ok = False                        # the occupancy texture is that of the last step
         self._emit_points(s, emitters)
         self._alloc()
 
@@ -521,6 +544,7 @@ class LiveSim:
             t.clear(format="FLOAT", value=(0.0, 0.0, 0.0, 0.0) if fmt.startswith("RGBA") else (0.0,))
             t.filter_mode(True)
             self.tex[k] = t
+        self.tex["occ"] = gpu.types.GPUTexture(self._blocks_shape()[::-1], format="R32F")
 
     def _ensure_particles(self, slot=0):
         """-> texture names (positions, velocities) of particle system slot (0: the main one, 1-3: the extra ones)"""
@@ -542,6 +566,7 @@ class LiveSim:
         self.time = 0.0
         self.light_key = None
         self.zact = 0
+        self.act, self.act_tex, self.occ, self.mask_from, self.solid_used = None, None, None, None, True
         self._uploads.clear()                            # (the point textures were cleared too)
         self.cmove = None
 
@@ -561,7 +586,14 @@ class LiveSim:
         nz = self.N[2]
         if self.zact >= nz:                                # the whole box is in use: nothing to look for
             return g
-        if self.zact == 0 or self.frame % 4 == 0:
+        if self.occ is not None:                           # Skip Empty Space knows the blocks that hold gas
+            full = np.flatnonzero(self.occ.any(axis=(1, 2)))
+            top = (int(full[-1]) + 1) * BLOCK if len(full) else 0
+            pts = self.pts_vox
+            if pts is not None and len(pts):
+                top = max(top, int(pts[:, 2].max()) + 1)
+            self.zact = max(self.zact, min(nz, top + max(12 * self.h, int(nz * 0.15))))
+        elif self.zact == 0 or self.frame % 4 == 0:
             if "zprobe" not in self.tex:
                 self.tex["zprobe"] = gpu.types.GPUTexture((nz, 1), format="R32F")
             gpu.compute.dispatch(self._run("zprobe", samplers=[("scal", "scal")], images=[("dst", "zprobe")], N=self.Nf), (nz + 63) // 64, 1, 1)
@@ -573,8 +605,92 @@ class LiveSim:
             self.zact = max(self.zact, min(nz, top + max(12 * self.h, int(nz * 0.15))))   # (12 flow cells)
         return g[0], g[1], (max(self.zact, 1) + GROUP - 1) // GROUP
 
-    def _run(self, name, samplers=(), images=(), **consts):
-        sh = shader_for(name, tuple(self.tex[tex].format for _nm, tex in images))
+    def _blocks_shape(self):
+        return tuple((n + BLOCK - 1) // BLOCK for n in self.N[::-1])
+
+    def _read_occ(self, s):
+        """Skip Empty Space: the blocks that hold gas (written by the last step's advection), or None when it can not be used:
+        something else puts gas anywhere in the box (particle trails), or the box moves"""
+        self.occ = None
+        if not s.live_adaptive or s.live_follow or "trail" in self.tex or "occ" not in self.tex or not self.occ_ok \
+                or self.N[0] * self.N[1] * self.N[2] < BLOCKS_MIN:
+            return
+        shape = self._blocks_shape()
+        if "vprobe" not in self.tex:
+            self.tex["vprobe"] = gpu.types.GPUTexture(shape[::-1], format="R32F")
+        nb = tuple((n + GROUP - 1) // GROUP for n in shape[::-1])
+        gpu.compute.dispatch(self._run("vprobe", samplers=[("vel", "vel")], images=[("dst", "vprobe")], N=self.Ncf, bs=BLOCK // self.h), *nb)
+        self.occ = np.frombuffer(self.tex["occ"].read(), np.float32).reshape(shape) > 0.5      # (both read at once: one wait for the GPU)
+        self.block_speed = np.frombuffer(self.tex["vprobe"].read(), np.float32).reshape(shape)
+
+    def _emitter_blocks(self, shape):
+        """The blocks with emitter points in them (worked out again only when the points change)"""
+        p = self.pts_vox
+        if self.pts_blocks is None or self.pts_blocks[0] is not p:
+            m = np.zeros(shape, bool)
+            if p is not None and len(p):
+                b = np.floor(p[:, :3] / BLOCK).astype(np.int32)
+                b = b[((b >= 0) & (b < np.array(shape[::-1]))).all(axis=1)]
+                m[b[:, 2], b[:, 1], b[:, 0]] = True
+            self.pts_blocks = (p, m)
+        return self.pts_blocks[1]
+
+    def _plan_blocks(self, s, dt, g):
+        """Skip Empty Space: which blocks can hold gas after this step: those with gas now, the emitters', and all that lie within
+        reach of them at the speed of the flow around each block. Everywhere else the gas stays exactly 0, so nothing is computed"""
+        self.act = self.act_tex = None
+        if self.occ is None:
+            return
+        shape = self._blocks_shape()
+        src = self.occ | self._emitter_blocks(shape)
+        v = self.block_speed
+        wind = max(abs(s.live_wind[i]) / max(self.voxel_size()[i], 1e-9) for i in range(3))
+        v = np.maximum(_grow(v), wind)
+        reach = np.ceil((np.nan_to_num(v, nan=1e6, posinf=1e6) * dt * 1.05 + 3.0 + max(s.live_filter_dilate, 0)) / BLOCK)   # blocks (+ 3 voxels: the splat, blending)
+        act, grown = src.copy(), src
+        for r in range(1, max(shape) + 1):
+            near = reach >= r
+            if not near.any():
+                break
+            grown = _grow(grown)
+            act |= grown & near
+            if grown.all():
+                break
+        if act.mean() > 0.7:                                 # nearly the whole box: the plain way is as fast
+            return
+        self.act, self.act_tex = act, self._block_list(act)
+
+    def _block_list(self, act):
+        """-> (texture, rows): one texel (x, y, z, 1) per block, w = 0 past the end"""
+        idx = np.argwhere(act)[:, ::-1]
+        rows = max(1, (len(idx) + BLOCK_ROW - 1) // BLOCK_ROW)
+        buf = np.zeros((rows * BLOCK_ROW, 4), np.float32)
+        buf[: len(idx), :3] = idx
+        buf[: len(idx), 3] = 1.0
+        return gpu.types.GPUTexture((BLOCK_ROW, rows), format="RGBA32F", data=gpu.types.Buffer("FLOAT", buf.size, buf.ravel())), rows
+
+    def _smoke_pass(self, name, samplers, images, g, **consts):
+        """Run a pass that writes the smoke grid images[0]: on the active blocks, or on the groups g when there is no block list.
+        Blocks written before that are not active any more are cleared, so everything outside the list is 0"""
+        dst = self.tex[images[0][1]]
+        if self.act is None:
+            gpu.compute.dispatch(self._run(name, samplers=samplers, images=images, **consts), *g)
+            self.wrote.pop(id(dst), None)
+            return
+        old = self.wrote.get(id(dst))
+        old = old[1] if old is not None and old[0] is dst else np.ones_like(self.act)      # (written cell by cell: anything may be in it)
+        stale = old & ~self.act
+        if stale.any():
+            tex, rows = self._block_list(stale)
+            gpu.compute.dispatch(self._run("clear4", images=images[:1], blocks=tex, N=self.Nf), BLOCK_ROW, rows, 1)
+        self.wrote[id(dst)] = (dst, self.act)
+        tex, rows = self.act_tex
+        gpu.compute.dispatch(self._run(name, samplers=samplers, images=images, blocks=tex, **consts), BLOCK_ROW, rows, 1)
+
+    def _run(self, name, samplers=(), images=(), blocks=None, **consts):
+        sh = shader_for(name, tuple(self.tex[tex].format for _nm, tex in images), blocks is not None)
+        if blocks is not None:
+            sh.uniform_sampler("blk", blocks)
         for nm, tex in samplers:
             sh.uniform_sampler(nm, self.tex[tex])
         for nm, tex in images:
@@ -792,17 +908,18 @@ class LiveSim:
                 self.tex[k] = t
         D, g = gpu.compute.dispatch, self._groups()
         axis = {"NONE": 0.0, "X": 1.0, "Y": 2.0, "Z": 3.0}[s.live_slice]
-        D(self._run("vfilter", samplers=[("src", "scal")], images=[("dst", "fscal")], N=self.Nf,
+        self._smoke_pass("vfilter", [("src", "scal")], [("dst", "fscal")], g, N=self.Nf,
                     fp=(s.live_filter_sharpen, s.live_filter_modulation, axis, s.live_slice_soft),
-                    sl=(s.live_slice_from, s.live_slice_to, 0.0, 0.0), shm=FILTER_FIELDS[s.live_filter_sharpen_what]), *g)
+                    sl=(s.live_slice_from, s.live_slice_to, 0.0, 0.0), shm=FILTER_FIELDS[s.live_filter_sharpen_what])
         a, b = "fscal", "fscal2"
         for _ in range(abs(s.live_filter_dilate)):
-            D(self._run("vdilate", samplers=[("src", a)], images=[("dst", b)], N=self.Nf, grow=float(s.live_filter_dilate),
-                        dm=FILTER_FIELDS[s.live_filter_dilate_what]), *g)
+            self._smoke_pass("vdilate", [("src", a)], [("dst", b)], g, N=self.Nf, grow=float(s.live_filter_dilate),
+                             dm=FILTER_FIELDS[s.live_filter_dilate_what])
             a, b = b, a
         if s.live_filter_motion_blur > 0.0:                # shutter: the part of a frame (1/24 s of simulated time) the blur spans
             D(self._run("vblur", samplers=[("src", a), ("vel", "vel")], images=[("dst", b)], N=self.Nf,
                         mb=(s.live_filter_motion_blur / 24.0 * s.live_speed, 4.0, 0.0, 0.0)), *g)
+            self.wrote.pop(id(self.tex[b]), None)
             a, b = b, a
         self.view = a
 
@@ -921,6 +1038,7 @@ class LiveSim:
             self.light_key = None                           # (the lighting is made again)
         count, width = self._upload_points()
         self.npts, self.wpts = count, width
+        self._read_occ(s)
         g = self._active_groups(s)
         gc = self._flow_groups(g)
         attr, mk, emv, solid_emit, solid, moving = self._step_emitters(s, g, count, width, dt)
@@ -929,6 +1047,7 @@ class LiveSim:
             if moving:
                 self._grid("solidvc", self.Nc)
                 gpu.compute.dispatch(self._run("flow_vel", samplers=[("src", "solidv")], images=[("dst", "solidvc")], N=self.Ncf), *gc)
+        self._plan_blocks(s, dt, g)
         on, vs = self._step_flow(s, dt, g, gc, attr, mk, emv, solid_emit)
         self._step_pressure(s, gc, solid, moving)
         self._step_masks(g)
@@ -991,11 +1110,14 @@ class LiveSim:
         else:
             for k in ("mask4", "emv", "attr_pat", "attr_vel"):
                 self.tex.pop(k, None)
-            D(self._run("clear", images=[("dst", "mask")], N=N), *g)
-            D(self._run("splat", samplers=[("pts", "pts")], images=[("dst", "mask")], N=N, count=count, width=width, fp=FINE_FP if self.h > 1 else 2),
-              (count + 63) // 64, 1, 1)
+            if self.mask_from is not self.tex["pts"]:       # (emitters at rest: the mask is still right)
+                D(self._run("clear", images=[("dst", "mask")], N=N), *self._groups())
+                D(self._run("splat", samplers=[("pts", "pts")], images=[("dst", "mask")], N=N, count=count, width=width, fp=FINE_FP if self.h > 1 else 2),
+                  (count + 63) // 64, 1, 1)
+        self.mask_from = None if attr or self.solid_emit else self.tex["pts"]
         mk = "mask4" if attr else "mask"
-        D(self._run("clear", images=[("dst", "solid")], N=N), *g)
+        if self.solid_used:
+            D(self._run("clear", images=[("dst", "solid")], N=N), *self._groups())
         moving = False
         if self.collider_names:
             count, width = self._upload_points(self.collider_names, self.cpoints_local, self.cpoints_owner, "cpts")
@@ -1011,6 +1133,7 @@ class LiveSim:
         if walls[0] or walls[1]:
             D(self._run("walls", images=[("dst", "solid")], N=N, w=walls), *g)
         solid_emit = self.solid_emit
+        self.solid_used = bool(self.collider_names or solid_emit or walls[0] or walls[1])
         if solid_emit:                                       # the emitters' inside is solid; fuel from the cells just outside
             if "inner" not in self.tex:
                 self.tex["inner"] = gpu.types.GPUTexture(self.N, format="R32F")
@@ -1063,16 +1186,18 @@ class LiveSim:
         D(self._run("advect_vel", samplers=[("vel", "vel"), ("hat", "velh")], images=[("dst", "vel2")], N=Nc, dt=dt / h,
                     damp=0.998 * math.exp(-s.live_drag * dt), amb=amb, sharp=fd, h=float(h)), *gc)
         on = _emit_on(s, self.time)                         # bursts: emit only now and then (and some bursts stronger)
-        D(self._run("advect_sl", samplers=[("vel", "vel2"), ("scal", "scal")], images=[("dst", "hat")], N=N, dt=dt), *g)
+        self._smoke_pass("advect_sl", [("vel", "vel2"), ("scal", "scal")], [("dst", "hat")], g, N=N, dt=dt)
         trail = "trail" in self.tex and any(_trails(ps) for _k, ps in particle_systems(s))
         trl = (1.0 if trail else 0.0, 0.0, 0.0, 0.0)
-        D(self._run("advect_scal", samplers=[("vel", "vel2"), ("scal", "scal"), ("mask", mk), ("hat", "hat"), ("solid", "solid"),
-                                              ("trail", "trail" if trail else "mask")],
-                    images=[("dst", "scal2")], N=N, dt=dt, sharp=s.live_sharpness, trl=trl, revert=1.0 if s.live_limiter == "REVERT" else 0.0,
+        self.tex["occ"].clear(format="FLOAT", value=(0.0,))
+        self.occ_ok = True
+        self._smoke_pass("advect_scal", [("vel", "vel2"), ("scal", "scal"), ("mask", mk), ("hat", "hat"), ("solid", "solid"),
+                                         ("trail", "trail" if trail else "mask")],
+                    [("dst", "scal2"), ("occ", "occ")], g, N=N, dt=dt, sharp=s.live_sharpness, trl=trl, revert=1.0 if s.live_limiter == "REVERT" else 0.0,
                     diss=s.live_dissipation, fl_life=max(s.live_flame_life, 0.01), attr=1.0 if attr else 0.0,
                     enoise=(s.live_emit_noise, s.live_emit_noise_size * nref / max(N), s.live_emit_noise_speed, 0.0),
                     emit=(s.live_fuel * on, on, 0.08 * s.live_smoke_amount * on, self.time),
-                    burn=(s.live_burn_rate, 0.6, 0.25 * s.live_smoke_amount, s.live_cooling)), *g)
+                    burn=(s.live_burn_rate, 0.6, 0.25 * s.live_smoke_amount, s.live_cooling))
         # Vorticity Size: the eddies keep their size in the box (in flow cells). The swirl of a flow cell is measured per cell, h voxels:
         # / h gives it per voxel, as the velocity
         st = float(max(1, round(s.live_vorticity_size * nref / 64.0 / h)))
@@ -1335,6 +1460,7 @@ class LiveSim:
             if not part:                               # (as made in _alloc / step: trails are read voxel by voxel)
                 t.filter_mode(k != "trail")
             self.tex[k] = t
+        self.act, self.act_tex, self.occ, self.occ_ok, self.mask_from, self.solid_used, self.wrote = None, None, None, False, None, True, {}
         self.frame, self.time = info["frame"], info["time"]
         self.pcursor = {int(k): v for k, v in info["pcursor"].items()}
         self.pfrac = {int(k): v for k, v in info["pfrac"].items()}
@@ -1579,8 +1705,11 @@ def _update_light(sim, box, s, force=False):
     if key == sim.light_key and not force:
         return
     sim.light_key = key
-    g = [((n + 1) // 2 + GROUP - 1) // GROUP for n in sim.N]
-    gpu.compute.dispatch(sim._run("light", samplers=[("scal", sim.view)], images=[("dst", "light"), ("shad", "shad")], N=sim.Nf,
+    g, blocks = [((n + 1) // 2 + GROUP - 1) // GROUP for n in sim.N], None
+    if sim.act is not None and not force and s.live_filter_motion_blur <= 0.0:                      # only where there is gas to light (force: a bake reads the whole grid)
+        blocks, rows = sim.act_tex
+        g = [BLOCK_ROW, rows, 1]
+    gpu.compute.dispatch(sim._run("light", samplers=[("scal", sim.view)], images=[("dst", "light"), ("shad", "shad")], blocks=blocks, N=sim.Nf,
                                   k=(k, rel, 0.0, 0.0), gl=gl, l0=srcs[0], l1=srcs[1], l2=srcs[2], l3=srcs[3]), *g)
 
 
@@ -1747,6 +1876,7 @@ class _BakedView(LiveSim):
         self.bsize = Vector(self.N[i] * self.vs[i] for i in range(3))
         self.bmin = -self.vs * 0.5
         self.tex, self.frame, self.light_key, self.loaded, self.path = {}, 0, None, None, None
+        self.wrote = {}
         self.shift = [0, 0, 0]
         for k in ("light", "shad"):
             t = gpu.types.GPUTexture(tuple((v + 1) // 2 for v in self.N), format="RGBA32F")
@@ -5271,6 +5401,7 @@ LIVE_PROPS = dict(
     live_adaptive=bpy.props.BoolProperty(name="Adaptive Height", default=True,
                                          description="Simulate only the part of the box that holds fire or smoke (from the floor up, with a margin). "
                                                      "Faster while the smoke has not reached the top; the result is nearly the same. "
+                                                     "Large grids (Fine Smoke, or a high Resolution) also skip the empty space around the smoke. "
                                                      "Not used with Follow Emitters or Closed Top"),
     live_closed_sides=bpy.props.BoolProperty(name="Closed Sides", default=False,
                                              description="The four sides of the box are walls: smoke piles up against them instead of leaving"),
