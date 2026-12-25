@@ -24,7 +24,7 @@ ONLY = os.environ.get("TF_THUMBS_ONLY", "") or bpy.app.driver_namespace.get("tf_
 AZIM, ELEV, FOV = 248.6, 12.0, 32.0   # the camera of the test scene: in front of the log, a little to the side and above
 SMALL = ("TORCH", "GRINDER_SPARKS", "ROAD_FLARE")                                  # one flame, not a row along a log
 WICK = ("LANTERN", "INCENSE", "SPARKLER", "FAIRY_DUST", "MATCH", "CIGARETTE")                         # a thin cylinder: one small flame or thread
-STEPS = dict(MUSHROOM=78, SPIRIT=130, GRENADE=12, DAM_BREAK=15, SMOKE_BOMB=110, SANDSTORM=75, WATERFALL=110, DARK_ENERGY=140, OIL_FIRE=125)   # the best moment
+STEPS = dict(MUSHROOM=78, SPIRIT=130, GRENADE=12, DAM_BREAK=15, SMOKE_BOMB=110, SANDSTORM=75, WATERFALL=110, DARK_ENERGY=140, OIL_FIRE=125, RED_FLARE=38)   # the best moment
 DOWN = ("ROCKET", "THRUSTER")                                     # jets that point down: the log up in the air
 LIGHT = ("BLACK_SMOKE", "FUEL_TANK", "INK_DROP", "INK_STREAM", "MUD")   # dark smoke and inks: on mid grey, or they vanish
 
@@ -183,12 +183,15 @@ def main():
                 continue
             want = cat if cat in ("CLOUD", "LIQUID", "EXPLOSION") and key != "DAM_BREAK" else "LOG"
             want = "SMALL" if key in SMALL else "WICK" if key in WICK else "DOWN" if key in DOWN else want
-            if _over.get("emitter") or (cat == "MAGIC" and key not in WICK):   # magic: the ball Sloppy Fire makes for it
+            s = sc.sloppy_fire                        # what a new fire starts with
+            if _over.get("emitter") or key == "RED_FLARE" or (cat == "MAGIC" and key not in WICK):   # magic: the ball Sloppy Fire makes for it
                 s.live_preset_category = cat
                 live.apply_preset(s, key)             # _new_emitter reads the preset's shape
                 want, shape = "OWN", None
             if want != shape:
                 dom, shape = scene_setup(cat, want), want
+            s = live.fire_settings(dom)               # the fire has its own settings
+            s.live_follow = s.live_fit_path = False
             s.live_preset_category = cat
             live.apply_preset(s, key)                 # applies the preset and restarts
             s.live_resolution = 128
