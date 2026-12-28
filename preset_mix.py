@@ -37,6 +37,7 @@ def preset_values(key):
     look = live._preset_look(key)
     vals = {**BASE, **{k: v for k, v in over.items() if k not in live.PRESET_SPECIAL},
             **LOOK_BASE, **LOOKS[look][2], **over.get("after", {})}
+    vals.pop("live_seed", None)                              # a seed is not an amount: nothing to mix
     ramps = {"ramp": over.get("ramp") or LOOKS[look][3], "smoke_ramp": over.get("smoke_ramp") or LOOKS[look][4]}
     return vals, ramps, look
 

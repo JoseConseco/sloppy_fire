@@ -14,13 +14,14 @@ if "bpy" in locals():
     importlib.reload(live_shaders)  # noqa: F821
     importlib.reload(live_presets)  # noqa: F821
     importlib.reload(live)  # noqa: F821
+    importlib.reload(emitter_shapes)  # noqa: F821
     importlib.reload(preset_manager)  # noqa: F821
     importlib.reload(preset_mix)  # noqa: F821
     importlib.reload(look_manager)  # noqa: F821
     importlib.reload(sprites)  # noqa: F821
     importlib.reload(settings)  # noqa: F821
 else:
-    from . import migrate, live_shaders, live_presets, live, preset_manager, preset_mix, look_manager, sprites, settings  # noqa: F401
+    from . import migrate, live_shaders, live_presets, live, emitter_shapes, preset_manager, preset_mix, look_manager, sprites, settings  # noqa: F401
 
 import bpy  # noqa: E402, F401 - its presence in locals() marks a reload
 
@@ -29,6 +30,7 @@ def register():
     migrate.register()
     settings.register()
     live.register()
+    emitter_shapes.register()
     preset_manager.register()
     preset_mix.register()
     look_manager.register()
@@ -40,6 +42,7 @@ def unregister():
     look_manager.unregister()
     preset_mix.unregister()
     preset_manager.unregister()
+    emitter_shapes.unregister()
     live.unregister()
     settings.unregister()
     migrate.unregister()

@@ -11,7 +11,7 @@ BASE = dict(live_flow_detail=0.0, live_vorticity_size=1.0, live_smoke_vorticity=
             live_smoke_color=(0.42, 0.41, 0.4), live_smoke_weight=2.0, live_drag=0.0, live_dissipation=1.0,
             live_emit_noise=1.0, live_emit_noise_size=1.0, live_emit_noise_speed=1.0, live_bursts=1, live_burst_gap=0.6, live_burst_random=0.5,
             live_shredding=0.0, live_shred_heat=0.3, live_shred_width=0.5, live_shred_size=2.0, live_solid_emitter=False,
-            live_closed_sides=False, live_closed_top=False)
+            live_closed_sides=False, live_closed_top=False, live_seed=0)
 ORANGE, DEEP, YELLOW = (1.0, 0.38, 0.05), (1.0, 0.28, 0.03), (1.0, 0.55, 0.15)
 BLUE, GREEN, PURPLE, CYAN = (0.15, 0.45, 1.0), (0.3, 1.0, 0.15), (0.7, 0.2, 1.0), (0.2, 0.9, 1.0)
 # explosions: the fuel burns for a moment inside a growing shell of dark smoke; the Inferno ramp shows the fire's structure

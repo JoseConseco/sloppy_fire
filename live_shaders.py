@@ -558,7 +558,7 @@ void main(){
         consts=[("VEC3", "N"), ("FLOAT", "dt"), ("VEC4", "emit"), ("VEC4", "burn"), ("FLOAT", "sharp"), ("VEC4", "trl"), ("FLOAT", "revert"), ("FLOAT", "diss"),
                 ("FLOAT", "fl_life"), ("FLOAT", "attr"), ("VEC4", "enoise")],
         src="""
-// emit = (fuel amount, emit temperature, smoke amount at emitter, time); enoise = (amount, size, speed, 0)
+// emit = (fuel amount, emit temperature, smoke amount at emitter, time); enoise = (amount, size, speed, seed offset)
 // burn = (burn rate, heat released, smoke from burning, cooling)
 void main(){
   ivec3 c = cell(); if (outside(c, N)) return;
@@ -586,6 +586,7 @@ void main(){
   float m = mk.a;
   // flickering emission: the emitter gives off fuel in moving patches
   vec3 pn = p * (64.0 / max(N.x, max(N.y, N.z))) / max(enoise.y, 0.05);   // patch size follows the box, not the voxels
+  pn += vec3(1.0, 1.7, 2.3) * enoise.w;             // Seed: another part of the noise
   float tn = emit.w * enoise.z;
   float n = noise(pn * 0.35 + vec3(0.0, 0.0, -tn * 3.0)) * 0.7 + noise(pn * 0.9 - vec3(0.0, 0.0, tn * 5.0)) * 0.3;
   float sn = smoothstep(0.25, 0.75, n);
@@ -637,7 +638,7 @@ void main(){
                 ("VEC4", "shred"), ("VEC4", "smk"), ("FLOAT", "push"), ("FLOAT", "st"), ("FLOAT", "h")],
         src=FLOW_AT + """
 // frc = (buoyancy, smoke weight, vorticity, flame vorticity); shred = (strength, from heat, heat range, size in voxels)
-// wind = (wind xyz in voxels/s, pull per second); turb = (strength, size in voxels, time, unused); jet = (velocity xyz, on)
+// wind = (wind xyz in voxels/s, pull per second); turb = (strength, size in voxels, time, seed offset); jet = (velocity xyz, on)
 // smk = (Smoke Swirl strength, its stencil in voxels, -, -): confinement from crl2, only in smoke that has cooled down
 float W(ivec3 c) { return texelFetch(crl, clamp(c, ivec3(0), ivec3(N) - 1), 0).w; }
 float W2(ivec3 c) { return texelFetch(crl2, clamp(c, ivec3(0), ivec3(N) - 1), 0).w; }
@@ -666,12 +667,12 @@ void main(){
   }
   float m = attr > 0.5 ? fmax(mask, c, h).a : fmax(mask, c, h).r;
   // turbulence: an animated noise force, only where there is gas to move
-  vec3 tp = vec3(c) / max(turb.y, 1.0) + vec3(0.0, 0.0, -turb.z * 0.7);
+  vec3 tp = vec3(c) / max(turb.y, 1.0) + vec3(0.0, 0.0, -turb.z * 0.7) + vec3(1.0, 1.7, 2.3) * turb.w;
   vec3 tn = vec3(noise(tp), noise(tp + 31.7), noise(tp + 71.3)) * 2.0 - 1.0;
   vec3 tf = tn * turb.x * clamp(s.x + s.y, 0.0, 1.0);
   if (shred.x > 0.0) {                                // shredding: fast, small noise in the hot gas only: tears flames into tongues
     float hm = smoothstep(shred.y, shred.y + max(shred.z, 1e-3), s.y);
-    vec3 sp = vec3(c) / max(shred.w, 0.5) + vec3(0.0, 0.0, -turb.z * 3.0);
+    vec3 sp = vec3(c) / max(shred.w, 0.5) + vec3(0.0, 0.0, -turb.z * 3.0) + vec3(1.0, 1.7, 2.3) * turb.w;
     tf += (vec3(noise(sp), noise(sp + 13.1), noise(sp + 47.9)) * 2.0 - 1.0) * shred.x * hm;
   }
   v += dt * (vec3(0.0, 0.0, up) + conf + tf);

@@ -41,6 +41,15 @@ The live mode simulates fire, smoke and sparks on your graphics card, right in t
 
 The buttons and the settings below them belong to one fire. With more than one fire, the panel shows the name of the one it controls: select one of its emitters or its box to pick another.
 
+#### Another variation
+
+`Seed`, under `Play`, changes the fire but not its settings: another number gives other flames, gusts, bursts and sparks. Click the button beside it (`New Variation`) for a random seed. The same seed gives the same fire again, so write down a number you like. (Fires whose sparks leave smoke trails, such as `Grenade`, can still differ a little from run to run.) `Ctrl` + click goes back to 0, the fire as the preset made it. Applying a preset also sets the seed to 0.
+
+![Four explosions with the same settings and different seeds](./img/seeds.jpg)
+*The same preset (`Fireball`) with `Seed` 0, 1, 2 and 3.*
+
+A calm flame such as `Candle` has nothing random in it and looks the same with every seed.
+
 #### Several fires
 
 Each fire has its own settings, its own preset and its own colour ramps, so a campfire and an explosion can burn next to each other:
@@ -225,6 +234,22 @@ With several emitters, each one can burn in its own way. In the `Emitters` box, 
 You can keyframe these settings, like any other. Changes show while the fire plays.
 
 They work together with the Geometry Nodes attributes below: the two multiply. For example `Fuel` 0.5 and `tf_fuel` 2 give the normal amount.
+
+#### Ready-made moving emitters
+
+`Add Shape`, in the `Emitters` box, adds an emitter that moves by itself, at the 3D cursor. It joins the selected fire. In a scene without a fire, click `Add Fire with a Shape` in the main panel.
+
+![Burning patches, hollow shell, morphing shape and spiral](./img/shapes.jpg)
+*Burning Patches, Hollow Shell, Morphing Shape and Spiral.*
+
+| Shape | What it does |
+| --- | --- |
+| Burning Patches | Only moving patches of the surface burn. Select meshes first to put it on them; with nothing selected you get a ball. `Coverage` sets how much burns. Lower `Detail` for a mesh with many faces. |
+| Hollow Shell | A hollow ball with holes that open and move. |
+| Morphing Shape | Changes between a box, a ball and a star while it turns. With `Speed` 0 it keeps the shape of `Morph`. |
+| Spiral | A tube that winds up and turns. With `Grow Time` it burns from the bottom up. |
+
+The settings are in the modifier of the new object. The shapes follow the timeline, so they move while the fire plays. Each is a normal Geometry Nodes group that you can open and change.
 
 #### Control the emitter with Geometry Nodes
 

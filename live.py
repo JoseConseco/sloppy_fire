@@ -401,6 +401,18 @@ def _emit_mods(names, frame):
     return None if plain else np.array(rows, np.float32).reshape(-1, 4)
 
 
+def _new_tex(size, format):
+    """An empty grid, cleared: a new texture holds whatever was in that video memory before"""
+    t = gpu.types.GPUTexture(size, format=format)
+    t.clear(format="FLOAT", value=(0.0, 0.0, 0.0, 0.0) if format.startswith("RGBA") else (0.0,))
+    return t
+
+
+def _seed_offset(seed):
+    """Seed -> how far along the noises it looks (0 for seed 0: the fire as the preset made it)"""
+    return (seed * 0.6180339887) % 1.0 * 211.0 + 3.0 if seed else 0.0
+
+
 BLOCKS_MIN = 5e6       # Skip Empty Space: voxels of the smoke grid from which it pays off (below, planning costs more than it saves)
 
 
@@ -457,7 +469,8 @@ class LiveSim:
         self.Ncf = tuple(float(n) for n in self.Nc)
         vox = min(self.bsize[i] / self.N[i] for i in range(3)) * max(domain.matrix_world.to_scale())
         self.vox = vox
-        self.surf = _Surface(emitters, vox)
+        self.seed = int(s.live_seed)
+        self.surf = _Surface(emitters, vox, seed=1 + self.seed * 101)
         masks = _objs(domain, "masks")                   # objects that erase the smoke inside them
         self.mask_names = [o.name for o in masks]
         if masks:
@@ -465,7 +478,7 @@ class LiveSim:
             vp, vo = _volume_points(masks, vox, seed=8)
             self.mpoints_local, self.mpoints_owner = np.concatenate([ms.points, vp]), np.concatenate([ms.owner, vo])
         self.attr_live = None                      # (fuel/smoke/heat/particles, velocity, colour) of the uploaded points, when emitters carry attributes
-        self.spawn_rng = np.random.default_rng(5)
+        self.spawn_rng = np.random.default_rng(5 + self.seed * 101)
         self.csurf = _Surface(colliders, vox, seed=2) if colliders else None
         self.cpoints_local, self.cpoints_owner = (self.csurf.points, self.csurf.owner) if colliders else (None, None)
         self.tex = {}
@@ -493,7 +506,7 @@ class LiveSim:
                 return
         self.points_local, self.points_owner = self.surf.points.copy(), self.surf.owner.copy()
         if s.live_emit_from == "VOLUME":                 # inside the mesh too
-            vp, vo = _volume_points(emitters, self.vox)
+            vp, vo = _volume_points(emitters, self.vox, seed=3 + self.seed * 101)
             self.points_local = np.concatenate([self.points_local, vp])
             self.points_owner = np.concatenate([self.points_owner, vo])
         self.solid_emit = bool(s.live_solid_emitter)
@@ -544,7 +557,7 @@ class LiveSim:
             t.clear(format="FLOAT", value=(0.0, 0.0, 0.0, 0.0) if fmt.startswith("RGBA") else (0.0,))
             t.filter_mode(True)
             self.tex[k] = t
-        self.tex["occ"] = gpu.types.GPUTexture(self._blocks_shape()[::-1], format="R32F")
+        self.tex["occ"] = _new_tex(self._blocks_shape()[::-1], format="R32F")
 
     def _ensure_particles(self, slot=0):
         """-> texture names (positions, velocities) of particle system slot (0: the main one, 1-3: the extra ones)"""
@@ -555,8 +568,8 @@ class LiveSim:
                 t.clear(format="FLOAT", value=(0.0, 0.0, 0.0, 0.0))
                 self.tex[k] = t
         if "pimp" not in self.tex:                     # the hits of one step (all systems use it in turn); pimp3: a stand-in
-            self.tex["pimp"] = gpu.types.GPUTexture((128, PCOUNT // 128), format="RGBA32F")
-            self.tex["pimp3"] = gpu.types.GPUTexture((1, 1, 1), format="RGBA32F")
+            self.tex["pimp"] = _new_tex((128, PCOUNT // 128), format="RGBA32F")
+            self.tex["pimp3"] = _new_tex((1, 1, 1), format="RGBA32F")
         return pp, pv
 
     def reset(self):
@@ -595,7 +608,7 @@ class LiveSim:
             self.zact = max(self.zact, min(nz, top + max(12 * self.h, int(nz * 0.15))))
         elif self.zact == 0 or self.frame % 4 == 0:
             if "zprobe" not in self.tex:
-                self.tex["zprobe"] = gpu.types.GPUTexture((nz, 1), format="R32F")
+                self.tex["zprobe"] = _new_tex((nz, 1), format="R32F")
             gpu.compute.dispatch(self._run("zprobe", samplers=[("scal", "scal")], images=[("dst", "zprobe")], N=self.Nf), (nz + 63) // 64, 1, 1)
             full = np.nonzero(np.frombuffer(self.tex["zprobe"].read(), np.float32)[:nz] > 0.004)[0]
             top = int(full[-1]) + 1 if len(full) else 0
@@ -617,7 +630,7 @@ class LiveSim:
             return
         shape = self._blocks_shape()
         if "vprobe" not in self.tex:
-            self.tex["vprobe"] = gpu.types.GPUTexture(shape[::-1], format="R32F")
+            self.tex["vprobe"] = _new_tex(shape[::-1], format="R32F")
         nb = tuple((n + GROUP - 1) // GROUP for n in shape[::-1])
         gpu.compute.dispatch(self._run("vprobe", samplers=[("vel", "vel")], images=[("dst", "vprobe")], N=self.Ncf, bs=BLOCK // self.h), *nb)
         self.occ = np.frombuffer(self.tex["occ"].read(), np.float32).reshape(shape) > 0.5      # (both read at once: one wait for the GPU)
@@ -841,7 +854,7 @@ class LiveSim:
             d[o_bf + i * 4:o_bf + i * 4 + 4] = (fd.falloff_power, fd.distance_max * vox if fd.use_max_distance else 0.0,
                                                 fd.distance_min * vox if fd.use_min_distance else 0.0, fd.flow if kind != 5 else 0.0)
             shape = 2.0 if fd.falloff_type == "TUBE" else 1.0 if fd.shape == "PLANE" else 0.0
-            d[o_bs + i * 4:o_bs + i * 4 + 4] = (shape, max(fd.size, 1e-3) * vox, (fd.seed % 97) * 7.31, fd.quadratic_drag / vox if kind == 5 else 0.0)
+            d[o_bs + i * 4:o_bs + i * 4 + 4] = (shape, max(fd.size, 1e-3) * vox, ((fd.seed + self.seed) % 97) * 7.31, fd.quadratic_drag / vox if kind == 5 else 0.0)
         o_rc = o_bs + 32
         o_rn, o_rf, o_rcnt = o_rc + 16, o_rc + 32, o_rc + 48
         for o, f in rings:                                  # the ring is the empty's circle (radius = its Size x scale), in its XY plane
@@ -871,7 +884,7 @@ class LiveSim:
         """The eddies of one Eddies object: they appear, drift and fade inside its box. -> [(centre, axis, radius, strength)]"""
         st = self.eddy_state.setdefault(o.name, [])
         if self.eddy_rng is None:
-            self.eddy_rng = np.random.default_rng(7)
+            self.eddy_rng = np.random.default_rng(7 + self.seed * 101)
         rng = self.eddy_rng
         m, sz = o.matrix_world, o.empty_display_size
         for e in st:
@@ -903,7 +916,7 @@ class LiveSim:
             return
         for k in ("fscal", "fscal2"):
             if k not in self.tex:
-                t = gpu.types.GPUTexture(self.N, format="RGBA32F")
+                t = _new_tex(self.N, format="RGBA32F")
                 t.filter_mode(True)
                 self.tex[k] = t
         D, g = gpu.compute.dispatch, self._groups()
@@ -1136,7 +1149,7 @@ class LiveSim:
         self.solid_used = bool(self.collider_names or solid_emit or walls[0] or walls[1])
         if solid_emit:                                       # the emitters' inside is solid; fuel from the cells just outside
             if "inner" not in self.tex:
-                self.tex["inner"] = gpu.types.GPUTexture(self.N, format="R32F")
+                self.tex["inner"] = _new_tex(self.N, format="R32F")
             D(self._run("clear", images=[("dst", "inner")], N=N), *g)
             count, width = self._upload_points(self.emitter_names, self.spoints_local, self.spoints_owner, "spts")
             for k in ("inner", "solid"):
@@ -1146,7 +1159,7 @@ class LiveSim:
             if attr:                                         # (Geometry Nodes values and velocities go to that layer too)
                 for k in ("mask4s", "emvs"):
                     if k not in self.tex:
-                        self.tex[k] = gpu.types.GPUTexture(self.N, format="RGBA32F")
+                        self.tex[k] = _new_tex(self.N, format="RGBA32F")
                 D(self._run("shell4", samplers=[("solid", "solid"), ("inner", "inner"), ("src", "mask4"), ("srcv", "emv")],
                             images=[("dst", "mask4s"), ("dstv", "emvs")], N=N, wd=self.h), *g)
                 mk = "mask4s"
@@ -1195,7 +1208,7 @@ class LiveSim:
                                          ("trail", "trail" if trail else "mask")],
                     [("dst", "scal2"), ("occ", "occ")], g, N=N, dt=dt, sharp=s.live_sharpness, trl=trl, revert=1.0 if s.live_limiter == "REVERT" else 0.0,
                     diss=s.live_dissipation, fl_life=max(s.live_flame_life, 0.01), attr=1.0 if attr else 0.0,
-                    enoise=(s.live_emit_noise, s.live_emit_noise_size * nref / max(N), s.live_emit_noise_speed, 0.0),
+                    enoise=(s.live_emit_noise, s.live_emit_noise_size * nref / max(N), s.live_emit_noise_speed, _seed_offset(self.seed)),
                     emit=(s.live_fuel * on, on, 0.08 * s.live_smoke_amount * on, self.time),
                     burn=(s.live_burn_rate, 0.6, 0.25 * s.live_smoke_amount, s.live_cooling))
         # Vorticity Size: the eddies keep their size in the box (in flow cells). The swirl of a flow cell is measured per cell, h voxels:
@@ -1210,7 +1223,7 @@ class LiveSim:
         D(self._run("forces", samplers=[("vel", "vel2"), ("scal", "scal2"), ("crl", "crl"), ("crl2", c2), ("mask", mk), ("emv", emv if attr else "mask")],
                     images=[("dst", "vel")],
                     N=Nc, dt=dt, frc=(s.live_buoyancy * scale, s.live_smoke_weight * scale, s.live_vorticity * scale / h, s.live_flame_vorticity * scale / h),
-                    wind=(*amb, 0.5), turb=(s.live_turbulence * scale * 4.0, s.live_turbulence_size * nref / 64.0 / h, self.time, 0.0),
+                    wind=(*amb, 0.5), turb=(s.live_turbulence * scale * 4.0, s.live_turbulence_size * nref / 64.0 / h, self.time, _seed_offset(self.seed)),
                     jet=(*jet, 1.0 if any(s.live_jet) else 0.0), attr=1.0 if attr else 0.0, push=0.0 if solid_emit else 0.6, st=st,
                     shred=(s.live_shredding * scale * 4.0, s.live_shred_heat, s.live_shred_width, s.live_shred_size * nref / 64.0 / h),
                     smk=(s.live_smoke_vorticity * scale / h if smoke_sw else 0.0, st2, 0.0, 0.0),
@@ -1317,7 +1330,7 @@ class LiveSim:
             return
         N, D = self.Nf, gpu.compute.dispatch
         if "kill" not in self.tex:
-            self.tex["kill"] = gpu.types.GPUTexture(self.N, format="R32F")
+            self.tex["kill"] = _new_tex(self.N, format="R32F")
         D(self._run("clear", images=[("dst", "kill")], N=N), *g)
         count, width = self._upload_points(self.mask_names, self.mpoints_local, self.mpoints_owner, "mpts")
         D(self._run("splat", samplers=[("pts", "mpts")], images=[("dst", "kill")], N=N, count=count, width=width, fp=2), (count + 63) // 64, 1, 1)
@@ -1374,7 +1387,7 @@ class LiveSim:
                 gz = (loc.z - self.bmin[2]) * self.Nf[2] / self.bsize[2]
             D(self._run("particles", samplers=[("vel", "vel"), ("solid", "solid"), ("pts", spts), ("svel", svel or spts)],
                         images=[("ppos", pp), ("pvel", pv), ("pimp", "pimp")],
-                        N=N, dt=dt, time=self.time + k * 17.3, spawn=(cur, born, PCOUNT, sn),
+                        N=N, dt=dt, time=self.time + k * 17.3 + _seed_offset(self.seed), spawn=(cur, born, PCOUNT, sn),
                         motion=(ps.live_particle_follow, ps.live_particle_gravity / vmin, ps.live_particle_flutter / vmin,
                                 1.0 if s.live_follow else 0.0),
                         birth=(ps.live_particle_speed / vmin, ps.live_particle_life, sw, 1.5 * (1.0 - sp) / max(sp, 0.02) * 1.0),
@@ -1384,7 +1397,7 @@ class LiveSim:
             puff = ps.live_particle_impact_smoke > 0.0 or ps.live_particle_impact_fire > 0.0
             if ps.live_particle_impact_sparks > 0.0 or puff:   # what the hits of this step leave behind
                 D(self._run("pimpact", samplers=[("pimp", "pimp")], images=[("ppos", pp), ("pvel", pv), ("trail", "trail" if puff else "pimp3")],
-                            N=N, count=PCOUNT, dt=dt, time=self.time + k * 5.1,
+                            N=N, count=PCOUNT, dt=dt, time=self.time + k * 5.1 + _seed_offset(self.seed),
                             amt=(ps.live_particle_impact_sparks, ps.live_particle_impact_smoke, min(1.0, ps.live_particle_impact_fire),
                                  ps.live_particle_impact_scatter),
                             lim=(ps.live_particle_impact_speed / vmin, 0.0, 0.0, 0.0)), PCOUNT // 64, 1, 1)
@@ -1879,7 +1892,7 @@ class _BakedView(LiveSim):
         self.wrote = {}
         self.shift = [0, 0, 0]
         for k in ("light", "shad"):
-            t = gpu.types.GPUTexture(tuple((v + 1) // 2 for v in self.N), format="RGBA32F")
+            t = _new_tex(tuple((v + 1) // 2 for v in self.N), format="RGBA32F")
             t.filter_mode(True)
             self.tex[k] = t
         self._put("scal", np.zeros((*self.N[::-1], 4), np.float32))
@@ -4466,6 +4479,44 @@ def _restart_all(s, context=None):
     _redraw()
 
 
+def _set_seed(self, context):
+    """Seed changed: the running fires that use these settings start over (a preset that leaves it as it is does not restart them here)"""
+    same = _owner_settings(self)
+    for name, sim in list(SIMS.items()):
+        dom = bpy.data.objects.get(name)
+        if dom and getattr(sim, "seed", self.live_seed) != self.live_seed and same(fire_settings(dom)):
+            new_sim(dom, self, refit=True)
+    _redraw()
+
+
+class SLOPPYFIRE_OT_live_variation(bpy.types.Operator):
+    bl_idname = "sloppy_fire.live_variation"
+    bl_label = "New Variation"
+    bl_description = ("Start this fire again with another Seed: the same settings, but other flames, gusts, bursts and sparks. "
+                      "Ctrl click: back to Seed 0, the fire as the preset made it")
+    bl_options = {"REGISTER", "UNDO"}
+    reset: bpy.props.BoolProperty(default=False, options={"SKIP_SAVE", "HIDDEN"})
+
+    @classmethod
+    def poll(cls, context):
+        return find_live_domain(context) is not None
+
+    def invoke(self, context, event):
+        self.reset = event.ctrl
+        return self.execute(context)
+
+    def execute(self, context):
+        import random
+        s = fire_settings(find_live_domain(context))
+        new = 0
+        while not self.reset and new in (0, s.live_seed):
+            new = random.randint(1, 9999)
+        s["live_seed"] = new                                   # (without the update: Restart below does it, once)
+        SLOPPYFIRE_OT_live_reset.execute(self, context)
+        self.report({"INFO"}, f"Seed {new}")
+        return {"FINISHED"}
+
+
 def _set_quality(self, context):
     self.live_resolution = QUALITY[self.live_quality]
     _restart_all(self)
@@ -4513,6 +4564,7 @@ class SLOPPYFIRE_PT_live(bpy.types.Panel):
             preset_manager.draw_snapshot(layout, context)   # A / B with a snapshot of the settings
         layout.row().prop(s, "live_quality", expand=True)
         if domain is None:
+            layout.operator_menu_enum("sloppy_fire.live_add_shape", "kind", text="Add Fire with a Shape", icon="MESH_ICOSPHERE")
             col = layout.column()
             col.prop(s, "live_width")
             col.prop(s, "live_height")
@@ -4526,6 +4578,9 @@ class SLOPPYFIRE_PT_live(bpy.types.Panel):
         row.operator(SLOPPYFIRE_OT_live_step.bl_idname, text="", icon="FRAME_NEXT")
         row.operator(SLOPPYFIRE_OT_live_reset.bl_idname, icon="FILE_REFRESH")
         row.operator(SLOPPYFIRE_OT_live_frame.bl_idname, text="", icon="ZOOM_SELECTED")
+        row = layout.row(align=True)
+        row.prop(s, "live_seed")
+        row.operator(SLOPPYFIRE_OT_live_variation.bl_idname, text="", icon="RNDCURVE")
         if sim:
             layout.label(text=f"Grid {sim.N[0]} x {sim.N[1]} x {sim.N[2]}, step {sim.frame}")
         sc = context.scene
@@ -4647,7 +4702,7 @@ class SLOPPYFIRE_PT_live_sim(_LiveSub, bpy.types.Panel):
              "live_vorticity", "live_vorticity_size",
              "live_flame_vorticity", "live_smoke_vorticity", "live_smoke_vorticity_size", "live_shredding", "live_shred_heat", "live_shred_width", "live_shred_size", "live_cooling", "live_flame_life",
              "live_smoke_amount", "live_expansion", "live_emit_duration", "live_bursts", "live_burst_gap", "live_burst_random", "live_emit_noise",
-             "live_emit_noise_size", "live_emit_noise_speed", "live_sharpness", "live_limiter", "live_flow_detail")
+             "live_emit_noise_size", "live_emit_noise_speed", "live_sharpness", "live_limiter", "live_flow_detail", "live_seed")
 
 
 class SLOPPYFIRE_PT_live_forces(_LiveSub, bpy.types.Panel):
@@ -4689,6 +4744,7 @@ class SLOPPYFIRE_PT_live_forces(_LiveSub, bpy.types.Panel):
             if eo is not None and eo.sloppy_fire_emitter.show_expanded:
                 _draw_emitter_settings(box, eo)
         box.operator(SLOPPYFIRE_OT_live_emitters.bl_idname, icon="ADD")
+        box.operator_menu_enum("sloppy_fire.live_add_shape", "kind", icon="MESH_ICOSPHERE")      # (emitter_shapes.py)
         box.operator(SLOPPYFIRE_OT_live_emitter_nodes.bl_idname, icon="GEOMETRY_NODES")
         self.layout.label(text="Add Force:")
         row = self.layout.row(align=True)
@@ -5311,6 +5367,9 @@ LIVE_PROPS = dict(
     live_slice_soft=bpy.props.FloatProperty(name="Softness", default=0.02, min=0.0, max=0.5, subtype="FACTOR"),
     live_box_gizmo=bpy.props.BoolProperty(name="Box Handles", default=True, update=lambda self, context: _redraw(),
                                           description="Handles on the faces of the selected fire's box: drag one to move that side of the box"),
+    live_seed=bpy.props.IntProperty(name="Seed", default=0, min=0, max=9999, update=_set_seed,
+                                    description="Another number gives another fire with the same settings: other flames, gusts, bursts and sparks. "
+                                                "The same number gives the same fire again. 0: as the preset made it"),
     live_emit_noise=bpy.props.FloatProperty(name="Emission Noise", default=1.0, min=0.0, max=1.0, subtype="FACTOR",
                                             description="The emitter gives off fuel in moving patches: a flickering fire. 0: the same everywhere, all the time"),
     live_emit_noise_size=bpy.props.FloatProperty(name="Noise Size", default=1.0, min=0.05, soft_max=5.0,
@@ -5547,13 +5606,13 @@ PARTICLE_PROPS = ("live_particles", "live_particle_rate", "live_particle_speed",
                   "live_particle_streak", "live_particle_size", "live_particle_size_random", "live_particle_size_end")
 def _emit_on(s, t):
     """How strongly the emitters give off fuel at fire time t: 1 all the time without Emit For; with it, Bursts bursts of
-    Emit For seconds, Burst Gap apart. Burst Random moves each burst in time and makes it stronger or weaker (the same every run)"""
+    Emit For seconds, Burst Gap apart. Burst Random moves each burst in time and makes it stronger or weaker (the same every run with the same Seed)"""
     d = s.live_emit_duration
     if d <= 0.0:
         return 1.0
     gap, rnd = max(s.live_burst_gap, d), s.live_burst_random
     for k in range(max(1, s.live_bursts)):
-        h = math.sin((k + 1) * 12.9898) * 43758.5453
+        h = math.sin((k + 1 + s.live_seed * 7) * 12.9898) * 43758.5453
         r1, r2 = h - math.floor(h), (h * 7.31) - math.floor(h * 7.31)
         start = k * gap + (0.0 if k == 0 else (r1 - 0.5) * gap * rnd)
         if start <= t < start + d:
@@ -5600,7 +5659,7 @@ def _draw_particles(layout, ps):
 SloppyFireParticles = type("SloppyFireParticles", (bpy.types.PropertyGroup,), {"__annotations__": {k: LIVE_PROPS[k] for k in PARTICLE_PROPS}})
 
 classes = (SloppyFireForce, SloppyFireEmitter, SLOPPYFIRE_GGT_domain_box, SLOPPYFIRE_OT_live_add_force, SLOPPYFIRE_OT_live_add_field,
-           SLOPPYFIRE_OT_live_emitter_nodes, SLOPPYFIRE_PT_force, SLOPPYFIRE_OT_live_start, SLOPPYFIRE_OT_live_play, SLOPPYFIRE_OT_live_step,
+           SLOPPYFIRE_OT_live_emitter_nodes, SLOPPYFIRE_OT_live_variation, SLOPPYFIRE_PT_force, SLOPPYFIRE_OT_live_start, SLOPPYFIRE_OT_live_play, SLOPPYFIRE_OT_live_step,
            SLOPPYFIRE_OT_live_render_sun, SLOPPYFIRE_OT_live_fit_box, SLOPPYFIRE_OT_live_measure_density, SLOPPYFIRE_OT_live_pause_all, SLOPPYFIRE_OT_live_reset, SLOPPYFIRE_OT_live_remove,
            SLOPPYFIRE_OT_live_bake, SLOPPYFIRE_OT_live_emitters,
            SLOPPYFIRE_OT_live_colliders, SLOPPYFIRE_PT_live, SLOPPYFIRE_PT_live_sim, SLOPPYFIRE_PT_live_forces, SLOPPYFIRE_PT_live_look, SLOPPYFIRE_PT_live_glow,
